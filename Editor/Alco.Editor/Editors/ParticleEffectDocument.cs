@@ -224,10 +224,13 @@ public sealed partial class ParticleEffectDocument : AssetDocument
     /// <inheritdoc/>
     protected override void Dispose(bool disposing)
     {
-        if (disposing)
+        if (!disposing)
         {
-            _preview.Dispose();
+            return;
         }
+
+        // A closing tab can still have preview commands and an ImGui image awaiting submission.
+        Context.RenderingSystem.DeferDispose(_preview);
     }
 
     /// <summary>
