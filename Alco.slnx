@@ -20,7 +20,7 @@
   </Folder>
   <Folder Name="/Sandbox/">
     <Project Path="Sandbox/0-BasicWindow/0-BasicWindow.csproj" />
-    <Project Path="Sandbox/1-Instancing/1-Instancing.csproj" />
+    <Project Path="Sandbox/1-ImGUI/1-ImGUI.csproj" />
     <Project Path="Sandbox/10-CanvasUI/10-CanvasUI.csproj" />
     <Project Path="Sandbox/11-AudioDevice/11-AudioDevice.csproj" />
     <Project Path="Sandbox/12-GcBurner/12-GcBurner.csproj" />
@@ -32,7 +32,6 @@
     <Project Path="Sandbox/18-FloodFill/18-FloodFill.csproj" />
     <Project Path="Sandbox/19-TextureCompression/19-TextureCompression.csproj" />
     <Project Path="Sandbox/2-StorageBuffer/2-StorageBuffer.csproj" />
-    <Project Path="Sandbox/20-ImGUI/20-ImGUI.csproj" />
     <Project Path="Sandbox/21-Gizmo/21-Gizmo.csproj" />
     <Project Path="Sandbox/22-Noise/22-Noise.csproj" />
     <Project Path="Sandbox/23-FilePicker/23-FilePicker.csproj" />

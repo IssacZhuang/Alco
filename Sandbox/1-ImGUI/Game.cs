@@ -55,7 +55,7 @@ public class Game : GameEngine
 
                 ColorAttachment colorAttachment = new()
                 {
-                    RenderView = MainPresenter.CurrentFrame.RenderView,
+                    Target = MainPresenter.CurrentRenderTarget,
                     Load = LoadOp.Clear,
                     Store = StoreOp.Store,
                     Clear = new Vector4(0.0f, 0.0f, 0.0f, 1.0f),
@@ -89,7 +89,7 @@ public class Game : GameEngine
         }
 
         GraphicsDevice.WaitIdle();
-        _renderContext.Destroy();
+        _renderContext.Dispose();
         _image.Dispose();
         base.Dispose();
     }
