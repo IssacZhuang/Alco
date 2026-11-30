@@ -97,14 +97,8 @@ internal sealed unsafe partial class D3D12Device
             }
         }
         if (count != 0) CommandExecute(queue.Native, count, queue.CommandSubmission);
-        if (present != null)
-        {
-            present.PreparePresent();
-            present.Present();
-        }
+        present?.PreparePresent();
         ulong retirement = ++queue.Value;
-        D3D12Interop.CheckExecution(CommandSignal(queue.Native, queue.Completion, retirement), "ID3D12CommandQueue.Signal (retirement)");
-        D3D12Interop.CheckExecution(CommandSignal(queue.Native, completion.Native, desc.Completion.Value), "ID3D12CommandQueue.Signal (completion)");
         for (int i = 0; i < desc.Commands.Length; ++i)
         {
             D3D12CommandBuffer commands = (D3D12CommandBuffer)desc.Commands[i];
@@ -114,7 +108,15 @@ internal sealed unsafe partial class D3D12Device
             commands.Submitted = true;
             for (uint j = 0; j < commands.SwapchainCount; ++j) commands.UsedSwapchains[j]!.MarkSubmitted(retirement);
         }
-        present?.MarkSubmitted(retirement);
+        D3D12Interop.CheckExecution(CommandSignal(queue.Native, queue.Completion, retirement), "ID3D12CommandQueue.Signal (retirement)");
+        D3D12Interop.CheckExecution(CommandSignal(queue.Native, completion.Native, desc.Completion.Value), "ID3D12CommandQueue.Signal (completion)");
+        if (present == null)
+            return;
+
+        present.Present();
+        ulong presentationRetirement = ++queue.Value;
+        D3D12Interop.CheckExecution(CommandSignal(queue.Native, queue.Completion, presentationRetirement), "ID3D12CommandQueue.Signal (presentation retirement)");
+        present.MarkSubmitted(presentationRetirement);
     }
 }
 

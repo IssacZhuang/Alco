@@ -115,7 +115,8 @@ internal sealed unsafe partial class D3D12Swapchain : GPUSwapchain
             return error;
         if (!desc.VSync && !TearingSupported)
             return Unsupported("Unsynchronized DXGI presentation requires native present-tearing support.");
-        ImageCount = Math.Max(2u, desc.DesiredImageCount);
+        // DXGI can retain a displayed buffer while two frames are in flight.
+        ImageCount = Math.Max(3u, desc.DesiredImageCount);
         Flags = TearingSupported ? SwapchainAllowTearing : 0;
         BufferExtent = desc.Extent.X == 0 || desc.Extent.Y == 0 ? new Extent2D(1, 1) : desc.Extent;
         BufferFormat = nativeFormat;

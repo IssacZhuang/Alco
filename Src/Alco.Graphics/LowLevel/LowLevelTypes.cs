@@ -120,9 +120,14 @@ public struct TimelinePoint
 /// <summary>One queue submission; <see cref="Completion"/> is required.</summary>
 public ref struct SubmitDesc
 {
+    /// <summary>The recorded command buffers to execute.</summary>
     public ReadOnlySpan<GPUCommandBuffer> Commands;
-    public ReadOnlySpan<TimelinePoint> Waits; // GPU waits cover all command stages.
-    public TimelinePoint Completion; // Required for every submission.
+
+    /// <summary>Timeline points the GPU waits on before executing any command stage.</summary>
+    public ReadOnlySpan<TimelinePoint> Waits;
+
+    /// <summary>The required GPU work completion point. It does not report when pixels reach the display.</summary>
+    public TimelinePoint Completion;
 }
 
 /// <summary>The resource view a texture descriptor heap slot exposes.</summary>
