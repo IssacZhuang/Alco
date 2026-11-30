@@ -791,6 +791,9 @@ public partial class Canvas : AutoDisposable, INavigationContext
             HandleError(e, "ticking", node);
         }
 
+        if (!node.IsEnable || !node.HasRoot(out _))
+            return;
+
         for (int i = 0; i < node.Children.Count; ++i)
             TickNode(node.Children[i], delta);
     }
