@@ -523,7 +523,7 @@ public unsafe class Sdl3Input : Input
 
         const short threshold = (short)(short.MaxValue * 0.1f);
 
-        if (value > threshold)
+        if (value > threshold || value < -threshold)
         {
             _isGamepadInputting = true;
         }
