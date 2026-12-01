@@ -209,7 +209,7 @@ public struct MeshScene3DBucketMeta
     public uint DrawSlot;
 }
 
-/// <summary>Per-draw GPU record indexed by <c>SV_DrawIndex</c> during indirect rendering (16 bytes).</summary>
+/// <summary>Per-draw GPU record indexed by <c>gpu_draw_index()</c> during indirect rendering (16 bytes).</summary>
 [StructLayout(LayoutKind.Sequential)]
 public struct MeshScene3DDrawEntry
 {
@@ -230,7 +230,7 @@ public struct MeshScene3DPassHeader
     /// <summary>Row-major view-projection matrix.</summary>
     public Matrix4x4 ViewProjection;
 
-    /// <summary>View into the run's contiguous <see cref="MeshScene3DDrawEntry"/> records indexed by <c>SV_DrawIndex</c>.</summary>
+    /// <summary>View into the run's contiguous <see cref="MeshScene3DDrawEntry"/> records indexed by <c>gpu_draw_index()</c>.</summary>
     public GPUBufferView DrawEntries;
 
     /// <summary>View of the persistent <see cref="MeshScene3DInstance"/> pool buffer.</summary>

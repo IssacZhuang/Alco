@@ -891,7 +891,8 @@ public unsafe class TestMeshScene3D
                     Depth = new DepthAttachment { Target = depthTarget, Load = LoadOp.Clear, Store = StoreOp.Store, Clear = 1f },
                 };
 
-                // Frame 1: Normal pass splits by (Material, IndexType, HeapPage) -> 3 calls on MDI vs 4 on single-draw.
+                Assert.That(scene.IsMultiDrawEnabled, Is.True, $"{backend} must batch compatible draw records.");
+                // Frame 1: The normal pass splits by (Material, IndexType, HeapPage).
                 context.BeginFrame();
                 scene.PrepareAndCull(context, MeshScene3DCullView.FromCamera(camera, cullMargin: 0f));
                 int drawCalls1;

@@ -406,6 +406,7 @@ internal abstract unsafe partial class VulkanCommandBuffer
     /// <param name="stride">Argument stride in bytes; zero selects tightly packed records.</param>
     public override void DrawIndirect(GPURange root, GPURange arguments, uint drawCount = 1, uint stride = 0)
     {
+        if (drawCount == 0) return;
         Debug.Assert(this.Owner != null);
         BindRoot(this, root);
         if (!this.Owner.AddressCommands)
@@ -438,6 +439,7 @@ internal abstract unsafe partial class VulkanCommandBuffer
     /// <param name="stride">Argument stride in bytes; zero selects tightly packed records.</param>
     public override void DrawIndexedIndirect(GPURange root, GPURange indices, IndexType type, GPURange arguments, uint drawCount = 1, uint stride = 0)
     {
+        if (drawCount == 0) return;
         Debug.Assert(this.Owner != null);
         BindRoot(this, root);
         BindIndices(this, indices, type);

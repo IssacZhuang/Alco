@@ -135,6 +135,7 @@ internal sealed unsafe partial class D3D12CommandPool : GPUCommandPool
     {
         internal uint Type;
         internal uint Stride;
+        internal IndirectOrdinal Ordinal;
         internal nint Native;
     }
 
@@ -177,18 +178,19 @@ internal sealed unsafe partial class D3D12CommandPool : GPUCommandPool
         }
     }
 
-    internal nint GetSignature(uint type, uint stride)
+    /// <summary>Gets the pool's cached signature for a native indirect record layout.</summary>
+    public nint GetSignature(uint type, uint stride, IndirectOrdinal ordinal)
     {
         for (uint i = 0; i < SignatureCount; ++i)
-            if (Signatures[i].Type == type && Signatures[i].Stride == stride) return Signatures[i].Native;
+            if (Signatures[i].Type == type && Signatures[i].Stride == stride && Signatures[i].Ordinal == ordinal) return Signatures[i].Native;
         nint signature = 0;
-        D3D12Interop.Check(CommandCreateSignature(Owner.Native, type, stride, &signature), "CreateCommandSignature");
+        D3D12Interop.Check(CommandCreateSignature(Owner.Native, type, stride, Owner.RootSignature, ordinal, &signature), "CreateCommandSignature");
         if (SignatureCount == SignatureCapacity)
         {
             SignatureCapacity = Math.Max(4u, SignatureCapacity * 2);
             Signatures = (IndirectSignature*)NativeMemory.Realloc(Signatures, (nuint)SignatureCapacity * (nuint)sizeof(IndirectSignature));
         }
-        Signatures[SignatureCount++] = new IndirectSignature { Type = type, Stride = stride, Native = signature };
+        Signatures[SignatureCount++] = new IndirectSignature { Type = type, Stride = stride, Ordinal = ordinal, Native = signature };
         return signature;
     }
 
@@ -242,6 +244,7 @@ internal sealed unsafe partial class D3D12CommandPool : GPUCommandPool
             }
             if (commands.Swapchain != null) commands.CancelSwapchainAcquire(commands.Swapchain);
             D3D12Interop.CheckExecution(CommandResetAllocator(commands.Allocator), "ID3D12CommandAllocator.Reset");
+            commands.ResetPackedArguments();
             Array.Clear(commands.UsedSwapchains, 0, (int)commands.SwapchainCount);
             Array.Clear(commands.ColorViews);
             Array.Clear(commands.ResolveViews);
@@ -358,6 +361,8 @@ internal sealed unsafe partial class D3D12CommandBuffer : GPUCommandBuffer
         Release(ResolveNative);
         Release(Native);
         Release(Allocator);
+        ResetPackedArguments();
+        PackedArguments.Destroy();
         Release(TimestampHeap);
         if (TimestampResults != null) CommandUnmapReadback(TimestampReadback);
         Release(TimestampReadback);
@@ -442,6 +447,7 @@ internal sealed unsafe partial class D3D12CommandBuffer : GPUCommandBuffer
         {
             CommandRootSignature(Native, Owner.RootSignature, true);
             CommandRootAddress(Native, BoundRoot, true);
+            CommandZeroDrawIndex(Native);
         }
     }
 
@@ -518,6 +524,20 @@ internal sealed unsafe partial class D3D12CommandBuffer : GPUCommandBuffer
         if (source == 0 || destination == 0) return;
         uint sourceAccess = BarrierAccess(beforeAccess);
         uint destinationAccess = BarrierAccess(afterAccess);
+        if (!Owner.IncrementingIndirectConstant && Owner.Queues[Pool.QueueIndex].Type == 0)
+        {
+            // The compatibility packer consumes the same input as an indirect draw, through a compute SRV.
+            if ((beforeAccess & Access.IndirectRead) != 0)
+            {
+                if (source != CommandSyncAll) source |= CommandSyncCompute;
+                sourceAccess |= 0x80;
+            }
+            if ((afterAccess & Access.IndirectRead) != 0)
+            {
+                if (destination != CommandSyncAll) destination |= CommandSyncCompute;
+                destinationAccess |= 0x80;
+            }
+        }
         CommandGlobalBarrier* barriers = stackalloc CommandGlobalBarrier[4];
         uint count = 0;
         bool execution = false;
@@ -748,7 +768,10 @@ internal sealed unsafe partial class D3D12CommandBuffer : GPUCommandBuffer
         RenderFlags = flags;
         HasGpuWork = true;
         if ((flags & RenderingFlags.Resuming) == 0) TransitionAttachments(true);
-        CommandBeginPass(Native, ColorCount, colors, depthStencilView != null ? &depthStencil : null, (uint)flags | 1u);
+        if (Owner.IncrementingIndirectConstant)
+            CommandBeginPass(Native, ColorCount, colors, depthStencilView != null ? &depthStencil : null, (uint)flags | 1u);
+        else
+            BeginPackablePass(colors, depthStencil);
         InRenderPass = true;
         Suspended = false;
         DepthState = new DepthStencilState();
@@ -765,7 +788,15 @@ internal sealed unsafe partial class D3D12CommandBuffer : GPUCommandBuffer
         CommandEndPass(Native);
         InRenderPass = false;
         Suspended = (RenderFlags & RenderingFlags.Suspending) != 0;
-        if (!Suspended) TransitionAttachments(false);
+        if (!Suspended)
+        {
+            if (!Owner.IncrementingIndirectConstant && PackedPassHasResolve)
+            {
+                BeginPackedSegment(preserveContents: true, resolve: true);
+                CommandEndPass(Native);
+            }
+            TransitionAttachments(false);
+        }
         Array.Clear(ColorViews, 0, (int)ColorCount);
         Array.Clear(ResolveViews, 0, (int)ColorCount);
         ColorCount = 0;
@@ -856,6 +887,7 @@ internal sealed unsafe partial class D3D12CommandBuffer : GPUCommandBuffer
     /// <param name="stride">The record stride; zero selects 16 bytes.</param>
     public override void DrawIndirect(GPURange root, GPURange arguments, uint drawCount = 1, uint stride = 0)
     {
+        if (drawCount == 0) return;
         Debug.Assert(Recording && InRenderPass && Pipeline != null && !Pipeline.Compute && !Pipeline.Mesh);
         BindRoot(root);
         BindNativePipeline(IndexType.UInt16);
@@ -871,6 +903,7 @@ internal sealed unsafe partial class D3D12CommandBuffer : GPUCommandBuffer
     /// <param name="stride">The record stride; zero selects 20 bytes.</param>
     public override void DrawIndexedIndirect(GPURange root, GPURange indices, IndexType type, GPURange arguments, uint drawCount = 1, uint stride = 0)
     {
+        if (drawCount == 0) return;
         Debug.Assert(Recording && InRenderPass && Pipeline != null && !Pipeline.Compute && !Pipeline.Mesh);
         BindRoot(root);
         BindIndices(indices, type);
@@ -1067,10 +1100,23 @@ internal sealed unsafe partial class D3D12CommandBuffer : GPUCommandBuffer
 
     private void ExecuteIndirect(GPURange arguments, uint type, uint count, uint stride)
     {
+        if (count == 0) return;
         D3D12GpuHeapOwner buffer = (D3D12GpuHeapOwner)arguments.Buffer!;
         Debug.Assert(buffer.Device == Owner);
-        if (count == 0) return;
-        CommandIndirect(Native, Pool.GetSignature(type, stride), count, buffer.Native, arguments.Offset);
+        ulong offset = arguments.Offset;
+        IndirectOrdinal ordinal = IndirectOrdinal.None;
+        if (count > 1 && type <= 1)
+        {
+            ordinal = Owner.IncrementingIndirectConstant ? IndirectOrdinal.Incrementing : IndirectOrdinal.Packed;
+            if (ordinal == IndirectOrdinal.Packed)
+            {
+                uint recordBytes = type == 0 ? 16u : 20u;
+                buffer = PreparePackedDraws(buffer, offset, count, stride, recordBytes);
+                offset = 0;
+                stride = recordBytes + sizeof(uint);
+            }
+        }
+        CommandIndirect(Native, Pool.GetSignature(type, stride, ordinal), count, buffer.Native, offset);
         HasGpuWork = true;
     }
 

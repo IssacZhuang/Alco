@@ -370,9 +370,7 @@ public sealed partial class World3DScene
             };
             using RenderContext.RenderScope pass = context.RenderContext.BeginRenderPass(attachments);
 
-            int packetLimit = _scene._system.ActiveBackend is GraphicsBackend.Vulkan or GraphicsBackend.VulkanCompact
-                ? (int)Math.Clamp(_scene._system.Caps.MaxIndirectDrawCount, 1u, (uint)int.MaxValue)
-                : 1;
+            int packetLimit = (int)Math.Clamp(_scene._system.Caps.MaxIndirectDrawCount, 1u, (uint)int.MaxValue);
 
             bool giValid = _scene._recordedVoxelGiEnabled && _scene._frameGiOutputDiffuseRG.IsValid;
             uint drawFlags = 0u;

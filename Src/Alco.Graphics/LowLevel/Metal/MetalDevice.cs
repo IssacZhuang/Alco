@@ -1,4 +1,4 @@
-﻿// Metal backend part 1: device creation and destruction, capabilities, timelines, memory heaps, and waitIdle.
+// Metal backend part 1: device creation and destruction, capabilities, timelines, memory heaps, and waitIdle.
 
 using System.Diagnostics;
 using System.Runtime.InteropServices;
@@ -35,11 +35,59 @@ internal sealed class CounterPage
     internal ulong[] occupied = new ulong[64];
 }
 
-internal sealed unsafe class NativeCommandBuffer
+internal sealed class NativeCommandBuffer : IDisposable
 {
-    internal Mtl.MTL4CommandBuffer Buffer;
-    internal Mtl.MTL4CommandAllocator Allocator;
-    internal NativeCommandBuffer Next = null!;
+    public readonly Mtl.MTL4CommandBuffer Buffer;
+    private readonly Mtl.MTL4CommandAllocator Allocator;
+    private Mtl.MTL4CommandAllocator PreparationAllocator;
+    public RenderingFlags RenderFlags;
+    public int FirstIndirect;
+    public int IndirectCount;
+    public bool HasGpuWork;
+    public NativeCommandBuffer? Next;
+
+    /// <summary>The optional preparation buffer recorded before this buffer.</summary>
+    public Mtl.MTL4CommandBuffer Preparation { get; private set; }
+
+    /// <summary>Creates a native command buffer and its allocator.</summary>
+    public NativeCommandBuffer(Mtl.MTLDevice device) => (Buffer, Allocator) = Allocate(device);
+
+    /// <summary>Starts the native render or compute command buffer.</summary>
+    public void Begin() => Buffer.BeginCommandBuffer(Allocator);
+
+    /// <summary>Starts a lazily allocated native buffer for indirect command preparation.</summary>
+    public Mtl.MTL4CommandBuffer BeginPreparation(Mtl.MTLDevice device)
+    {
+        if (Preparation.NativePtr == 0) (Preparation, PreparationAllocator) = Allocate(device);
+        Preparation.BeginCommandBuffer(PreparationAllocator);
+        return Preparation;
+    }
+
+    /// <summary>Recycles allocator storage after execution or discard.</summary>
+    public void Reset()
+    {
+        Allocator.Reset();
+        if (PreparationAllocator.NativePtr != 0) PreparationAllocator.Reset();
+    }
+
+    /// <summary>Releases owned buffers and allocators.</summary>
+    public void Dispose()
+    {
+        Buffer.Dispose();
+        Allocator.Dispose();
+        Preparation.Dispose();
+        PreparationAllocator.Dispose();
+    }
+
+    private static (Mtl.MTL4CommandBuffer, Mtl.MTL4CommandAllocator) Allocate(Mtl.MTLDevice device)
+    {
+        Mtl.MTL4CommandBuffer buffer = device.NewCommandBuffer;
+        if (buffer.NativePtr == 0) throw MetalBackend.CreationFailure(default, "command buffer");
+        Mtl.MTL4CommandAllocator allocator = device.NewCommandAllocator();
+        if (allocator.NativePtr != 0) return (buffer, allocator);
+        buffer.Dispose();
+        throw MetalBackend.CreationFailure(default, "command allocator");
+    }
 }
 
 internal unsafe struct MetalTimestampSlot
@@ -178,6 +226,7 @@ internal sealed unsafe partial class MetalDevice : GPUDevice
             MetalBackend.AddResident(device, device.BufferViewTable);
             NativeMemory.Clear((void*)device.BufferViewTable.Contents, BufferViewSlots.Capacity * sizeof(ulong));
             device.BufferViews = new BufferViewSlots((ulong*)device.BufferViewTable.Contents);
+            device.CreateDrawOrdinals();
             device.TimestampQueryCount = desc.TimestampQueryCount;
             device.Capabilities = new DeviceCaps
             {
@@ -197,7 +246,7 @@ internal sealed unsafe partial class MetalDevice : GPUDevice
                 TextureCompressionAstc = true,
                 StorageInputOutput16 = true,
                 IndirectMeshDraw = device.MtlDevice.SupportsFamily(Mtl.MTLGPUFamily.Apple9),
-                MaxIndirectDrawCount = uint.MaxValue,
+                MaxIndirectDrawCount = IndirectDrawCapacity,
             };
             return device;
         }
@@ -229,6 +278,7 @@ internal sealed unsafe partial class MetalDevice : GPUDevice
             page.Heap.Dispose();
             page = next;
         }
+        DestroyIndirectDrawStorage();
         BufferViews = null;
         if (BufferViewTable.NativePtr != 0)
         {

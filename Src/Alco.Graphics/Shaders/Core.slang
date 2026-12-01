@@ -2,6 +2,29 @@
 
 module Core;
 
+struct GPUDrawIndexData
+{
+    uint Index;
+};
+
+[[vk::binding(4, 0)]] ConstantBuffer<GPUDrawIndexData> gpu_draw_index_data : register(b4);
+
+/// Vertex stage: returns the zero-based indirect command slot, including empty slots, or zero for a direct draw.
+[require(vertex)]
+[ForceInline]
+public uint gpu_draw_index()
+{
+    __target_switch
+    {
+    case spirv: return spirv_asm
+    {
+        OpCapability DrawParameters;
+        result:$$uint = OpLoad builtin(DrawIndex:uint);
+    };
+    default: return gpu_draw_index_data.Index;
+    }
+}
+
 // GPU buffer operations allow Index to vary across lanes without caller-side nonuniform annotations.
 public struct GPUBufferView
 {

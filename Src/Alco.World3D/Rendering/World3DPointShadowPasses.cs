@@ -271,8 +271,7 @@ public sealed partial class World3DScene
         private void DrawTier(RenderContext context, int tier)
         {
             Texture texture = _scene._pointShadowTextures[tier]!;
-            uint packetLimit = _scene._system.ActiveBackend is GraphicsBackend.Vulkan or GraphicsBackend.VulkanCompact
-                ? Math.Max(1u, _scene._system.Caps.MaxIndirectDrawCount) : 1u;
+            uint packetLimit = Math.Max(1u, _scene._system.Caps.MaxIndirectDrawCount);
             ReadOnlySpan<PointShadowFaceUpdate> updates = CollectionsMarshal.AsSpan(_scene._pointShadowFaceUpdates);
             ReadOnlySpan<PointShadowBatch> batches = CollectionsMarshal.AsSpan(_scene._pointShadowBatches);
             for (int i = 0; i < updates.Length; ++i)

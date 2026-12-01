@@ -38,14 +38,9 @@ float3 normalizeOr(float3 direction, float3 fallback)
 }
 
 [shader("vertex")]
-#ifdef ALCO_GRAPHICS_DRAW_INDEX
-public ShadowVaryings vsMain<T : ISurface>(uint vertexId : SV_VertexID, uint drawId : SV_DrawIndex)
-{
-#else
 public ShadowVaryings vsMain<T : ISurface>(uint vertexId : SV_VertexID)
 {
-    uint drawId = 0u;
-#endif
+    uint drawId = gpu_draw_index();
     World3DShadowDrawRoot root = gpu_load_root<World3DShadowDrawRoot>();
     World3DView view = gpu_load<World3DView>(root.Views, root.ViewIndex);
     World3DDrawRef draw = gpu_load<World3DDrawRef>(root.DrawRefs, root.FirstDraw + drawId);

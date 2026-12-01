@@ -94,15 +94,9 @@ float2 encodeGeometryNormal(float3 normal)
 }
 
 [shader("vertex")]
-#ifdef ALCO_GRAPHICS_DRAW_INDEX
-public GBufferVaryings vsMain<T : ISurface>(uint vertexId : SV_VertexID, uint drawId : SV_DrawIndex)
-{
-#else
 public GBufferVaryings vsMain<T : ISurface>(uint vertexId : SV_VertexID)
 {
-    // The caller submits one indirect record at a time on backends without DrawIndex.
-    uint drawId = 0u;
-#endif
+    uint drawId = gpu_draw_index();
     World3DGBufferRoot root = gpu_load_root<World3DGBufferRoot>();
     World3DView view = gpu_load<World3DView>(root.Views, root.ViewIndex);
     World3DDrawRef draw = gpu_load<World3DDrawRef>(root.DrawRefs, root.FirstDraw + drawId);

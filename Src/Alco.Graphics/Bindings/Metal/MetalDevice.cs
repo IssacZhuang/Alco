@@ -90,6 +90,14 @@ namespace Metal
             return new(ObjectiveCRuntime.IntPtr_objc_msgSend(NativePtr, sel_newDepthStencilStateWithDescriptor, descriptor));
         }
 
+        /// <summary>Creates a GPU-encodable indirect command buffer.</summary>
+        public MTLIndirectCommandBuffer NewIndirectCommandBuffer(MTLIndirectCommandBufferDescriptor descriptor, ulong capacity, MTLResourceOptions options)
+        {
+            return new(ObjectiveCRuntime.IntPtr_objc_msgSend(NativePtr, sel_newIndirectCommandBuffer, descriptor.NativePtr, capacity, (ulong)options));
+        }
+
+        private static readonly Selector sel_newIndirectCommandBuffer = "newIndirectCommandBufferWithDescriptor:maxCommandCount:options:";
+
         public MTLHeap NewHeap(MTLHeapDescriptor descriptor)
         {
             return new(ObjectiveCRuntime.IntPtr_objc_msgSend(NativePtr, sel_newHeapWithDescriptor, descriptor));

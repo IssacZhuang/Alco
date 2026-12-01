@@ -53,7 +53,7 @@ public struct MeshScene3DBucketMeta
     public uint DrawSlot;
 };
 
-// Per-draw GPU record indexed by SV_DrawIndex (16 bytes).
+// Per-draw GPU record indexed by gpu_draw_index() (16 bytes).
 public struct MeshScene3DDrawEntry
 {
     public GPUBufferView Vertices;

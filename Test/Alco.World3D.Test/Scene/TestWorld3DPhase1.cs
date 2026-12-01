@@ -176,16 +176,18 @@ public sealed class TestWorld3DPhase1
     }
 
     /// <summary>Reads back indexed commands and lit pixels across packets, page-separated LODs and surface routes.</summary>
-    [Test]
+    [TestCase(GraphicsBackend.VulkanCompact, Category = "VulkanCompact")]
+    [TestCase(GraphicsBackend.Dx12)]
+    [TestCase(GraphicsBackend.Metal)]
     [NonParallelizable]
     [Category("AlcoGpu")]
-    [Category("VulkanCompact")]
-    public void VulkanCompactIndexedArgsAndPixelsRoundTrip()
+    public void IndexedArgsAndPixelsRoundTrip(GraphicsBackend backend)
     {
-        using SceneHarness harness = new(GraphicsBackend.VulkanCompact);
+        using SceneHarness harness = new(backend);
         using Texture output = harness.CreateOutput();
         World3DScene scene = harness.Scene;
-        Assert.That(harness.System.ActiveBackend, Is.EqualTo(GraphicsBackend.VulkanCompact));
+        Assert.That(harness.System.ActiveBackend, Is.EqualTo(backend));
+        Assert.That(harness.System.Caps.MaxIndirectDrawCount, Is.GreaterThan(1u));
         // Isolate base color below the bloom threshold, with a black sky for the backface probe.
         scene.Lighting = new World3DLighting
         {
@@ -630,9 +632,9 @@ public sealed class TestWorld3DPhase1
             {
                 return Gpu.CreateDevice(new DeviceDesc { Backend = backend, Headless = true });
             }
-            catch (GPUException ex) when (backend == GraphicsBackend.VulkanCompact && ex.Error == Error.Unsupported)
+            catch (GPUException ex) when (ex.Error == Error.Unsupported && backend != GraphicsBackend.NoGPU)
             {
-                Assert.Ignore($"VulkanCompact is unsupported on this host: {ex.Message}");
+                Assert.Ignore($"{backend} is unsupported on this host: {ex.Message}");
                 throw;
             }
         }

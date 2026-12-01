@@ -1,4 +1,4 @@
-﻿// Metal backend part 3: command recording, submission, presentation, timestamps, and render-pass state.
+// Metal backend part 3: command recording, submission, presentation, timestamps, and render-pass state.
 
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
@@ -33,10 +33,7 @@ internal sealed unsafe partial class MetalDevice : GPUDevice
         using Mtl.NSAutoreleasePool autorelease = new();
         Debug.Assert(queueIndex < Capabilities.QueueCount && desc.Completion.Semaphore != null && completion.Owner == this);
         MetalQueue queue = MtlQueues[queueIndex];
-        ulong count = (ulong)desc.Commands.Length;
-        for (int i = 0; i < desc.Commands.Length; ++i) count += ((MetalCommandBuffer)desc.Commands[i]).NativeCount - 1;
-        if ((ulong)queue.Submission.Length < count) queue.Submission = new Mtl.MTL4CommandBuffer[count];
-        ulong nativeIndex = 0;
+        int capacity = 0;
         for (int i = 0; i < desc.Commands.Length; ++i)
         {
             MetalCommandBuffer commands = (MetalCommandBuffer)desc.Commands[i];
@@ -44,8 +41,7 @@ internal sealed unsafe partial class MetalDevice : GPUDevice
             Debug.Assert(!commands.UsesSwapchain || queueIndex == 0);
             commands.Retirement = queue.Completion;
             commands.RetirementValue = queue.SubmittedValue + 1;
-            NativeCommandBuffer native = commands.NativeBuffers;
-            for (uint j = 0; j < commands.NativeCount; ++j, native = native.Next) queue.Submission[nativeIndex++] = native.Buffer;
+            capacity += (int)commands.NativeCount + commands.IndirectPreparationCount;
             if (commands.AcquiredSwapchain != null)
             {
                 MetalSwapchain acquired = commands.AcquiredSwapchain;
@@ -64,15 +60,13 @@ internal sealed unsafe partial class MetalDevice : GPUDevice
             Debug.Assert(wait.Semaphore != null && semaphore.Owner == this);
             queue.Handle.Wait(semaphore.SharedEvent, wait.Value);
         }
+        if (queue.Submission.Length < capacity) queue.Submission = new Mtl.MTL4CommandBuffer[capacity];
         // MetalTools enumerates residency on the CPU during commit without synchronizing concurrent updates.
         if (ShaderValidation)
         {
-            lock (ResidencyLock)
-            {
-                if (count != 0) queue.Handle.Commit(queue.Submission, count);
-            }
+            lock (ResidencyLock) CommitCommands(queue, desc.Commands);
         }
-        else if (count != 0) queue.Handle.Commit(queue.Submission, count);
+        else CommitCommands(queue, desc.Commands);
         if (swapchain != null)
         {
             queue.Handle.SignalDrawable(swapchain.Drawable);
@@ -98,6 +92,40 @@ internal sealed unsafe partial class MetalDevice : GPUDevice
             swapchain.ReleaseDrawable();
         }
     }
+
+    private static void CommitCommands(MetalQueue queue, ReadOnlySpan<GPUCommandBuffer> commandBuffers)
+    {
+        Mtl.MTL4CommandBuffer[] submission = queue.Submission;
+        int count = 0;
+        int continuationCount = 0;
+        for (int i = 0; i < commandBuffers.Length; ++i)
+        {
+            MetalCommandBuffer commands = (MetalCommandBuffer)commandBuffers[i];
+            NativeCommandBuffer native = commands.NativeBuffers;
+            for (uint j = 0; j < commands.NativeCount; ++j, native = native.Next!)
+            {
+                RenderingFlags flags = native.RenderFlags;
+                Debug.Assert(((flags & RenderingFlags.Resuming) != 0) == (continuationCount != 0));
+                if (native.IndirectCount != 0) submission[count++] = native.Preparation;
+                if (flags == RenderingFlags.None)
+                {
+                    submission[count++] = native.Buffer;
+                    continue;
+                }
+
+                // Stage the render segments at the tail so all preparation precedes the logical pass.
+                submission[submission.Length - ++continuationCount] = native.Buffer;
+                if ((flags & RenderingFlags.Suspending) != 0) continue;
+                int continuationStart = submission.Length - continuationCount;
+                submission.AsSpan(continuationStart, continuationCount).Reverse();
+                Array.Copy(submission, continuationStart, submission, count, continuationCount);
+                count += continuationCount;
+                continuationCount = 0;
+            }
+        }
+        Debug.Assert(continuationCount == 0);
+        if (count != 0) queue.Handle.Commit(submission.AsSpan(0, count));
+    }
 }
 
 internal sealed unsafe partial class MetalCommandPool : GPUCommandPool
@@ -111,25 +139,13 @@ internal sealed unsafe partial class MetalCommandPool : GPUCommandPool
         if (context != null) NextBuffer = context.Next;
         else
         {
-            context = CreateContext();
+            context = new MetalCommandBuffer(this);
             if (Last != null) Last.Next = context;
             else First = context;
             Last = context;
         }
         Debug.Assert(!context.Recording && !context.Ended);
-        context.Native = context.NativeBuffers;
-        context.Commands = context.Native.Buffer;
-        context.NativeCount = 1;
-        context.Commands.BeginCommandBuffer(context.Native.Allocator);
-        context.RootAddress = 0;
-        context.Arguments.SetAddress(0, MetalInterop.ArgRootIndex);
-        context.Arguments.SetAddress(0, MetalInterop.ArgTextureHeapIndex);
-        context.Arguments.SetAddress(0, MetalInterop.ArgSamplerHeapIndex);
-        context.Arguments.SetAddress(Owner.BufferViewTable.GpuAddress, MetalInterop.ArgBufferViewTableIndex);
-        context.TimestampCount = 0;
-        context.Pipeline = null;
-        context.Recording = true;
-        context.RenderContinuation = false;
+        context.BeginRecording();
         return context;
     }
 
@@ -162,15 +178,32 @@ internal sealed unsafe partial class MetalCommandPool : GPUCommandPool
 
 internal sealed unsafe partial class MetalCommandBuffer : GPUCommandBuffer
 {
-    internal void DestroyContext()
+    private readonly List<string> DebugGroups = [];
+    private bool PendingIndirectBoundary;
+
+    /// <summary>Starts recording with the default bindings.</summary>
+    public void BeginRecording()
     {
-        for (NativeCommandBuffer native = NativeBuffers; native != null;)
-        {
-            NativeCommandBuffer next = native.Next;
-            native.Buffer.Dispose();
-            native.Allocator.Dispose();
-            native = next;
-        }
+        Native = NativeBuffers;
+        NativeCount = 1;
+        BeginNativeCommands();
+        RootAddress = TextureHeapAddress = SamplerHeapAddress = 0;
+        Arguments.SetAddress(0, MetalInterop.ArgRootIndex);
+        Arguments.SetAddress(0, MetalInterop.ArgTextureHeapIndex);
+        Arguments.SetAddress(0, MetalInterop.ArgSamplerHeapIndex);
+        Arguments.SetAddress(Owner.BufferViewTable.GpuAddress, MetalInterop.ArgBufferViewTableIndex);
+        Arguments.SetAddress(Owner.DrawOrdinalAddress, MetalInterop.ArgDrawOrdinalIndex);
+        TimestampCount = 0;
+        Pipeline = null;
+        Recording = true;
+    }
+
+    /// <summary>Releases the context and the storage owned by its command buffers.</summary>
+    public void DestroyContext()
+    {
+        for (NativeCommandBuffer? native = NativeBuffers; native != null; native = native.Next)
+            native.Dispose();
+        DestroyIndirectBatches();
         Arguments.Dispose();
         Pass.Dispose();
         for (uint i = 0; i < Owner.TimestampQueryCount && Timestamps != null && Timestamps[i].Page != null;)
@@ -185,28 +218,63 @@ internal sealed unsafe partial class MetalCommandBuffer : GPUCommandBuffer
         Timestamps = null;
     }
 
-    internal void EndCompute()
+    /// <summary>Recycles a retired or discarded recording while keeping its owned storage.</summary>
+    public void ResetRecording()
     {
-        if (Compute.NativePtr != 0)
+        Debug.Assert(Retirement.NativePtr == 0 || Retirement.SignaledValue >= RetirementValue);
+        if (AcquiredSwapchain != null)
         {
-            Compute.EndEncoding();
-            Compute.Dispose();
-            Compute = default;
+            AcquiredSwapchain.AcquiringCommands = null;
+            AcquiredSwapchain = null;
         }
+        if (Render.NativePtr != 0) EndRenderPass();
+        EndCompute();
+        if (Recording) EndNativeCommands();
+        DebugGroups.Clear();
+        IndirectBatchCount = 0;
+        IndirectPreparationCount = 0;
+        Recording = Ended = UsesSwapchain = false;
+        Retirement = default;
+        RetirementValue = 0;
+        for (NativeCommandBuffer? native = NativeBuffers; native != null; native = native.Next)
+            native.Reset();
+    }
+
+    private void EndCompute()
+    {
+        if (Compute.NativePtr == 0) return;
+        Compute.EndEncoding();
+        Compute.Dispose();
+        Compute = default;
     }
 
     private Mtl.MTL4CommandBuffer NativeCommands()
     {
-        if (Commands.NativePtr == 0)
-        {
-            if (Native.Next == null)
-                Native.Next = new NativeCommandBuffer { Buffer = Owner.MtlDevice.NewCommandBuffer, Allocator = Owner.MtlDevice.NewCommandAllocator() };
-            Native = Native.Next;
-            Commands = Native.Buffer;
-            ++NativeCount;
-            Commands.BeginCommandBuffer(Native.Allocator);
-        }
+        if (Commands.NativePtr != 0) return Commands;
+        Native = Native.Next ??= new NativeCommandBuffer(Owner.MtlDevice);
+        ++NativeCount;
+        BeginNativeCommands();
         return Commands;
+    }
+
+    private void BeginNativeCommands()
+    {
+        PendingIndirectBoundary = false;
+        Native.RenderFlags = RenderingFlags.None;
+        Native.HasGpuWork = false;
+        Native.FirstIndirect = IndirectBatchCount;
+        Native.IndirectCount = 0;
+        Native.Begin();
+        Commands = Native.Buffer;
+        for (int i = 0; i < DebugGroups.Count; ++i) Commands.PushDebugGroup(DebugGroups[i]);
+    }
+
+    private void EndNativeCommands()
+    {
+        if (Commands.NativePtr == 0) return;
+        for (int i = 0; i < DebugGroups.Count; ++i) Commands.PopDebugGroup();
+        Commands.EndCommandBuffer();
+        Commands = default;
     }
 
     private Mtl.MTL4ComputeCommandEncoder ComputeEncoder()
@@ -215,6 +283,7 @@ internal sealed unsafe partial class MetalCommandBuffer : GPUCommandBuffer
         if (Compute.NativePtr == 0)
         {
             Compute = new Mtl.MTL4ComputeCommandEncoder(MetalInterop.retain(NativeCommands().ComputeCommandEncoder.NativePtr));
+            Native.HasGpuWork = true;
             Compute.SetArgumentTable(Arguments);
             if (Pipeline != null && Pipeline.Compute.NativePtr != 0) Compute.SetComputePipelineState(Pipeline.Compute);
         }
@@ -235,15 +304,18 @@ internal sealed unsafe partial class MetalCommandBuffer : GPUCommandBuffer
     {
         using Mtl.NSAutoreleasePool autorelease = new();
         Debug.Assert(Recording);
-        NativeCommands().PushDebugGroup(name.ToString());
+        string group = name.ToString();
+        DebugGroups.Add(group);
+        if (Commands.NativePtr != 0) Commands.PushDebugGroup(group);
     }
 
     /// <summary>Closes the innermost open debug group.</summary>
     public override void EndDebugGroup()
     {
         using Mtl.NSAutoreleasePool autorelease = new();
-        Debug.Assert(Recording);
-        NativeCommands().PopDebugGroup();
+        Debug.Assert(Recording && DebugGroups.Count > 0);
+        DebugGroups.RemoveAt(DebugGroups.Count - 1);
+        if (Commands.NativePtr != 0) Commands.PopDebugGroup();
     }
 
     /// <summary>Inserts a standalone debug marker at the current position.</summary>
@@ -263,7 +335,16 @@ internal sealed unsafe partial class MetalCommandBuffer : GPUCommandBuffer
         using Mtl.NSAutoreleasePool autorelease = new();
         Debug.Assert(Recording && Render.NativePtr == 0);
         EndCompute();
-        Commands.EndCommandBuffer();
+        EndNativeCommands();
+        MetalPso? indirectPipeline = null;
+        NativeCommandBuffer native = NativeBuffers;
+        for (uint i = 0; i < NativeCount; ++i, native = native.Next!)
+        {
+            if (native.IndirectCount == 0) continue;
+            EncodeIndirectPreparation(native, indirectPipeline ??= Owner.GetIndirectPipeline());
+            ++IndirectPreparationCount;
+        }
+        DebugGroups.Clear();
         Recording = false;
         Ended = true;
     }
@@ -321,6 +402,7 @@ internal sealed unsafe partial class MetalCommandBuffer : GPUCommandBuffer
         {
             EndCompute();
             NativeCommands().WriteTimestampIntoHeap(Timestamps[index].Heap, Timestamps[index].Index);
+            Native.HasGpuWork = true;
         }
     }
 
@@ -356,7 +438,8 @@ internal sealed unsafe partial class MetalCommandBuffer : GPUCommandBuffer
         MetalTextureDescriptorHeap textureHeap = (MetalTextureDescriptorHeap)heap;
         using Mtl.NSAutoreleasePool autorelease = new();
         Debug.Assert(Recording && textureHeap.Owner == Owner);
-        Arguments.SetAddress(textureHeap.BaseBuffer.GpuAddress, MetalInterop.ArgTextureHeapIndex);
+        TextureHeapAddress = textureHeap.BaseBuffer.GpuAddress;
+        Arguments.SetAddress(TextureHeapAddress, MetalInterop.ArgTextureHeapIndex);
     }
 
     /// <summary>Binds the sampler descriptor heap.</summary>
@@ -365,7 +448,8 @@ internal sealed unsafe partial class MetalCommandBuffer : GPUCommandBuffer
         MetalSamplerDescriptorHeap samplerHeap = (MetalSamplerDescriptorHeap)heap;
         using Mtl.NSAutoreleasePool autorelease = new();
         Debug.Assert(Recording && samplerHeap.Owner == Owner);
-        Arguments.SetAddress(samplerHeap.Buffer.GpuAddress, MetalInterop.ArgSamplerHeapIndex);
+        SamplerHeapAddress = samplerHeap.Buffer.GpuAddress;
+        Arguments.SetAddress(SamplerHeapAddress, MetalInterop.ArgSamplerHeapIndex);
     }
 
     /// <summary>Inserts an execution and memory dependency between command scopes.</summary>
@@ -377,10 +461,14 @@ internal sealed unsafe partial class MetalCommandBuffer : GPUCommandBuffer
         Mtl.MTLStages destination = MetalInterop.BarrierStages(after, false);
         // Shared-event completion provides host visibility; a host-only destination blocks no future GPU stages.
         if (source == 0 || destination == 0) return;
-        ulong writes = (ulong)(Access.TransferWrite | Access.ShaderWrite | Access.ColorWrite | Access.DepthStencilWrite);
-        Mtl.MTL4VisibilityOptions visibility = ((ulong)beforeAccess & writes) != 0 ? Mtl.MTL4VisibilityOptions.Device : Mtl.MTL4VisibilityOptions.None;
+        const Access writes = Access.TransferWrite | Access.ShaderWrite | Access.ColorWrite | Access.DepthStencilWrite;
+        bool publishesWrites = (beforeAccess & writes) != 0;
+        Mtl.MTL4VisibilityOptions visibility = publishesWrites ? Mtl.MTL4VisibilityOptions.Device : Mtl.MTL4VisibilityOptions.None;
         ComputeEncoder().BarrierAfterStages(source, destination, visibility);
         EndCompute();
+        // Metal maps the indirect destination to Dispatch as well as render stages. Keep ICB preparation
+        // after this producer barrier, rather than hoisting it before the command buffer that contains it.
+        PendingIndirectBoundary |= publishesWrites && (after & (Stage.Indirect | Stage.AllCommands)) != 0 && (afterAccess & Access.IndirectRead) != 0;
     }
 
     /// <summary>Records a linear GPU-memory copy.</summary>
@@ -479,6 +567,12 @@ internal sealed unsafe partial class MetalCommandBuffer : GPUCommandBuffer
         using Mtl.NSAutoreleasePool autorelease = new();
         Debug.Assert(Recording && Render.NativePtr == 0 && Pool.Kind == MetalQueueKind.General && desc.Colors.Length <= 8);
         EndCompute();
+        if (PendingIndirectBoundary || (flags != RenderingFlags.None && Native.HasGpuWork)) EndNativeCommands();
+        Mtl.MTL4CommandBuffer commands = NativeCommands();
+        Native.HasGpuWork = true;
+        Native.RenderFlags = flags;
+        bool resuming = (flags & RenderingFlags.Resuming) != 0;
+        bool suspending = (flags & RenderingFlags.Suspending) != 0;
         Mtl.MTL4RenderPassDescriptor pass = Pass;
         MetalRenderView? area = (MetalRenderView?)(desc.Colors.Length != 0 ? desc.Colors[0].RenderView : desc.Depth.RenderView ?? desc.Stencil.RenderView);
         for (uint i = 0; i < 8; ++i)
@@ -489,7 +583,7 @@ internal sealed unsafe partial class MetalCommandBuffer : GPUCommandBuffer
                 GPUColorAttachment color = desc.Colors[(int)i];
                 MetalRenderView? view = (MetalRenderView?)color.RenderView;
                 area ??= view;
-                RenderAttachment(attachment, view, color.Load, color.Store);
+                RenderAttachment(attachment, view, resuming ? LoadOp.Load : color.Load, suspending ? StoreOp.Store : color.Store);
                 attachment.ClearColor = new Mtl.MTLClearColor { red = color.Clear.X, green = color.Clear.Y, blue = color.Clear.Z, alpha = color.Clear.W };
                 MetalRenderView? resolve = (MetalRenderView?)color.ResolveView;
                 if (resolve != null)
@@ -519,20 +613,25 @@ internal sealed unsafe partial class MetalCommandBuffer : GPUCommandBuffer
             else attachment.Texture = default;
         }
         Mtl.MTLRenderPassDepthAttachmentDescriptor depthAttachment = pass.DepthAttachment;
-        RenderAttachment(depthAttachment, (MetalRenderView?)desc.Depth.RenderView, desc.Depth.Load, desc.Depth.Store);
+        RenderAttachment(depthAttachment, (MetalRenderView?)desc.Depth.RenderView,
+            resuming ? LoadOp.Load : desc.Depth.Load, suspending ? StoreOp.Store : desc.Depth.Store);
         depthAttachment.ClearDepth = desc.Depth.Clear;
         Mtl.MTLRenderPassStencilAttachmentDescriptor stencilAttachment = pass.StencilAttachment;
-        RenderAttachment(stencilAttachment, (MetalRenderView?)desc.Stencil.RenderView, desc.Stencil.Load, desc.Stencil.Store);
+        RenderAttachment(stencilAttachment, (MetalRenderView?)desc.Stencil.RenderView,
+            resuming ? LoadOp.Load : desc.Stencil.Load, suspending ? StoreOp.Store : desc.Stencil.Store);
         stencilAttachment.ClearStencil = desc.Stencil.Clear;
         Debug.Assert(area != null);
         Extent2D extent = area.Extent;
         pass.RenderTargetWidth = extent.X;
         pass.RenderTargetHeight = extent.Y;
-        RenderContinuation = flags != RenderingFlags.None;
-        Mtl.MTL4RenderEncoderOptions options = (flags & RenderingFlags.Suspending) != 0 ?
-            Mtl.MTL4RenderEncoderOptions.Suspending : Mtl.MTL4RenderEncoderOptions.None;
-        if ((flags & RenderingFlags.Resuming) != 0) options |= Mtl.MTL4RenderEncoderOptions.Resuming;
-        Render = new Mtl.MTL4RenderCommandEncoder(MetalInterop.retain(NativeCommands().RenderCommandEncoder(Pass, options).NativePtr));
+        // Metal 4 on Apple M4 can page-fault when a stitched resuming encoder executes an ICB.
+        // Preserve logical continuations with ordinary encoders and explicit attachment store/load instead.
+        Render = new Mtl.MTL4RenderCommandEncoder(MetalInterop.retain(commands.RenderCommandEncoder(pass, Mtl.MTL4RenderEncoderOptions.None).NativePtr));
+        if (resuming)
+        {
+            const Mtl.MTLStages attachments = Mtl.MTLStages.StageFragment | Mtl.MTLStages.StageTile;
+            Render.BarrierAfterQueueStages(attachments, attachments, Mtl.MTL4VisibilityOptions.Device);
+        }
         Render.SetArgumentTable(Arguments, MetalInterop.RenderStages);
         Render.SetFrontFacingWinding(Mtl.MTLWinding.CounterClockwise);
         Render.SetViewport(new Mtl.MTLViewport { width = extent.X, height = extent.Y, zfar = 1 });
@@ -551,11 +650,7 @@ internal sealed unsafe partial class MetalCommandBuffer : GPUCommandBuffer
         Render.Dispose();
         Render = default;
         Pipeline = null;
-        if (RenderContinuation)
-        {
-            Commands.EndCommandBuffer();
-            Commands = default;
-        }
+        if (Native.RenderFlags != RenderingFlags.None) EndNativeCommands();
         uint resolveMask = ColorResolveMask;
         for (uint i = 0; i < 8; ++i)
         {
@@ -644,13 +739,13 @@ internal sealed unsafe partial class MetalCommandBuffer : GPUCommandBuffer
     /// <param name="stride">The byte stride between draws; zero uses the native argument size.</param>
     public override void DrawIndirect(GPURange root, GPURange arguments, uint drawCount = 1, uint stride = 0)
     {
+        if (drawCount == 0) return;
         using Mtl.NSAutoreleasePool autorelease = new();
         Debug.Assert(Render.NativePtr != 0 && Pipeline != null && !Pipeline.Mesh);
         RootData(root);
-        if (stride == 0) stride = (uint)sizeof(Mtl.MTLDrawPrimitivesIndirectArguments);
         ulong address = ((MetalGpuHeapOwner)arguments.Buffer!).Address + arguments.Offset;
-        for (uint i = 0; i < drawCount; ++i)
-            Render.DrawPrimitives(Pipeline.PrimitiveType, address + i * stride);
+        if (drawCount == 1) Render.DrawPrimitives(Pipeline.PrimitiveType, address);
+        else DrawMultiIndirect(address, drawCount, stride == 0 ? (uint)sizeof(Mtl.MTLDrawPrimitivesIndirectArguments) : stride);
     }
 
     /// <summary>Records indexed draws with GPU arguments using the bound graphics pipeline's topology.</summary>
@@ -662,15 +757,17 @@ internal sealed unsafe partial class MetalCommandBuffer : GPUCommandBuffer
     /// <param name="stride">The byte stride between draws; zero uses the native argument size.</param>
     public override void DrawIndexedIndirect(GPURange root, GPURange indices, IndexType type, GPURange arguments, uint drawCount = 1, uint stride = 0)
     {
+        if (drawCount == 0) return;
         using Mtl.NSAutoreleasePool autorelease = new();
         Debug.Assert(Render.NativePtr != 0 && Pipeline != null && !Pipeline.Mesh);
         RootData(root);
-        if (stride == 0) stride = (uint)sizeof(Mtl.MTLDrawIndexedPrimitivesIndirectArguments);
         ulong indexAddress = ((MetalGpuHeapOwner)indices.Buffer!).Address + indices.Offset;
         ulong argumentAddress = ((MetalGpuHeapOwner)arguments.Buffer!).Address + arguments.Offset;
-        for (uint i = 0; i < drawCount; ++i)
+        if (drawCount == 1)
             Render.DrawIndexedPrimitives(Pipeline.PrimitiveType, type == IndexType.UInt16 ? Mtl.MTLIndexType.UInt16 : Mtl.MTLIndexType.UInt32,
-                                                  indexAddress, indices.Size, argumentAddress + i * stride);
+                                        indexAddress, indices.Size, argumentAddress);
+        else DrawMultiIndirect(argumentAddress, drawCount, stride == 0 ? (uint)sizeof(Mtl.MTLDrawIndexedPrimitivesIndirectArguments) : stride,
+                               indexAddress, type == IndexType.UInt16 ? 2u : 4u);
     }
 
     /// <summary>Records a compute dispatch.</summary>

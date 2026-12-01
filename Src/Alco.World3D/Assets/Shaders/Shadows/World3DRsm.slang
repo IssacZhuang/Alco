@@ -61,14 +61,9 @@ float3 transformNormal(float3 normal, float3x3 linear, out bool mirrored)
 }
 
 [shader("vertex")]
-#ifdef ALCO_GRAPHICS_DRAW_INDEX
-public RsmVaryings vsMain<T : ISurface>(uint vertexId : SV_VertexID, uint drawId : SV_DrawIndex)
-{
-#else
 public RsmVaryings vsMain<T : ISurface>(uint vertexId : SV_VertexID)
 {
-    uint drawId = 0u;
-#endif
+    uint drawId = gpu_draw_index();
     World3DRsmDrawRoot root = gpu_load_root<World3DRsmDrawRoot>();
     World3DView view = gpu_load<World3DView>(root.Views, root.ViewIndex);
     World3DDrawRef draw = gpu_load<World3DDrawRef>(root.DrawRefs, root.FirstDraw + drawId);

@@ -186,6 +186,54 @@ namespace Metal
         private static readonly Selector sel_release = "release";
     }
 
+    internal readonly struct MTLIndirectCommandBufferDescriptor : IDisposable
+    {
+        private const ulong Draw = 1ul << 0;
+        private const ulong DrawIndexed = 1ul << 1;
+        public readonly IntPtr NativePtr;
+
+        /// <summary>Describes a render ICB with explicit buffer bindings and inherited render state.</summary>
+        public MTLIndirectCommandBufferDescriptor(ulong vertexBufferCount, ulong fragmentBufferCount)
+        {
+            NativePtr = new ObjectiveCClass("MTLIndirectCommandBufferDescriptor").AllocInit();
+            ObjectiveCRuntime.objc_msgSend(NativePtr, sel_setCommandTypes, Draw | DrawIndexed);
+            ObjectiveCRuntime.objc_msgSend(NativePtr, sel_setInheritPipelineState, true);
+            ObjectiveCRuntime.objc_msgSend(NativePtr, sel_setInheritBuffers, false);
+            ObjectiveCRuntime.objc_msgSend(NativePtr, sel_setMaxVertexBufferBindCount, vertexBufferCount);
+            ObjectiveCRuntime.objc_msgSend(NativePtr, sel_setMaxFragmentBufferBindCount, fragmentBufferCount);
+        }
+
+        /// <summary>Releases the descriptor.</summary>
+        public void Dispose() => ObjectiveCRuntime.objc_msgSend(NativePtr, sel_release);
+
+        private static readonly Selector sel_release = "release";
+        private static readonly Selector sel_setCommandTypes = "setCommandTypes:";
+        private static readonly Selector sel_setInheritPipelineState = "setInheritPipelineState:";
+        private static readonly Selector sel_setInheritBuffers = "setInheritBuffers:";
+        private static readonly Selector sel_setMaxVertexBufferBindCount = "setMaxVertexBufferBindCount:";
+        private static readonly Selector sel_setMaxFragmentBufferBindCount = "setMaxFragmentBufferBindCount:";
+    }
+
+    internal readonly struct MTLIndirectCommandBuffer : IDisposable
+    {
+        public readonly IntPtr NativePtr;
+
+        /// <summary>Wraps a native indirect command buffer handle.</summary>
+        public MTLIndirectCommandBuffer(IntPtr nativePtr) => NativePtr = nativePtr;
+
+        /// <summary>Views the same handle as a Metal resource for residency.</summary>
+        public static implicit operator MTLResource(MTLIndirectCommandBuffer buffer) => new(buffer.NativePtr);
+
+        /// <summary>The GPU handle used to encode commands from a kernel.</summary>
+        public MTLResourceID GpuResourceID => ObjectiveCRuntime.MTLResourceID_objc_msgSend(NativePtr, sel_gpuResourceID);
+
+        /// <summary>Releases the indirect command buffer.</summary>
+        public void Dispose() => ObjectiveCRuntime.objc_msgSend(NativePtr, sel_release);
+
+        private static readonly Selector sel_gpuResourceID = "gpuResourceID";
+        private static readonly Selector sel_release = "release";
+    }
+
     internal struct MTL4RenderPipelineDescriptor : IDisposable
     {
         public IntPtr NativePtr;
@@ -225,10 +273,15 @@ namespace Metal
             set => ObjectiveCRuntime.objc_msgSend(NativePtr, sel_setVertexFunctionDescriptor, value);
         }
 
+        /// <summary>Enables execution of inherited-pipeline indirect render commands.</summary>
+        public void EnableIndirectCommandBuffers() => ObjectiveCRuntime.objc_msgSend(NativePtr, sel_setSupportIndirectCommandBuffers, IndirectCommandBuffersEnabled);
+
+        private const long IndirectCommandBuffersEnabled = 1;
         private static readonly Selector sel_colorAttachments = "colorAttachments";
         private static readonly Selector sel_release = "release";
         private static readonly Selector sel_setFragmentFunctionDescriptor = "setFragmentFunctionDescriptor:";
         private static readonly Selector sel_setInputPrimitiveTopology = "setInputPrimitiveTopology:";
+        private static readonly Selector sel_setSupportIndirectCommandBuffers = "setSupportIndirectCommandBuffers:";
         private static readonly Selector sel_setRasterSampleCount = "setRasterSampleCount:";
         private static readonly Selector sel_setVertexFunctionDescriptor = "setVertexFunctionDescriptor:";
     }
@@ -667,15 +720,11 @@ namespace Metal
             ObjectiveCRuntime.objc_msgSend(NativePtr, sel_addResidencySet, residencySet);
         }
 
-        public void Commit(MTL4CommandBuffer[] commandBuffers, ulong count)
+        /// <summary>Enqueues a nonempty sequence of command buffers in order.</summary>
+        public void Commit(ReadOnlySpan<MTL4CommandBuffer> commandBuffers)
         {
-            unsafe
-            {
-                fixed (MTL4CommandBuffer* commandBuffersPtr = commandBuffers)
-                {
-                    ObjectiveCRuntime.objc_msgSend(NativePtr, sel_commitcount, commandBuffersPtr, count);
-                }
-            }
+            fixed (MTL4CommandBuffer* commandBuffersPtr = commandBuffers)
+                ObjectiveCRuntime.objc_msgSend(NativePtr, sel_commitcount, commandBuffersPtr, (ulong)commandBuffers.Length);
         }
 
         public void RemoveResidencySet(MTLResidencySet residencySet)
@@ -1019,6 +1068,12 @@ namespace Metal
 
         public MTL4ComputeCommandEncoder(IntPtr ptr) => NativePtr = ptr;
 
+        /// <summary>Dispatches the requested number of threads, including a partial final group.</summary>
+        public void DispatchThreads(MTLSize grid, MTLSize group) =>
+            ObjectiveCRuntime.objc_msgSend(NativePtr, sel_dispatchThreads, grid, group);
+
+        private static readonly Selector sel_dispatchThreads = "dispatchThreads:threadsPerThreadgroup:";
+
         public void Dispose()
         {
             ObjectiveCRuntime.objc_msgSend(NativePtr, sel_release);
@@ -1092,6 +1147,17 @@ namespace Metal
         public IntPtr NativePtr;
 
         public MTL4RenderCommandEncoder(IntPtr ptr) => NativePtr = ptr;
+
+        /// <summary>Orders this encoder after earlier work on the queue.</summary>
+        public void BarrierAfterQueueStages(MTLStages after, MTLStages before, MTL4VisibilityOptions visibility) =>
+            ObjectiveCRuntime.objc_msgSend(NativePtr, sel_barrierAfterQueueStages, (ulong)after, (ulong)before, (ulong)visibility);
+
+        /// <summary>Executes a contiguous span of GPU-encoded render commands.</summary>
+        public void ExecuteCommands(MTLIndirectCommandBuffer buffer, NSRange range) =>
+            ObjectiveCRuntime.objc_msgSend(NativePtr, sel_executeCommandsInBuffer, buffer.NativePtr, range);
+
+        private static readonly Selector sel_barrierAfterQueueStages = "barrierAfterQueueStages:beforeStages:visibilityOptions:";
+        private static readonly Selector sel_executeCommandsInBuffer = "executeCommandsInBuffer:withRange:";
 
         public void Dispose()
         {

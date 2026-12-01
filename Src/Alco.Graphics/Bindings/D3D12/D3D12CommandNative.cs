@@ -56,6 +56,18 @@ internal static unsafe partial class D3D12Native
     }
 
     [StructLayout(LayoutKind.Sequential)]
+    internal struct CommandBufferBarrier
+    {
+        public uint SyncBefore;
+        public uint SyncAfter;
+        public uint AccessBefore;
+        public uint AccessAfter;
+        public nint Resource;
+        public ulong Offset;
+        public ulong Size;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
     internal struct CommandBarrierGroup
     {
         internal uint Type;
@@ -190,9 +202,9 @@ internal static unsafe partial class D3D12Native
     private struct CommandArgumentDesc
     {
         internal uint Type;
-        private uint Data0;
+        internal uint RootParameterIndex;
         private uint Data1;
-        private uint Data2;
+        internal uint ConstantCount;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -294,14 +306,28 @@ internal static unsafe partial class D3D12Native
         ((delegate* unmanaged[Stdcall]<nint, uint, CommandMapRange*, void>)(*(void***)resource)[9])(resource, 0, &range);
     }
 
-    internal static int CommandCreateSignature(nint device, uint type, uint stride, nint* signature)
+    internal const uint DrawIndexRootParameter = 1;
+
+    internal enum IndirectOrdinal : byte { None, Incrementing, Packed }
+
+    /// <summary>Creates an indirect signature with an optional draw ordinal.</summary>
+    public static int CommandCreateSignature(nint device, uint type, uint stride, nint rootSignature, IndirectOrdinal ordinal, nint* signature)
     {
         Guid iid = new(0xc36a797c, 0xec80, 0x4f0a, 0x89, 0x85, 0xa7, 0xb2, 0x47, 0x50, 0x82, 0xd1);
-        CommandArgumentDesc argument = new() { Type = type };
-        CommandSignatureDesc desc = new() { Stride = stride, Count = 1, Arguments = &argument };
+        CommandArgumentDesc* arguments = stackalloc CommandArgumentDesc[2];
+        arguments[0] = ordinal == IndirectOrdinal.Packed
+            ? new CommandArgumentDesc { Type = 5, RootParameterIndex = DrawIndexRootParameter, ConstantCount = 1 }
+            : new CommandArgumentDesc { Type = 11, RootParameterIndex = DrawIndexRootParameter };
+        arguments[1] = new CommandArgumentDesc { Type = type };
+        bool hasDrawIndex = ordinal != IndirectOrdinal.None;
+        CommandSignatureDesc desc = new() { Stride = stride, Count = hasDrawIndex ? 2u : 1u, Arguments = hasDrawIndex ? arguments : arguments + 1 };
         return ((delegate* unmanaged[Stdcall]<nint, CommandSignatureDesc*, nint, Guid*, nint*, int>)(*(void***)device)[41])
-            (device, &desc, 0, &iid, signature);
+            (device, &desc, hasDrawIndex ? rootSignature : 0, &iid, signature);
     }
+
+    /// <summary>Initializes the graphics draw ordinal for commands without an indirect ordinal.</summary>
+    public static void CommandZeroDrawIndex(nint commands) =>
+        ((delegate* unmanaged[Stdcall]<nint, uint, uint, uint, void>)(*(void***)commands)[34])(commands, DrawIndexRootParameter, 0, 0);
 
     internal static void CommandExecute(nint queue, uint count, nint* commands) =>
         ((delegate* unmanaged[Stdcall]<nint, uint, nint*, void>)(*(void***)queue)[10])(queue, count, commands);
@@ -317,6 +343,16 @@ internal static unsafe partial class D3D12Native
 
     internal static void CommandRootAddress(nint commands, ulong address, bool graphics) =>
         ((delegate* unmanaged[Stdcall]<nint, uint, ulong, void>)(*(void***)commands)[graphics ? 40 : 39])(commands, 0, address);
+
+    /// <summary>Binds input, output, and root constants for the indirect argument packer.</summary>
+    public static void CommandBindIndirectPack(nint commands, ulong source, ulong destination, ReadOnlySpan<uint> constants)
+    {
+        void** table = *(void***)commands;
+        ((delegate* unmanaged[Stdcall]<nint, uint, ulong, void>)table[39])(commands, 0, source);
+        ((delegate* unmanaged[Stdcall]<nint, uint, ulong, void>)table[41])(commands, 1, destination);
+        fixed (uint* values = constants)
+            ((delegate* unmanaged[Stdcall]<nint, uint, uint, uint*, uint, void>)table[35])(commands, 2, (uint)constants.Length, values, 0);
+    }
 
     internal static void CommandSetHeaps(nint commands, uint count, nint* heaps) =>
         ((delegate* unmanaged[Stdcall]<nint, uint, nint*, void>)(*(void***)commands)[28])(commands, count, heaps);

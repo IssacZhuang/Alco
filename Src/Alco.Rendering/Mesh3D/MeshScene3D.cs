@@ -125,9 +125,7 @@ public sealed unsafe class MeshScene3D : AutoDisposable
 
         VerifyLayouts();
 
-        _maxIndirectDrawCount = system.ActiveBackend is GraphicsBackend.Vulkan or GraphicsBackend.VulkanCompact
-            ? (int)Math.Min(65535u, system.Caps.MaxIndirectDrawCount)
-            : 0;
+        _maxIndirectDrawCount = (int)Math.Min(65535u, system.Caps.MaxIndirectDrawCount);
         _multiDrawEnabled = _maxIndirectDrawCount > 1;
 
         _bucketMetaBuffer = system.CreateBuffer((ulong)_bucketCapacity * (ulong)sizeof(MeshScene3DBucketMeta));

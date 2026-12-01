@@ -1,4 +1,4 @@
-﻿// Metal backend part 2: texture heaps and textures, render views, descriptor heaps, pipelines, command pools, and the depth-state cache.
+// Metal backend part 2: texture heaps and textures, render views, descriptor heaps, pipelines, command pools, and the depth-state cache.
 
 using System.Diagnostics;
 using System.Numerics;
@@ -254,41 +254,6 @@ internal sealed unsafe partial class MetalCommandPool : GPUCommandPool
     internal uint QueueIndex;
     internal DepthStateChunk DepthStates = null!;
 
-    private MetalCommandBuffer CreateContext()
-    {
-        MetalDevice device = Owner;
-        MetalCommandBuffer result = new() { Owner = device, Pool = this };
-        try
-        {
-            result.NativeBuffers = new NativeCommandBuffer
-            {
-                Buffer = device.MtlDevice.NewCommandBuffer,
-                Allocator = device.MtlDevice.NewCommandAllocator(),
-            };
-            result.Commands = result.NativeBuffers.Buffer;
-            if (result.Commands.NativePtr == 0) throw MetalBackend.CreationFailure(default, "command context buffer");
-            if (result.NativeBuffers.Allocator.NativePtr == 0) throw MetalBackend.CreationFailure(default, "command context allocator");
-            using Mtl.MTL4ArgumentTableDescriptor arguments = new() { MaxBufferBindCount = 4, InitializeBindings = true };
-            if (arguments.NativePtr == 0) throw MetalBackend.CreationFailure(default, "command argument table descriptor");
-            Mtl.NSError error = default;
-            result.Arguments = device.MtlDevice.NewArgumentTable(arguments, ref error);
-            if (result.Arguments.NativePtr == 0) throw MetalBackend.CreationFailure(error, "command argument table");
-            result.Pass = new Mtl.MTL4RenderPassDescriptor();
-            if (result.Pass.NativePtr == 0) throw MetalBackend.CreationFailure(default, "command render pass descriptor");
-            if (device.TimestampQueryCount != 0)
-            {
-                result.Timestamps = new MetalTimestampSlot[device.TimestampQueryCount];
-                device.AllocateTimestamps(result.Timestamps);
-            }
-            return result;
-        }
-        catch (GPUException)
-        {
-            result.DestroyContext();
-            throw;
-        }
-    }
-
     private static bool SameStencil(in StencilFaceState a, in StencilFaceState b) =>
         a.Compare == b.Compare && a.Fail == b.Fail && a.Pass == b.Pass && a.DepthFail == b.DepthFail;
 
@@ -349,23 +314,7 @@ internal sealed unsafe partial class MetalCommandPool : GPUCommandPool
     {
         using Mtl.NSAutoreleasePool autorelease = new();
         for (MetalCommandBuffer? commands = First; commands != null; commands = commands.Next)
-        {
-            Debug.Assert(commands.Retirement.NativePtr == 0 || commands.Retirement.SignaledValue >= commands.RetirementValue);
-            if (commands.AcquiredSwapchain != null)
-            {
-                commands.AcquiredSwapchain.AcquiringCommands = null;
-                commands.AcquiredSwapchain = null;
-            }
-            if (commands.Render.NativePtr != 0) commands.EndRenderPass();
-            commands.EndCompute();
-            if (commands.Recording) commands.Commands.EndCommandBuffer();
-            commands.Recording = false;
-            commands.Ended = false;
-            commands.Retirement = default;
-            commands.RetirementValue = 0;
-            commands.UsesSwapchain = false;
-            for (NativeCommandBuffer native = commands.NativeBuffers; native != null; native = native.Next) native.Allocator.Reset();
-        }
+            commands.ResetRecording();
         NextBuffer = First;
     }
 
@@ -391,28 +340,53 @@ internal sealed unsafe partial class MetalCommandPool : GPUCommandPool
 
 internal sealed unsafe partial class MetalCommandBuffer : GPUCommandBuffer
 {
-    internal MetalDevice Owner = null!;
-    internal MetalCommandBuffer? Next;
-    internal MetalCommandPool Pool = null!;
-    internal Mtl.MTL4CommandBuffer Commands;
-    internal NativeCommandBuffer NativeBuffers = null!;
-    internal NativeCommandBuffer Native = null!;
-    internal uint NativeCount;
-    internal Mtl.MTL4ArgumentTable Arguments;
-    internal ulong RootAddress;
-    internal Mtl.MTL4ComputeCommandEncoder Compute;
-    internal Mtl.MTL4RenderCommandEncoder Render;
-    internal Mtl.MTL4RenderPassDescriptor Pass;
+    public readonly MetalDevice Owner;
+    public readonly MetalCommandPool Pool;
+    public readonly NativeCommandBuffer NativeBuffers;
+    public MetalCommandBuffer? Next;
+    public uint NativeCount;
+    public MetalTimestampSlot[]? Timestamps;
+    public Mtl.MTLSharedEvent Retirement;
+    public ulong RetirementValue;
+    public bool Recording;
+    public bool Ended;
+    public bool UsesSwapchain;
+    public MetalSwapchain? AcquiredSwapchain;
+    private readonly Mtl.MTL4ArgumentTable Arguments;
+    private readonly Mtl.MTL4RenderPassDescriptor Pass;
+    private Mtl.MTL4CommandBuffer Commands;
+    private NativeCommandBuffer Native;
+    private ulong RootAddress;
+    private Mtl.MTL4ComputeCommandEncoder Compute;
+    private Mtl.MTL4RenderCommandEncoder Render;
     private uint ColorResolveMask;
-    internal MetalTimestampSlot[]? Timestamps;
-    internal Mtl.MTLSharedEvent Retirement;
-    internal ulong RetirementValue;
-    internal bool Recording;
-    internal bool Ended;
-    internal bool RenderContinuation;
-    internal bool UsesSwapchain;
-    internal MetalSwapchain? AcquiredSwapchain;
-    internal MetalPso? Pipeline;
+    private MetalPso? Pipeline;
+
+    /// <summary>Creates the command buffer and its reusable recording state.</summary>
+    public MetalCommandBuffer(MetalCommandPool pool)
+    {
+        Pool = pool;
+        Owner = pool.Owner;
+        NativeBuffers = Native = new NativeCommandBuffer(Owner.MtlDevice);
+        try
+        {
+            using Mtl.MTL4ArgumentTableDescriptor descriptor = new() { MaxBufferBindCount = MetalInterop.ArgDrawOrdinalIndex + 1, InitializeBindings = true };
+            if (descriptor.NativePtr == 0) throw MetalBackend.CreationFailure(default, "command argument table descriptor");
+            Mtl.NSError error = default;
+            Arguments = Owner.MtlDevice.NewArgumentTable(descriptor, ref error);
+            if (Arguments.NativePtr == 0) throw MetalBackend.CreationFailure(error, "command argument table");
+            Pass = new Mtl.MTL4RenderPassDescriptor();
+            if (Pass.NativePtr == 0) throw MetalBackend.CreationFailure(default, "command render pass descriptor");
+            if (Owner.TimestampQueryCount == 0) return;
+            Timestamps = new MetalTimestampSlot[Owner.TimestampQueryCount];
+            Owner.AllocateTimestamps(Timestamps);
+        }
+        catch (GPUException)
+        {
+            DestroyContext();
+            throw;
+        }
+    }
 }
 
 internal sealed unsafe partial class MetalDevice : GPUDevice
@@ -573,6 +547,7 @@ internal sealed unsafe partial class MetalDevice : GPUDevice
             RasterSampleCount = desc.SampleCount,
         };
         if (pipeline.NativePtr == 0) throw MetalBackend.CreationFailure(default, "graphics pipeline descriptor");
+        pipeline.EnableIndirectCommandBuffers();
         ColorTargets(pipeline.ColorAttachments, desc.ColorTargets);
         Mtl.NSError error = default;
         Mtl.MTLRenderPipelineState state = MtlCompiler.NewRenderPipelineState(pipeline, PipelineTaskOptions, ref error);

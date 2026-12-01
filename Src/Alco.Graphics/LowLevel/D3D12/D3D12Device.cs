@@ -70,6 +70,7 @@ internal sealed unsafe partial class D3D12Device : GPUDevice
     internal nint Factory;
     internal D3D12Queue[] Queues = [];
     internal nint RootSignature;
+    internal bool IncrementingIndirectConstant;
     internal uint ResourceDescriptorSize;
     internal uint SamplerDescriptorSize;
     internal uint RenderDescriptorSize;
@@ -128,7 +129,7 @@ internal sealed unsafe partial class D3D12Device : GPUDevice
             device.Capabilities.TextureCompressionBc = true;
             device.Capabilities.StorageInputOutput16 = true;
             device.Capabilities.IndirectMeshDraw = true;
-            device.Capabilities.MaxIndirectDrawCount = uint.MaxValue;
+            device.Capabilities.MaxIndirectDrawCount = device.IncrementingIndirectConstant ? uint.MaxValue : MaxPackedIndirectDrawCount;
             return device;
         }
         catch (GPUException)
@@ -210,6 +211,9 @@ internal sealed unsafe partial class D3D12Device : GPUDevice
         D3D12Interop.Check(CheckFeatureSupport(Native, 41, &options12, (uint)sizeof(FeatureOptions12)), "query D3D12 options 12");
         D3D12Interop.Check(CheckFeatureSupport(Native, 42, &options13, (uint)sizeof(FeatureOptions13)), "query D3D12 options 13");
         D3D12Interop.Check(CheckFeatureSupport(Native, 43, &options14, (uint)sizeof(FeatureOptions14)), "query D3D12 options 14");
+        FeatureOptions21 options21;
+        IncrementingIndirectConstant = CheckFeatureSupport(Native, 53, &options21, (uint)sizeof(FeatureOptions21)) >= 0 &&
+            options21.ExecuteIndirectTier >= 11;
         int shaderModel = 0x66;
         int rootVersion = 2;
         D3D12Interop.Check(CheckFeatureSupport(Native, 7, &shaderModel, sizeof(int)), "query shader model 6.6");
@@ -321,11 +325,18 @@ internal sealed unsafe partial class D3D12Device : GPUDevice
 
     private void InitializeRootSignature()
     {
-        RootParameter1 parameter = new() { ParameterType = 3, Flags = 2 };
+        RootParameter1* parameters = stackalloc RootParameter1[2];
+        parameters[0] = new RootParameter1 { ParameterType = 3, Flags = 2 };
+        parameters[DrawIndexRootParameter] = new RootParameter1 { ParameterType = 1, ShaderRegister = 4, ConstantCount = 1, ShaderVisibility = 1 };
+        RootSignature = CreateRootSignature(parameters, 2, 0x400 | 0x800);
+    }
+
+    private nint CreateRootSignature(RootParameter1* parameters, uint count, uint flags)
+    {
         VersionedRootSignatureDesc desc = new()
         {
             Version = 2,
-            Desc1 = new RootSignatureDesc1 { NumParameters = 1, Parameters = &parameter, Flags = 0x400 | 0x800 },
+            Desc1 = new RootSignatureDesc1 { NumParameters = count, Parameters = parameters, Flags = flags },
         };
         nint blob = 0;
         nint errors = 0;
@@ -335,11 +346,11 @@ internal sealed unsafe partial class D3D12Device : GPUDevice
             if (result < 0)
             {
                 string diagnostic = errors != 0 ? Marshal.PtrToStringUTF8((nint)GetBlobBufferPointer(errors), (int)GetBlobBufferSize(errors)) ?? "" : "";
-                throw D3D12Interop.CreationFailure(result, $"serialize bindless root signature: {diagnostic}");
+                throw D3D12Interop.CreationFailure(result, $"serialize root signature: {diagnostic}");
             }
             nint signature = 0;
-            D3D12Interop.Check(CreateRootSignature(Native, GetBlobBufferPointer(blob), GetBlobBufferSize(blob), &signature), "create bindless root signature");
-            RootSignature = signature;
+            D3D12Interop.Check(D3D12Native.CreateRootSignature(Native, GetBlobBufferPointer(blob), GetBlobBufferSize(blob), &signature), "create root signature");
+            return signature;
         }
         finally
         {
@@ -390,6 +401,8 @@ internal sealed unsafe partial class D3D12Device : GPUDevice
             Release(queue.Native);
         }
         Queues = [];
+        Release(IndirectPackPipeline);
+        Release(IndirectPackRootSignature);
         Release(RootSignature);
         RootSignature = 0;
         BufferViews = null;

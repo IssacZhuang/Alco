@@ -384,6 +384,7 @@ internal static unsafe partial class D3D12Native
         [FieldOffset(8)] internal uint ShaderRegister;
         [FieldOffset(12)] internal uint RegisterSpace;
         [FieldOffset(16)] internal uint Flags;
+        [FieldOffset(16)] internal uint ConstantCount;
         [FieldOffset(24)] internal int ShaderVisibility;
     }
 
@@ -474,6 +475,15 @@ internal static unsafe partial class D3D12Native
         internal int AdvancedTextureOpsSupported;
         internal int WriteableMSAATexturesSupported;
         internal int IndependentFrontAndBackStencilRefMaskSupported;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct FeatureOptions21
+    {
+        internal int WorkGraphsTier;
+        internal int ExecuteIndirectTier;
+        internal int SampleCmpGradientAndBiasSupported;
+        internal int ExtendedCommandInfoSupported;
     }
 
     [StructLayout(LayoutKind.Sequential)]

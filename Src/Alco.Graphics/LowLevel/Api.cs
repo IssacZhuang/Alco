@@ -449,20 +449,20 @@ public abstract partial class GPUCommandBuffer
     public abstract void DrawIndexed(GPURange root, GPURange indices, IndexType type, uint indexCount, uint instanceCount = 1,
         uint firstIndex = 0, int vertexOffset = 0, uint firstInstance = 0);
 
-    /// <summary>Records draws with arguments read from GPU memory.</summary>
+    /// <summary>Records a batch of GPU-memory draws. The vertex shader's draw index is the zero-based record slot, including empty records.</summary>
     /// <param name="root">Root range with a 16-byte-aligned offset, retained until GPU completion; default preserves the binding.</param>
-    /// <param name="arguments">GPU range containing indirect draw arguments.</param>
-    /// <param name="drawCount">Number of draw argument records.</param>
-    /// <param name="stride">Argument stride in bytes; zero selects tightly packed records.</param>
+    /// <param name="arguments">Four 32-bit fields per record: vertex count, instance count, first vertex, first instance.</param>
+    /// <param name="drawCount">Number of records, at most <see cref="DeviceCaps.MaxIndirectDrawCount"/>; zero records no work.</param>
+    /// <param name="stride">Argument stride, at least 16 bytes and a multiple of four; zero selects 16 bytes.</param>
     public abstract void DrawIndirect(GPURange root, GPURange arguments, uint drawCount = 1, uint stride = 0);
 
-    /// <summary>Records indexed draws with arguments read from GPU memory.</summary>
+    /// <summary>Records a batch of indexed GPU-memory draws. The vertex shader's draw index is the zero-based record slot, including empty records.</summary>
     /// <param name="root">Root range with a 16-byte-aligned offset, retained until GPU completion; default preserves the binding.</param>
     /// <param name="indices">GPU index-buffer range.</param>
     /// <param name="type">Index element type.</param>
-    /// <param name="arguments">GPU range containing indirect indexed-draw arguments.</param>
-    /// <param name="drawCount">Number of draw argument records.</param>
-    /// <param name="stride">Argument stride in bytes; zero selects tightly packed records.</param>
+    /// <param name="arguments">Five 32-bit fields per record: index count, instance count, first index, signed vertex offset, first instance.</param>
+    /// <param name="drawCount">Number of records, at most <see cref="DeviceCaps.MaxIndirectDrawCount"/>; zero records no work.</param>
+    /// <param name="stride">Argument stride, at least 20 bytes and a multiple of four; zero selects 20 bytes.</param>
     public abstract void DrawIndexedIndirect(GPURange root, GPURange indices, IndexType type, GPURange arguments, uint drawCount = 1, uint stride = 0);
 
     /// <summary>Records a compute dispatch.</summary>

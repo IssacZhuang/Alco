@@ -10,7 +10,8 @@ namespace Alco.Graphics.Test;
 
 internal static unsafe class MetalBindingTests
 {
-    internal static void Run(Action<bool, string> check)
+    /// <summary>Verifies CPU-side Metal binding layout and visibility.</summary>
+    public static void Run(Action<bool, string> check)
     {
         Console.WriteLine("Metal bindings (CPU layout & visibility):");
         RunVisibilityChecks(check);
@@ -26,7 +27,8 @@ internal static unsafe class MetalBindingTests
             .Where(static t => t.Namespace == "Metal" && !t.IsNested)
             .ToArray();
 
-        check(metalTypes.Length == 117, $"Metal binding top-level type count == 117 (got {metalTypes.Length})");
+        const int bindingTypeCount = 119;
+        check(metalTypes.Length == bindingTypeCount, $"Metal binding top-level type count == {bindingTypeCount} (got {metalTypes.Length})");
         check(metalTypes.All(static t => t.IsNotPublic), "All top-level Metal binding types are internal");
 
         bool anyInternalMember = false;
@@ -146,6 +148,9 @@ internal static unsafe class MetalBindingTests
             Unsafe.SizeOf<Mtl.MTL4Archive>() == nint.Size &&
             Unsafe.SizeOf<Mtl.MTL4RenderPassDescriptor>() == nint.Size;
         check(allPtrSized, "ObjC/Metal wrapper structs are pointer-sized");
+        check(Unsafe.SizeOf<Mtl.MTLIndirectCommandBufferDescriptor>() == nint.Size &&
+              Unsafe.SizeOf<Mtl.MTLIndirectCommandBuffer>() == nint.Size,
+            "Indirect command buffer and descriptor wrappers are pointer-sized");
 
         var dev = new Mtl.MTLDevice((nint)0x1234);
         nint devPtr = dev;
@@ -154,6 +159,12 @@ internal static unsafe class MetalBindingTests
         Mtl.MTLAllocation alloc = res;
         check(dev.NativePtr == (nint)0x1234 && devPtr == (nint)0x1234 && alloc.NativePtr == (nint)0x5678,
             "ObjC wrapper implicit conversions preserve NativePtr cleanly without native calls");
+
+        Mtl.MTLIndirectCommandBuffer icb = new((nint)0x9abc);
+        Mtl.MTLResource icbResource = icb;
+        Mtl.MTLAllocation icbAllocation = icbResource;
+        check(icb.NativePtr == (nint)0x9abc && icbResource.NativePtr == icb.NativePtr && icbAllocation.NativePtr == icb.NativePtr,
+            "Indirect command buffer retains its handle when viewed as a resident allocation");
     }
 
     private static void RunEnumChecks(Action<bool, string> check)

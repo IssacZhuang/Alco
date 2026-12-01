@@ -12,14 +12,9 @@ public struct MeshScene3DPassRoot<T : IMeshScene3DSurface>
 };
 
 [shader("vertex")]
-#ifdef ALCO_GRAPHICS_DRAW_INDEX
-public MeshScene3DVsOut vsMain<T : IMeshScene3DSurface>(uint vertexId : SV_VertexID, uint instanceId : SV_InstanceID, uint drawId : SV_DrawIndex)
-{
-#else
 public MeshScene3DVsOut vsMain<T : IMeshScene3DSurface>(uint vertexId : SV_VertexID, uint instanceId : SV_InstanceID)
 {
-    uint drawId = 0u;
-#endif
+    uint drawId = gpu_draw_index();
     MeshScene3DPassRoot<T> root = gpu_load_root<MeshScene3DPassRoot<T>>();
     MeshScene3DDrawEntry drawEntry = meshScene3DLoadDrawEntry(root.Pass.DrawEntries, drawId);
     uint slot = meshScene3DLoadSlot(root.Pass.VisibleSlots, drawEntry.VisibleBase + instanceId);

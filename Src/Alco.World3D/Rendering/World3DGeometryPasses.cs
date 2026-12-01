@@ -145,8 +145,7 @@ public sealed partial class World3DScene
 
     private uint SubmitShadowBucketDraws(RenderContext.RenderScope pass, uint viewSlot, bool rsm)
     {
-        int packetLimit = _system.ActiveBackend is GraphicsBackend.Vulkan or GraphicsBackend.VulkanCompact
-            ? (int)Math.Clamp(_system.Caps.MaxIndirectDrawCount, 1u, (uint)int.MaxValue) : 1;
+        int packetLimit = (int)Math.Clamp(_system.Caps.MaxIndirectDrawCount, 1u, (uint)int.MaxValue);
         uint calls = 0;
         ulong baseCmd = (ulong)viewSlot * (ulong)_frameDrawSlots;
         foreach (DrawBucket bucket in _drawLayout.Buckets)
@@ -606,8 +605,7 @@ public sealed partial class World3DScene
 
             GpuBuffer argsBuffer = phase2 ? _scene._phase2DrawArgs! : _scene._drawArgs!;
             GpuBuffer refsBuffer = phase2 ? _scene._phase2DrawRefs! : _scene._drawRefs!;
-            int packetLimit = _scene._system.ActiveBackend is GraphicsBackend.Vulkan or GraphicsBackend.VulkanCompact
-                ? (int)Math.Clamp(_scene._system.Caps.MaxIndirectDrawCount, 1u, (uint)int.MaxValue) : 1;
+            int packetLimit = (int)Math.Clamp(_scene._system.Caps.MaxIndirectDrawCount, 1u, (uint)int.MaxValue);
             int calls = 0;
             int slots = 0;
             foreach (DrawBucket bucket in _scene._drawLayout.Buckets)

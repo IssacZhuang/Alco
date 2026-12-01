@@ -59,7 +59,7 @@ internal static unsafe class SlangLayoutReader
         };
     }
 
-    internal static List<ShaderParameterInfo> ReadGlobalParameters(IntPtr reflection)
+    private static List<ShaderParameterInfo> ReadGlobalParameters(IntPtr reflection)
     {
         uint count = SlangNative.spReflection_GetParameterCount(reflection);
         List<ShaderParameterInfo> parameters = new((int)count);
@@ -80,6 +80,62 @@ internal static unsafe class SlangLayoutReader
             });
         }
         return parameters;
+    }
+
+    /// <summary>Gets the reflected declarations of the reserved globals from the built-in Core module.</summary>
+    public static (IntPtr RootStorage, IntPtr DrawIndex) ReadCoreGlobalDeclarations(SlangModule coreModule)
+    {
+        IntPtr layout = coreModule.AsComponentType().GetLayout(out _);
+        IntPtr rootStorage = IntPtr.Zero;
+        IntPtr drawIndex = IntPtr.Zero;
+        uint count = SlangNative.spReflection_GetParameterCount(layout);
+        for (uint index = 0; index < count; index++)
+        {
+            IntPtr parameter = SlangNative.spReflection_GetParameterByIndex(layout, index);
+            IntPtr variable = SlangNative.spReflectionVariableLayout_GetVariable(parameter);
+            if (variable == IntPtr.Zero)
+                continue;
+            string? name = SlangNative.StringFromPtr(SlangNative.spReflectionVariable_GetName(variable));
+            if (name == "gpu_root_storage")
+                rootStorage = variable;
+            else if (name == "gpu_draw_index_data")
+                drawIndex = variable;
+        }
+        return (rootStorage, drawIndex);
+    }
+
+    /// <summary>Checks whether linked code omits root storage in every compiled entry point.</summary>
+    public static bool IsRootStorageUnused(SlangComponentType linked, ShaderTarget target, int entryCount)
+    {
+        int category = target switch
+        {
+            ShaderTarget.Dxil => SlangNative.SLANG_PARAMETER_CATEGORY_SHADER_RESOURCE,
+            ShaderTarget.MetalSource or ShaderTarget.MetalLibrary => SlangNative.SLANG_PARAMETER_CATEGORY_CONSTANT_BUFFER, // Metal [[buffer]]
+            _ => SlangNative.SLANG_PARAMETER_CATEGORY_DESCRIPTOR_TABLE_SLOT,
+        };
+        // IComponentType::getEntryPointMetadata (slot 16), IMetadata::isParameterLocationUsed (slot 4).
+        var getMetadata = (delegate* unmanaged[Stdcall]<IntPtr, nint, nint, IntPtr*, IntPtr*, int>)Com.Vcall(linked.NativePointer, 16);
+        for (int entry = 0; entry < entryCount; entry++)
+        {
+            IntPtr metadata = IntPtr.Zero;
+            int result = getMetadata(linked.NativePointer, entry, 0, &metadata, null);
+            if (metadata == IntPtr.Zero)
+                return false;
+            try
+            {
+                if (result < 0)
+                    return false;
+                var isLocationUsed = (delegate* unmanaged[Stdcall]<IntPtr, int, nuint, nuint, byte*, int>)Com.Vcall(metadata, 4);
+                byte used = 0;
+                if (isLocationUsed(metadata, category, 0, 0, &used) < 0 || used != 0)
+                    return false;
+            }
+            finally
+            {
+                Com.Release(metadata);
+            }
+        }
+        return true;
     }
 
     private static IntPtr ReadGenericRootType(IntPtr reflection, IntPtr type, IntPtr generic, int entryCount, ShaderTarget target, string programName)

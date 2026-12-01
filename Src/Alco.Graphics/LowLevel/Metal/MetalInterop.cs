@@ -1,4 +1,4 @@
-﻿// Metal backend interop: Objective-C, Libdispatch, and mach P/Invokes plus enum conversions from the Metal .mm helpers.
+// Metal backend interop: Objective-C, Libdispatch, and mach P/Invokes plus enum conversions from the Metal .mm helpers.
 
 
 using System.Runtime.InteropServices;
@@ -28,6 +28,7 @@ internal static unsafe partial class MetalInterop
     internal const ulong ArgTextureHeapIndex = 1;
     internal const ulong ArgSamplerHeapIndex = 2;
     internal const ulong ArgBufferViewTableIndex = 3;
+    internal const ulong ArgDrawOrdinalIndex = 4;
 
     internal const Mtl.MTLRenderStages RenderStages = Mtl.MTLRenderStages.RenderStageVertex | Mtl.MTLRenderStages.RenderStageFragment |
                                                        Mtl.MTLRenderStages.RenderStageObject | Mtl.MTLRenderStages.RenderStageMesh;

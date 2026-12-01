@@ -75,14 +75,9 @@ float3 orthogonalizeTangent(float3 tangent, float3 normal)
 }
 
 [shader("vertex")]
-#ifdef ALCO_GRAPHICS_DRAW_INDEX
-public ForwardVaryings vsMain<T : ISurface>(uint vertexId : SV_VertexID, uint drawId : SV_DrawIndex)
-{
-#else
 public ForwardVaryings vsMain<T : ISurface>(uint vertexId : SV_VertexID)
 {
-    uint drawId = 0u;
-#endif
+    uint drawId = gpu_draw_index();
     World3DForwardRoot root = gpu_load_root<World3DForwardRoot>();
     World3DView view = gpu_load<World3DView>(root.Views, 0u);
     ForwardDrawRef draw = gpu_load<ForwardDrawRef>(root.DrawRefs, root.FirstDraw + drawId);

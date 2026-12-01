@@ -157,6 +157,8 @@ public sealed class ShaderCompiler : IDisposable
         ThrowIfDisposed();
 
         string normPath = SlangPathUtility.NormalizePath(virtualPath);
+        if (normPath.StartsWith(BuiltinPrefix, StringComparison.Ordinal))
+            throw new ArgumentException("The built-in shader path is reserved.", nameof(virtualPath));
         if (_virtualModules.TryGetValue(moduleName, out VirtualModuleEntry? existing) &&
             string.Equals(existing.VirtualPath, normPath, StringComparison.Ordinal) &&
             string.Equals(existing.Source, source, StringComparison.Ordinal))
@@ -780,8 +782,7 @@ public sealed class ShaderCompiler : IDisposable
         ShaderCompileOptions? options)
     {
         bool validateAbi = options?.ValidateAbi ?? _options.ValidateAbi;
-        if (validateAbi)
-            ValidateProgramAbi(program.ModuleName, Target, program.Reflection);
+        ShaderReflection reflection = BuildProgramReflection(program, validateAbi);
 
         CompiledShaderStage[] stages = new CompiledShaderStage[program.EntryPoints.Length];
         for (int i = 0; i < stages.Length; i++)
@@ -804,7 +805,7 @@ public sealed class ShaderCompiler : IDisposable
             Diagnostics = program.Diagnostics,
             Stages = stages,
             DependencyPaths = dependencyPaths,
-            Reflection = program.Reflection,
+            Reflection = reflection,
         };
     }
 
@@ -1012,29 +1013,70 @@ public sealed class ShaderCompiler : IDisposable
         return norm;
     }
 
-    private static void ValidateProgramAbi(string moduleName, ShaderTarget target, ShaderReflection reflection)
+    private ShaderReflection BuildProgramReflection(SlangProgram program, bool validateAbi)
     {
+        ShaderReflection reflection = program.Reflection;
+        if (reflection.Globals.Count == 0)
+            return reflection;
+
         bool hasRoot = reflection.Root != null;
-        bool isMetal = target is ShaderTarget.MetalSource or ShaderTarget.MetalLibrary;
-        for (int i = 0; i < reflection.Globals.Count; i++)
+        bool isMetal = Target is ShaderTarget.MetalSource or ShaderTarget.MetalLibrary;
+        int privateDrawIndex = -1;
+        lock (SlangCompiler.NativeLock)
         {
-            ShaderParameterInfo global = reflection.Globals[i];
-            bool isRootStorage = hasRoot && global.BindingSpace == 0 &&
-                (isMetal || global.BindingIndex == 0) &&
-                global.Name == "gpu_root_storage";
-            bool isBufferTable = global.BindingSpace == 0 &&
-                (isMetal || global.BindingIndex == 3) &&
-                global.Name == "gpu_buffer_table";
-            bool isMetalPool = isMetal &&
-                global.Name is "gpu_texture_pool_base" or "gpu_sampler_heap";
-            if (!isRootStorage && !isBufferTable && !isMetalPool)
+            SlangComponentType linked = program.Linked!;
+            IntPtr layout = linked.GetLayout(out _);
+            SlangModule? core = program.Owner?.FindLoadedModule("Core")?.Native;
+            (IntPtr coreRootStorage, IntPtr coreDrawIndex) =
+                core is { FilePath: string path } && CanonicalizeVirtualOrDiskPath(path) == BuiltinModuleVirtualPath
+                    ? SlangLayoutReader.ReadCoreGlobalDeclarations(core)
+                    : default;
+
+            uint count = SlangNative.spReflection_GetParameterCount(layout);
+            int index = 0;
+            for (uint i = 0; i < count; i++)
             {
+                IntPtr parameter = SlangNative.spReflection_GetParameterByIndex(layout, i);
+                if (parameter == IntPtr.Zero)
+                    continue;
+
+                // The managed snapshot preserves the order of non-null native globals.
+                ShaderParameterInfo global = reflection.Globals[index++];
+                IntPtr variable = SlangNative.spReflectionVariableLayout_GetVariable(parameter);
+                bool isDrawIndex = global.BindingSpace == 0 && global.BindingIndex == 4 &&
+                    variable != IntPtr.Zero && variable == coreDrawIndex;
+                if (isDrawIndex)
+                    privateDrawIndex = index - 1;
+                if (!validateAbi || isDrawIndex)
+                    continue;
+
+                // Slang reflects even unused Core globals; do not excuse a user global at the same slot.
+                bool isRootStorage = global.BindingSpace == 0 && global.Name == "gpu_root_storage" &&
+                    (hasRoot ? isMetal || global.BindingIndex == 0 :
+                        global.BindingIndex == 0 && variable != IntPtr.Zero && variable == coreRootStorage &&
+                        SlangLayoutReader.IsRootStorageUnused(linked, Target, program.EntryPoints.Length));
+                bool isBufferTable = global.BindingSpace == 0 && (isMetal || global.BindingIndex == 3) &&
+                    global.Name == "gpu_buffer_table";
+                bool isMetalPool = isMetal && global.Name is "gpu_texture_pool_base" or "gpu_sampler_heap";
+                if (isRootStorage || isBufferTable || isMetalPool)
+                    continue;
+
                 throw new ShaderCompilationException(
-                    $"Shader '{moduleName}' declares global parameter '{global.Name}' (space {global.BindingSpace}, binding {global.BindingIndex}), " +
+                    $"Shader '{program.ModuleName}' declares global parameter '{global.Name}' (space {global.BindingSpace}, binding {global.BindingIndex}), " +
                     "violating the Alco.Graphics bindless ABI. Move parameters, GPUBufferView, GPUTextureId, or GPUSamplerId fields into the [GPURoot] struct.",
-                    target, moduleName);
+                    Target, program.ModuleName);
             }
         }
+
+        if (privateDrawIndex < 0)
+            return reflection;
+        return new ShaderReflection
+        {
+            Root = reflection.Root,
+            EntryPoints = reflection.EntryPoints,
+            Types = reflection.Types,
+            Globals = [.. reflection.Globals.Take(privateDrawIndex), .. reflection.Globals.Skip(privateDrawIndex + 1)],
+        };
     }
 
     private bool TryLoadFromCache(
@@ -1281,8 +1323,6 @@ public sealed class ShaderCompiler : IDisposable
         List<(string Name, string Value)> merged = MergeDefines(_options.Defines, requestDefines);
         if (Target is ShaderTarget.MetalSource or ShaderTarget.MetalLibrary)
             AddDefineIfAbsent(merged, "ALCO_GRAPHICS_METAL", "1");
-        if (Target is ShaderTarget.Spirv or ShaderTarget.SpirvCompact)
-            AddDefineIfAbsent(merged, "ALCO_GRAPHICS_DRAW_INDEX", "1");
         merged.Sort(static (a, b) => StringComparer.Ordinal.Compare(a.Name, b.Name));
         return merged;
     }
