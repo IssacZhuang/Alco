@@ -30,7 +30,6 @@ public sealed class TestSdl3WindowLifecycle
     public void CloseUnpresentedWindowReleasesOwnedResourcesAndKeepsDeviceUsable(GraphicsBackend backend)
     {
         List<string> errors = [];
-        Gpu.SetErrorCallback((message, _) => errors.Add(message));
 
         SDL_SetMainReady();
         GPUDevice? device = null;
@@ -40,6 +39,7 @@ public sealed class TestSdl3WindowLifecycle
         {
             Assert.That((bool)SDL_Init(SDL_InitFlags.Video), Is.True, SDL_GetError());
             device = Gpu.CreateDevice(new DeviceDesc { Backend = backend, Headless = false });
+            Gpu.SetErrorCallback((message, _) => errors.Add(message));
             rendering = new RenderingSystem(device, textureHeapByteCount: 4 * 1024 * 1024, bufferHeapByteCount: 1 * 1024 * 1024);
             platform = new Sdl3Platform();
 

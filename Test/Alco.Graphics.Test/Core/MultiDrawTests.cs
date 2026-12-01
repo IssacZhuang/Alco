@@ -112,7 +112,8 @@ public sealed unsafe class MultiDrawTests
 
         try
         {
-            Assert.That(device.ActiveBackend, Is.EqualTo(backend));
+            if (device.ActiveBackend != backend)
+                Assert.Ignore($"{backend} is unavailable; fell back to {device.ActiveBackend}.");
             if (device is D3D12Device dx12)
             {
                 if (forcePackedDx12Arguments) dx12.IncrementingIndirectConstant = false;

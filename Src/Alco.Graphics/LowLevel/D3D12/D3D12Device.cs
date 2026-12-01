@@ -94,14 +94,15 @@ internal sealed unsafe partial class D3D12Device : GPUDevice
 
     private D3D12Device() : base(GraphicsBackend.Dx12) { }
 
-    internal static D3D12Device Create(DeviceDesc desc)
+    /// <summary>Checks adapter compatibility and creates a Direct3D 12 device.</summary>
+    public static D3D12Device Create(DeviceDesc desc)
     {
+        if (!OperatingSystem.IsWindows() || !Environment.Is64BitProcess)
+            throw D3D12Interop.CreationFailure(0, "the D3D12 backend requires 64-bit Windows", Error.Unsupported);
         Debug.Assert(desc.DesiredQueueCount != 0);
         D3D12Device device = new() { PresentationEnabled = !desc.Headless, TimestampQueryCount = desc.TimestampQueryCount };
         try
         {
-            if (!OperatingSystem.IsWindows() || !Environment.Is64BitProcess)
-                throw D3D12Interop.CreationFailure(0, "the D3D12 backend requires 64-bit Windows", Error.Unsupported);
             D3D12Interop.InitializeRuntime();
             Guid factoryIid = IidFactory6;
             nint factory = 0;
@@ -151,8 +152,10 @@ internal sealed unsafe partial class D3D12Device : GPUDevice
 
     private void InitializeAdapter()
     {
+        const int featureLevel12_1 = 0xc100;
         Guid adapterIid = IidAdapter1;
         Guid deviceIid = IidDevice10;
+        int creationFailure = 0;
         for (uint index = 0; ; ++index)
         {
             nint candidate = 0;
@@ -164,14 +167,19 @@ internal sealed unsafe partial class D3D12Device : GPUDevice
                 AdapterDesc1 adapter;
                 D3D12Interop.Check(GetAdapterDesc1(candidate, &adapter), "IDXGIAdapter1.GetDesc1");
                 if ((adapter.Flags & 2) != 0) continue;
+
+                // A null output probes feature-level support without creating a device; S_FALSE means supported.
+                if (D3D12Native.CreateDevice(candidate, featureLevel12_1, &deviceIid, null) < 0) continue;
+
                 nint native = 0;
-                result = D3D12Native.CreateDevice(candidate, 0xc100, &deviceIid, &native);
+                result = D3D12Native.CreateDevice(candidate, featureLevel12_1, &deviceIid, &native);
                 if (result >= 0)
                 {
                     Native = native;
                     Capabilities.DeviceName = new string(adapter.Description);
                     return;
                 }
+                creationFailure = result;
                 Release(native);
             }
             finally
@@ -179,7 +187,9 @@ internal sealed unsafe partial class D3D12Device : GPUDevice
                 Release(candidate);
             }
         }
-        throw D3D12Interop.CreationFailure(0, "a hardware device with feature level 12.1 and ID3D12Device10 is required", Error.Unsupported);
+        if (creationFailure < 0)
+            throw D3D12Interop.CreationFailure(creationFailure, "create a hardware device with ID3D12Device10");
+        throw D3D12Interop.CreationFailure(0, "a hardware adapter with feature level 12.1 is required", Error.Unsupported);
     }
 
     private void InitializeValidation()

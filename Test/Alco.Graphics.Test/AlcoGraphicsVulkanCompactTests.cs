@@ -1,6 +1,8 @@
 using System.Numerics;
+using System.Runtime.InteropServices;
 using Alco.Graphics.LowLevel;
 using NUnit.Framework;
+using Vk = Vulkan;
 
 namespace Alco.Graphics.Test;
 
@@ -77,6 +79,80 @@ public sealed class AlcoGraphicsVulkanCompactTests
             throw;
         }
     }
+
+    /// <summary>Uses VulkanCompact when the requested backend cannot run on the current OS.</summary>
+    [TestCase(false)]
+    [TestCase(true)]
+    public void UnsupportedBackend_FallsBackToVulkanCompact(bool useAuto)
+    {
+        if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux())
+            Assert.Ignore("This test requires a Vulkan platform without Metal.");
+        CreateVulkanCompactOrIgnore().Destroy();
+
+        const string variable = "ALCO_GRAPHICS_BACKEND";
+        string? previous = Environment.GetEnvironmentVariable(variable);
+        GPUDevice? device = null;
+        try
+        {
+            Environment.SetEnvironmentVariable(variable, useAuto ? "metal" : "invalid-test-backend");
+            device = Gpu.CreateDevice(new DeviceDesc { Backend = useAuto ? GraphicsBackend.Auto : GraphicsBackend.Metal });
+            Assert.That(device.ActiveBackend, Is.EqualTo(GraphicsBackend.VulkanCompact));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(variable, previous);
+            device?.Destroy();
+        }
+    }
+
+    /// <summary>Uses VulkanCompact when a compatible Vulkan adapter fails logical device creation.</summary>
+    [Test]
+    public unsafe void VulkanDeviceCreationFailure_FallsBackToVulkanCompact()
+    {
+        CreateVulkanCompactOrIgnore().Destroy();
+        DeviceDesc desc = new() { Backend = GraphicsBackend.Vulkan };
+        GPUDevice preferred = Gpu.CreateDevice(desc);
+        GraphicsBackend preferredBackend = preferred.ActiveBackend;
+        preferred.Destroy();
+        if (preferredBackend != GraphicsBackend.Vulkan)
+            Assert.Ignore("Full Vulkan must pass compatibility checks before testing a creation failure.");
+
+        var getProcAddress = Vk.Vulkan.vkGetInstanceProcAddr_ptr;
+        GetVulkanProcAddress failOnce = (instance, name) =>
+        {
+            if (!MemoryMarshal.CreateReadOnlySpanFromNullTerminated(name).SequenceEqual("vkCreateDevice"u8))
+                return (nint)getProcAddress(instance, name).Value;
+            Vk.Vulkan.vkGetInstanceProcAddr_ptr = getProcAddress;
+            return (nint)(delegate* unmanaged<Vk.VkPhysicalDevice, Vk.VkDeviceCreateInfo*, Vk.VkAllocationCallbacks*, Vk.VkDevice*, Vk.VkResult>)&FailCreateDevice;
+        };
+        ErrorCallback? previousCallback = Gpu.ErrorCallback;
+        List<string> diagnostics = [];
+        GPUDevice? device = null;
+        try
+        {
+            Gpu.SetErrorCallback((message, _) => diagnostics.Add(message));
+            Vk.Vulkan.vkGetInstanceProcAddr_ptr = (delegate* unmanaged<Vk.VkInstance, byte*, Vk.PFN_vkVoidFunction>)
+                Marshal.GetFunctionPointerForDelegate(failOnce);
+            device = Gpu.CreateDevice(desc);
+            Assert.That(device.ActiveBackend, Is.EqualTo(GraphicsBackend.VulkanCompact));
+            Assert.That(diagnostics.Any(message => message.Contains("vkCreateDevice failed", StringComparison.Ordinal) &&
+                message.Contains("Falling back to VulkanCompact", StringComparison.Ordinal)), Is.True, string.Join("\n", diagnostics));
+        }
+        finally
+        {
+            Vk.Vulkan.vkGetInstanceProcAddr_ptr = getProcAddress;
+            GC.KeepAlive(failOnce);
+            Gpu.SetErrorCallback(previousCallback);
+            device?.Destroy();
+        }
+    }
+
+    [UnmanagedFunctionPointer(CallingConvention.Winapi)]
+    private unsafe delegate nint GetVulkanProcAddress(nint instance, byte* name);
+
+    [UnmanagedCallersOnly]
+    private static unsafe Vk.VkResult FailCreateDevice(Vk.VkPhysicalDevice physicalDevice, Vk.VkDeviceCreateInfo* createInfo,
+        Vk.VkAllocationCallbacks* allocator, Vk.VkDevice* device) => Vk.VkResult.ErrorInitializationFailed;
 
     /// <summary>Executes a compute shader on VulkanCompact and verifies buffer readback values.</summary>
     [Test]

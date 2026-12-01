@@ -49,6 +49,7 @@ internal static unsafe partial class Vulkan
     public static PFN_vkVoidFunction vkEnumerateInstanceLayerProperties_ptr;
     public static PFN_vkVoidFunction vkEnumerateInstanceVersion_ptr;
 
+    /// <summary>Loads the Vulkan library and verifies its required global entry points.</summary>
     public static VkResult vkInitialize(string? libraryName = default)
     {
         if (OperatingSystem.IsWindows())
@@ -91,13 +92,24 @@ internal static unsafe partial class Vulkan
         }
 
         if (s_vulkanModule == 0)
-            return VkResult.ErrorInitializationFailed;
+            return VkResult.ErrorIncompatibleDriver;
+        if (!NativeLibrary.TryGetExport(s_vulkanModule, nameof(vkGetInstanceProcAddr), out nint getInstanceProcAddr))
+        {
+            vkShutdown();
+            return VkResult.ErrorIncompatibleDriver;
+        }
 
-        vkGetInstanceProcAddr_ptr = (delegate* unmanaged<VkInstance, byte*, PFN_vkVoidFunction>)NativeLibrary.GetExport(s_vulkanModule, nameof(vkGetInstanceProcAddr));
+        vkGetInstanceProcAddr_ptr = (delegate* unmanaged<VkInstance, byte*, PFN_vkVoidFunction>)getInstanceProcAddr;
         vkCreateInstance_ptr = vkGetGlobalProcAddr("vkCreateInstance"u8);
         vkEnumerateInstanceExtensionProperties_ptr = vkGetGlobalProcAddr("vkEnumerateInstanceExtensionProperties"u8);
         vkEnumerateInstanceLayerProperties_ptr = vkGetGlobalProcAddr("vkEnumerateInstanceLayerProperties"u8);
         vkEnumerateInstanceVersion_ptr = vkGetGlobalProcAddr("vkEnumerateInstanceVersion"u8);
+        if (vkCreateInstance_ptr == default || vkEnumerateInstanceExtensionProperties_ptr == default ||
+            vkEnumerateInstanceLayerProperties_ptr == default)
+        {
+            vkShutdown();
+            return VkResult.ErrorIncompatibleDriver;
+        }
         return VkResult.Success;
     }
 

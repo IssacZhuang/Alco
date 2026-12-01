@@ -157,8 +157,11 @@ internal sealed unsafe partial class MetalDevice : GPUDevice
 
     private MetalDevice() : base(GraphicsBackend.Metal) { }
 
-    internal static MetalDevice Create(DeviceDesc desc)
+    /// <summary>Checks Metal 4 compatibility and initializes the default device.</summary>
+    public static MetalDevice Create(DeviceDesc desc)
     {
+        if (!OperatingSystem.IsMacOSVersionAtLeast(26))
+            throw new GPUException(Error.Unsupported, "The Metal backend requires macOS 26 or newer.");
         using Mtl.NSAutoreleasePool pool = new();
         MetalDevice device = new() { Headless = desc.Headless };
         try

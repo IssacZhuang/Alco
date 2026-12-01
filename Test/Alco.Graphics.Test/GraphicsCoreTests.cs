@@ -298,6 +298,12 @@ public sealed class GraphicsCoreTests
             Assert.Ignore($"Backend {backend} is unsupported on this host: {ex.Message}");
             return;
         }
+        if (backend != GraphicsBackend.Auto && device.ActiveBackend != backend)
+        {
+            device.Destroy();
+            Assert.Ignore($"{backend} is unavailable; fell back to {device.ActiveBackend}.");
+            return;
+        }
 
         RunChecks(check =>
         {

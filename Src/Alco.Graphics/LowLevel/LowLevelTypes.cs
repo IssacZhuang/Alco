@@ -254,7 +254,7 @@ public unsafe struct DeviceDesc
     /// <summary>Timestamp slots per command buffer; zero disables timestamps.</summary>
     public uint TimestampQueryCount; // 256
 
-    /// <summary>The graphics backend to use; defaults to <see cref="GraphicsBackend.Auto"/>.</summary>
+    /// <summary>The preferred graphics backend; defaults to <see cref="GraphicsBackend.Auto"/>.</summary>
     public GraphicsBackend Backend;
 
     /// <summary>Optional directory for persistent GPU pipeline cache files; null or empty disables on-disk persistence.</summary>

@@ -142,42 +142,73 @@ public abstract partial class GPUDevice
 /// <summary>Creates GPU devices and exposes backend-independent format information and diagnostics.</summary>
 public static unsafe partial class Gpu
 {
-    /// <summary>Creates a device using the requested backend or the <see cref="GraphicsBackend.Auto"/> policy.</summary>
+    /// <summary>Creates a device using the requested or automatic backend, falling back from Vulkan, Direct3D 12, or Metal to VulkanCompact.</summary>
     /// <param name="desc">The device configuration; presentation is available unless Headless is set.</param>
-    /// <returns>The initialized device with its resolved backend.</returns>
-    /// <exception cref="GPUException">The backend selection or operating system is unsupported, or initialization failed.</exception>
+    /// <returns>The initialized device with its actual backend.</returns>
+    /// <exception cref="GPUException">The selection is invalid or no eligible backend could initialize.</exception>
     public static GPUDevice CreateDevice(DeviceDesc desc)
     {
-        GraphicsBackend backend = desc.Backend;
-        if (backend == GraphicsBackend.Auto)
+        if (desc.Backend == GraphicsBackend.Auto)
+            desc.Backend = ResolveAutoBackend();
+        if (desc.Backend is not (GraphicsBackend.Vulkan or GraphicsBackend.Dx12 or GraphicsBackend.Metal))
+            return CreateDeviceForBackend(desc);
+
+        GraphicsBackend preferredBackend = desc.Backend;
+        string preferredFailure;
+        try
         {
-            string? setting = Environment.GetEnvironmentVariable("ALCO_GRAPHICS_BACKEND");
-            backend = setting switch
-            {
-                null when OperatingSystem.IsWindows() => GraphicsBackend.Dx12,
-                null when OperatingSystem.IsMacOS() => GraphicsBackend.Metal,
-                null => GraphicsBackend.Vulkan,
-                "vulkan" => GraphicsBackend.Vulkan,
-                "vulkan-compact" => GraphicsBackend.VulkanCompact,
-                "dx12" => GraphicsBackend.Dx12,
-                "metal" => GraphicsBackend.Metal,
-                "nogpu" => GraphicsBackend.NoGPU,
-                _ => throw new GPUException(Error.Unsupported,
-                    $"Invalid ALCO_GRAPHICS_BACKEND '{setting}'; expected vulkan, vulkan-compact, metal, dx12, or nogpu."),
-            };
+            return CreateDeviceForBackend(desc);
         }
-        return backend switch
+        catch (Exception exception) when (IsBackendInitializationFailure(exception))
         {
-            GraphicsBackend.Vulkan when OperatingSystem.IsWindows() || OperatingSystem.IsLinux() => VulkanDevice.Create(desc),
-            GraphicsBackend.VulkanCompact when OperatingSystem.IsWindows() || OperatingSystem.IsLinux() => VulkanCompactDevice.Create(desc),
-            GraphicsBackend.Dx12 when OperatingSystem.IsWindows() => D3D12Device.Create(desc),
-            GraphicsBackend.Metal when OperatingSystem.IsMacOS() => MetalDevice.Create(desc),
-            GraphicsBackend.NoGPU => NoGPUDevice.Create(desc),
-            GraphicsBackend.Vulkan or GraphicsBackend.VulkanCompact or GraphicsBackend.Dx12 or GraphicsBackend.Metal =>
-                throw new GPUException(Error.Unsupported, $"The '{backend}' backend is unsupported on this operating system."),
-            _ => throw new GPUException(Error.Unsupported, $"Invalid graphics backend '{backend}'."),
+            preferredFailure = $"{preferredBackend} unavailable: {exception.Message}";
+        }
+
+        desc.Backend = GraphicsBackend.VulkanCompact;
+        ReportError($"{preferredFailure} Falling back to {desc.Backend}.", false);
+        try
+        {
+            return CreateDeviceForBackend(desc);
+        }
+        catch (Exception exception) when (IsBackendInitializationFailure(exception))
+        {
+            Error error = exception is GPUException gpuFailure ? gpuFailure.Error : Error.Unsupported;
+            throw new GPUException(error, $"{preferredFailure} {desc.Backend} fallback failed: {exception.Message}");
+        }
+    }
+
+    private static GraphicsBackend ResolveAutoBackend()
+    {
+        string? setting = Environment.GetEnvironmentVariable("ALCO_GRAPHICS_BACKEND");
+        return setting switch
+        {
+            null when OperatingSystem.IsWindows() => GraphicsBackend.Dx12,
+            null when OperatingSystem.IsMacOS() => GraphicsBackend.Metal,
+            null => GraphicsBackend.Vulkan,
+            "vulkan" => GraphicsBackend.Vulkan,
+            "vulkan-compact" => GraphicsBackend.VulkanCompact,
+            "dx12" => GraphicsBackend.Dx12,
+            "metal" => GraphicsBackend.Metal,
+            "nogpu" => GraphicsBackend.NoGPU,
+            _ => throw new GPUException(Error.Unsupported,
+                $"Invalid ALCO_GRAPHICS_BACKEND '{setting}'; expected vulkan, vulkan-compact, metal, dx12, or nogpu."),
         };
     }
+
+    private static GPUDevice CreateDeviceForBackend(DeviceDesc desc) => desc.Backend switch
+    {
+        GraphicsBackend.Vulkan when OperatingSystem.IsWindows() || OperatingSystem.IsLinux() => VulkanDevice.Create(desc),
+        GraphicsBackend.VulkanCompact when OperatingSystem.IsWindows() || OperatingSystem.IsLinux() => VulkanCompactDevice.Create(desc),
+        GraphicsBackend.Dx12 when OperatingSystem.IsWindows() => D3D12Device.Create(desc),
+        GraphicsBackend.Metal when OperatingSystem.IsMacOS() => MetalDevice.Create(desc),
+        GraphicsBackend.NoGPU => NoGPUDevice.Create(desc),
+        GraphicsBackend.Vulkan or GraphicsBackend.VulkanCompact or GraphicsBackend.Dx12 or GraphicsBackend.Metal =>
+            throw new GPUException(Error.Unsupported, $"The '{desc.Backend}' backend is unsupported on this operating system."),
+        _ => throw new GPUException(Error.Unsupported, $"Invalid graphics backend '{desc.Backend}'."),
+    };
+
+    private static bool IsBackendInitializationFailure(Exception exception) =>
+        exception is GPUException or DllNotFoundException or EntryPointNotFoundException or BadImageFormatException;
 }
 
 // Lifetime: destroy each object exactly once, after all CPU calls and recorded or executing GPU uses of it have ended.

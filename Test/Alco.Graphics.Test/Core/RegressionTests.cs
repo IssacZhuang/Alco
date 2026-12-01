@@ -652,7 +652,8 @@ internal static unsafe class RegressionTests
             "metal" => backend == GraphicsBackend.Metal,
             _ => false,
         };
-        check(expectedBackend, $"requested {requestedBackend ?? nameof(GraphicsBackend.Auto)} creates {backend}");
+        bool compactFallback = backend == GraphicsBackend.VulkanCompact && requestedBackend is null or "vulkan" or "dx12" or "metal";
+        check(expectedBackend || compactFallback, $"requested {requestedBackend ?? nameof(GraphicsBackend.Auto)} creates {backend}");
         const string variable = "ALCO_GRAPHICS_BACKEND";
         string? setting = Environment.GetEnvironmentVariable(variable);
         GPUDevice? explicitDevice = null;

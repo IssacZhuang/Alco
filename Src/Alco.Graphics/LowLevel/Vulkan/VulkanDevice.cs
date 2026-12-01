@@ -162,7 +162,7 @@ internal sealed class FeatureSupport
     public bool DeviceAddressCommands;
     public bool ShaderUntypedPointers;
     public bool UnifiedImageLayouts;
-    public bool MeshShader;
+    public bool MeshAndTaskShaders;
     public bool SwapchainMaintenance1;
 }
 
@@ -611,7 +611,7 @@ internal static unsafe partial class VulkanBackend
             DeviceAddressCommands = addressCommands.deviceAddressCommands,
             ShaderUntypedPointers = untypedPointers.shaderUntypedPointers,
             UnifiedImageLayouts = unifiedImageLayouts.unifiedImageLayouts,
-            MeshShader = meshShader.meshShader,
+            MeshAndTaskShaders = meshShader.meshShader && meshShader.taskShader,
             SwapchainMaintenance1 = swapchainMaintenance1.swapchainMaintenance1,
         };
     }
@@ -731,7 +731,7 @@ internal static unsafe partial class VulkanBackend
             (!presentation || features.SwapchainMaintenance1);
         bool profileFeatures = compact ? features.ExtendedDynamicState && features.BindlessDescriptors
             : features.ShaderInt16 && features.StorageBuffer16 && features.StoragePushConstant16 && features.ShaderFloat16 &&
-              features.Maintenance5 && features.DescriptorHeap && features.ShaderUntypedPointers && features.MeshShader;
+              features.Maintenance5 && features.DescriptorHeap && features.ShaderUntypedPointers && features.MeshAndTaskShaders;
         if (!requiredFeatures || !profileFeatures)
             return Error.Unsupported;
         result.UnifiedImageLayouts = unifiedImageLayoutsExtension && features.UnifiedImageLayouts;
