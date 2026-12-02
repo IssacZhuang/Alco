@@ -19,6 +19,7 @@ public sealed class EditorRegistry
         Windows = new WindowRegistry();
         AssetTemplates = new AssetTemplateRegistry();
         MetaTypes = new MetaTypeRegistry();
+        AgentTools = new AgentToolRegistry();
     }
 
     /// <summary>The shared editor services (project, engine).</summary>
@@ -44,4 +45,7 @@ public sealed class EditorRegistry
 
     /// <summary>The meta sidecar types the hot reloader swallows.</summary>
     public MetaTypeRegistry MetaTypes { get; }
+
+    /// <summary>Always-on module-level agent tool instances exposed through the editor API.</summary>
+    public AgentToolRegistry AgentTools { get; }
 }

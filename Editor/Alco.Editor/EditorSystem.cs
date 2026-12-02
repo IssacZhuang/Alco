@@ -119,6 +119,9 @@ public sealed class EditorSystem : BaseEngineSystem
     /// <summary>The manager owning the open asset documents.</summary>
     public DocumentManager Documents => _documents;
 
+    /// <summary>The module extensibility registries assembled by this editor system.</summary>
+    public EditorRegistry Registry => _registry;
+
     /// <summary>The tabbed window workspace and its placement commands.</summary>
     public EditorWorkspace Workspace { get; }
 

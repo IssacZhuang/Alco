@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Runtime.InteropServices;
 using Alco.Engine;
 using Alco.Graphics;
 
@@ -18,9 +19,20 @@ public sealed class ImGUISystem : BaseEngineSystem
     private readonly RenderContext _renderContext;
     private readonly ImGUIRenderer _imGUIRenderer;
     private readonly ImGUIInputHandler _imGUIInputHandler;
+    private Texture? _offscreenTarget;
+    private uint2 _offscreenTargetSize;
 
     /// <summary>Gets the ImGui renderer owned by this system.</summary>
     public ImGUIRenderer Renderer => _imGUIRenderer;
+
+    /// <summary>
+    /// Gets or sets whether headless frames (when no swapchain is present) should render ImGui
+    /// into <see cref="OffscreenTarget"/> so swapchain capture fallback can read back the UI.
+    /// </summary>
+    public bool EnableHeadlessOffscreenTarget { get; set; }
+
+    /// <summary>Gets the offscreen RGBA8 target rendered in headless mode, or null when inactive.</summary>
+    public Texture? OffscreenTarget => _offscreenTarget;
 
     /// <summary>
     /// Runs last among all systems so ImGui draws on top of everything,
@@ -110,7 +122,16 @@ public sealed class ImGUISystem : BaseEngineSystem
 
         _imGUIRenderer.Render();
 
-        if (!_engine.MainPresenter.HasValidFrame || !_imGUIRenderer.HasDrawData)
+        if (!_engine.MainPresenter.HasValidFrame)
+        {
+            if (EnableHeadlessOffscreenTarget && _engine.Setting.HasGPU)
+            {
+                RenderOffscreen();
+            }
+            return;
+        }
+
+        if (!_imGUIRenderer.HasDrawData)
         {
             return;
         }
@@ -139,9 +160,86 @@ public sealed class ImGUISystem : BaseEngineSystem
         }
     }
 
+    private void RenderOffscreen()
+    {
+        uint2 viewSize = _engine.MainView.Size;
+        uint width = Math.Max(1u, viewSize.X);
+        uint height = Math.Max(1u, viewSize.Y);
+        uint2 targetSize = new(width, height);
+
+        if (_offscreenTarget == null || _offscreenTarget.IsDisposed || _offscreenTargetSize != targetSize)
+        {
+            DisposeOffscreenTarget();
+
+            _offscreenTarget = _engine.RenderingSystem.CreateTexture(new TextureDesc
+            {
+                Extent = new Extent3D(width, height, 1u),
+                Format = Format.Rgba8Unorm,
+                Usage = TextureUsage.ColorAttachment | TextureUsage.Sampled | TextureUsage.TransferSource,
+            });
+            _offscreenTargetSize = targetSize;
+        }
+
+        RenderTarget target = _offscreenTarget.GetRenderTarget();
+        bool begun = false;
+        try
+        {
+            _renderContext.BeginFrame();
+            begun = true;
+
+            ColorAttachment colorAttachment = new()
+            {
+                Target = target,
+                Load = LoadOp.Clear,
+                Store = StoreOp.Store,
+                Clear = new Vector4(0f, 0f, 0f, 1f),
+            };
+            RenderingDesc pass = new()
+            {
+                Colors = MemoryMarshal.CreateReadOnlySpan(ref colorAttachment, 1),
+            };
+
+            using (RenderContext.RenderScope render = _renderContext.BeginRenderPass(pass))
+            {
+                if (_imGUIRenderer.HasDrawData)
+                {
+                    _imGUIRenderer.Draw(in render, _renderContext, new Extent2D(width, height));
+                }
+            }
+
+            _renderContext.Submit();
+        }
+        catch
+        {
+            if (begun)
+            {
+                _renderContext.DiscardFrame();
+            }
+            throw;
+        }
+    }
+
+    private void DisposeOffscreenTarget()
+    {
+        if (_offscreenTarget == null || _offscreenTarget.IsDisposed)
+        {
+            _offscreenTarget = null;
+            return;
+        }
+
+        if (_engine.Setting.HasGPU)
+        {
+            _engine.GraphicsDevice.WaitIdle();
+        }
+        _offscreenTarget.Dispose();
+        _offscreenTarget = null;
+    }
+
     /// <inheritdoc />
     public override void Dispose()
     {
+        DisposeOffscreenTarget();
+
         _imGUIInputHandler.Dispose();
         _imGUIRenderer.Dispose();
         _renderContext.Dispose();

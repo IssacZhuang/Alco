@@ -22,9 +22,11 @@ public sealed class EditorApiHost : BaseEngineSystem
         ArgumentNullException.ThrowIfNull(engine);
         ArgumentNullException.ThrowIfNull(editorSystem);
 
+        List<object> toolInstances = new() { new EditorBaseTools(engine, editorSystem) };
+        toolInstances.AddRange(editorSystem.Registry.AgentTools.ToolInstances);
         _host = new AgentControlHost(engine, new AgentControlOptions
         {
-            ToolInstances = new object[] { new EditorBaseTools(engine, editorSystem) },
+            ToolInstances = toolInstances,
         });
 
         _documents = editorSystem.Documents;

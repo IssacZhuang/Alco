@@ -57,6 +57,20 @@ public static class Gizmo
     }
 
     /// <summary>
+    /// Whether a new gizmo drag may activate this frame. Reset every frame by <see cref="BeginFrame"/>;
+    /// editors hosting the gizmo inside an ImGui viewport widget set this after drawing the viewport item.
+    /// </summary>
+    public static bool AllowActivation
+    {
+        get => _context.Input.AllowActivation;
+        set => _context.Input = new GizmoInput(
+            _context.Input.MousePos,
+            _context.Input.MouseDown,
+            _context.Input.MouseDelta,
+            value);
+    }
+
+    /// <summary>
     /// Per-frame reset driven by the renderer: snapshots the mouse input from ImGui,
     /// sets the viewport to the full render target and clears the hover state while
     /// keeping any active drag. Called by <see cref="ImGUIRenderer.Begin"/>.

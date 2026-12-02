@@ -1,10 +1,9 @@
-using System.Runtime.InteropServices;
 using Alco.Editor.Extensibility;
 using Alco.Engine;
+using Alco.Effects;
 using Alco.Graphics;
 using Alco.ImGUI;
 using Alco.IO;
-using Alco.Effects;
 using Alco.Rendering;
 
 namespace Alco.Editor;
@@ -52,15 +51,7 @@ public sealed class EditorEngine : GameEngine
             _renderContext = new RenderContext(RenderingSystem);
         }
 
-        if (AssetSystem.TryLoadRaw(BuiltInAssetsPath.Font_Default, out SafeMemoryHandle data))
-        {
-            var span = data.AsSpan();
-            ImGUIRenderer.Instance!.AddFontForLanguage(span, FontLanguage.Basic);
-            ImGUIRenderer.Instance!.AddFontForLanguage(span, FontLanguage.Chinese);
-            ImGUIRenderer.Instance!.AddFontForLanguage(span, FontLanguage.Japanese);
-            ImGUIRenderer.Instance!.AddFontForLanguage(span, FontLanguage.Korean);
-            ImGUIRenderer.Instance!.AddFontForLanguage(span, FontLanguage.Cyrillic);
-        }
+        EditorHostUtility.LoadDefaultImGuiFonts(AssetSystem);
     }
 
     /// <summary>
@@ -88,44 +79,7 @@ public sealed class EditorEngine : GameEngine
             Stop();
         }
 
-        if (_renderContext != null && MainPresenter.HasValidFrame)
-        {
-            RenderTarget target = MainPresenter.CurrentRenderTarget;
-            if (target.IsValid)
-            {
-                bool begun = false;
-                try
-                {
-                    _renderContext.BeginFrame();
-                    begun = true;
-
-                    ColorAttachment colorAttachment = new()
-                    {
-                        Target = target,
-                        Load = LoadOp.Clear,
-                        Store = StoreOp.Store,
-                        Clear = new System.Numerics.Vector4(0f, 0f, 0f, 1f),
-                    };
-                    RenderingDesc pass = new()
-                    {
-                        Colors = MemoryMarshal.CreateReadOnlySpan(ref colorAttachment, 1),
-                    };
-                    using (_renderContext.BeginRenderPass(pass))
-                    {
-                    }
-
-                    MainPresenter.EnqueueFrameContext(_renderContext);
-                }
-                catch
-                {
-                    if (begun)
-                    {
-                        _renderContext.DiscardFrame();
-                    }
-                    throw;
-                }
-            }
-        }
+        EditorHostUtility.ClearMainPresenterFrame(_renderContext, MainPresenter);
 
         // ImGui content goes between ImGUISystem's frame begin and render: the game
         // update phase is exactly that window (systems update first).
