@@ -26,7 +26,7 @@ public struct World3DForwardRoot
     public GPUTextureId ColorSnapshotTex;
     public GPUTextureId GiDiffuseTex;
     public uint FirstDraw;
-    public uint Reserved0;
+    public float RoughnessScale;
     public uint Flags;                      // bit 0 = EnableRefraction, bit 1 = GiActive
 };
 
@@ -237,7 +237,7 @@ public float4 psMain<T : ISurface>(ForwardVaryings vertex, bool front : SV_IsFro
     float ndotV = max(dot(n, v), 1e-4);
 
     float metallic = saturate(mrAO.x);
-    float roughness = clamp(mrAO.y, 0.04, 1.0);
+    float roughness = clamp(saturate(mrAO.y * root.RoughnessScale), 0.04, 1.0);
     float ao = mrAO.z;
 
     float transmission = world3d_material_transmission(input.Material);

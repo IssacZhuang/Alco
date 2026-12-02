@@ -60,6 +60,9 @@ public sealed partial class World3DScene : IDisposable
     /// <summary>Gets or sets the maximum camera draw distance; nonpositive values leave it unlimited.</summary>
     public float MaximumDrawDistance { get; set; }
 
+    /// <summary>Gets or sets a global multiplier applied to every material's effective roughness.</summary>
+    public float MaterialRoughnessScale { get; set; } = 1f;
+
     /// <summary>Gets the GPU occlusion culling configuration for this scene.</summary>
     public World3DOcclusionSettings Occlusion { get; } = new();
 

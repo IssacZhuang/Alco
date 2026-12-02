@@ -186,6 +186,7 @@ public sealed class TestWorld3DPhase4
         scene.Ssr.Enabled = false;
         scene.Occlusion.Enabled = false;
         scene.AutoExposure.Enabled = false;
+        scene.Forward.EnableRefraction = true;
 
         Assert.That(scene.TryAttachSector(out WorldSectorHandle sector), Is.True);
         WorldGeometryHandle geom = UploadBoxGeometry(h.System, scene);
@@ -621,6 +622,7 @@ public sealed class TestWorld3DPhase4
         Assert.That(scene.VolumetricLight.Enabled, Is.True);
         Assert.That(scene.Ssr.Enabled, Is.True);
         Assert.That(scene.Forward.Enabled, Is.True);
+        scene.Forward.EnableRefraction = true;
 
         Assert.That(scene.TryAttachSector(out WorldSectorHandle sector), Is.True);
         WorldGeometryHandle geom = UploadBoxGeometry(h.System, scene);

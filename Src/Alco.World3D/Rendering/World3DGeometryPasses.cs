@@ -646,7 +646,7 @@ public sealed partial class World3DScene
                         BufferSlice args = argsBuffer.Slice((ulong)start * IndexedArgsStride, (ulong)count * IndexedArgsStride);
                         _scene._gbufferPrograms.Draw(pass, route.SurfaceModule, route.AlphaMode == World3DAlphaMode.Mask, route.Cull,
                             _scene._gpu.Directory!.View, _scene._frameViews.View, refsBuffer.View, bucket.Key.Page, start, args, (uint)count,
-                            in _scene._frameMotion);
+                            _scene.MaterialRoughnessScale, in _scene._frameMotion);
                         ++calls;
                         first += count;
                     }

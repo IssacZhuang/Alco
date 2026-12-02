@@ -18,7 +18,7 @@ public struct World3DGBufferRoot
     public GPUBufferView MotionSlots;
     public GPUBufferView MotionPoses;
     public uint PreviousViewPlusOne;
-    public uint Reserved;
+    public float RoughnessScale;
 };
 
 // Parallel to the indexed indirect argument stream; one eight-byte record per draw.
@@ -174,6 +174,8 @@ public GBufferOutput psMain<T : ISurface, let alphaTest : bool>(GBufferVaryings 
         discard;
 
     float3 mrAO = surface.getMetallicRoughnessAO(input);
+    // A scene-wide debug scale lets tooling sweep material response without rewriting the table.
+    mrAO.y = saturate(mrAO.y * root.RoughnessScale);
     float3 normalTS = surface.getNormalTS(input);
     float3 b = cross(n, t) * handedness;
     float3 normal = normalizeOr(t * normalTS.x + b * normalTS.y + n * normalTS.z, n);

@@ -405,6 +405,8 @@ internal sealed class Game : GameEngine
                 DrawPointLightControls();
             if (ImGui.CollapsingHeader("Lighting", ImGuiTreeNodeFlags.DefaultOpen))
                 DrawLightingControls();
+            if (ImGui.CollapsingHeader("Material", ImGuiTreeNodeFlags.DefaultOpen))
+                DrawMaterialControls();
             if (ImGui.CollapsingHeader("Auto Exposure", ImGuiTreeNodeFlags.DefaultOpen))
                 DrawAutoExposureControls();
             if (ImGui.CollapsingHeader("VoxelGI (Clipmap)", ImGuiTreeNodeFlags.DefaultOpen))
@@ -454,6 +456,13 @@ internal sealed class Game : GameEngine
         }
         if (changed)
             _scene.Lighting = lighting with { SunIntensity = sunlight, SkyExposure = exposure, AmbientFloor = ambient };
+    }
+
+    private void DrawMaterialControls()
+    {
+        float roughnessScale = _scene.MaterialRoughnessScale;
+        if (ImGui.SliderFloat("Roughness scale", ref roughnessScale, 0f, 2f, "%.2f", ImGuiSliderFlags.AlwaysClamp))
+            _scene.MaterialRoughnessScale = roughnessScale;
     }
 
     private void DrawAutoExposureControls()

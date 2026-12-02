@@ -17,7 +17,7 @@ public sealed class World3DForwardSettings
     public bool SortFrontToBack { get; set; }
 
     /// <summary>Gets or sets whether transmissive materials sample the opaque scene snapshot for screen-space refraction.</summary>
-    public bool EnableRefraction { get; set; } = true;
+    public bool EnableRefraction { get; set; }
 
     /// <summary>Gets or sets the screen-space refraction offset scale multiplied by optical IOR strength.</summary>
     public float RefractionScale { get; set; } = 0.05f;

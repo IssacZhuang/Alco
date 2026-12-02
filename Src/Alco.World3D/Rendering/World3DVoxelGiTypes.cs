@@ -45,7 +45,7 @@ public sealed class World3DVoxelGiSettings
     public float TemporalBlendSpeed { get; set; } = 8.0f;
 
     /// <summary>Gets or sets whether GI traces one rotating sample per 2×2 pixel block and reconstructs the full-resolution result.</summary>
-    public bool HalfResolutionTrace { get; set; }
+    public bool HalfResolutionTrace { get; set; } = true;
 
     /// <summary>Gets or sets the maximum number of point lights injected into VoxelGI, clamped to [0, 256].</summary>
     public int MaxPointLights { get; set; } = 64;

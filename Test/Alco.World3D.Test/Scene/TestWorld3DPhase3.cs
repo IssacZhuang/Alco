@@ -248,7 +248,8 @@ public sealed partial class TestWorld3DPhase3
         using Texture outHalfRes = harness.CreateOutput(size, size);
 
         World3DScene scene = harness.Scene;
-        Assert.That(scene.VoxelGi.HalfResolutionTrace, Is.False, "VoxelGI should default to full-resolution tracing.");
+        Assert.That(scene.VoxelGi.HalfResolutionTrace, Is.True, "VoxelGI should default to half-resolution tracing.");
+        scene.VoxelGi.HalfResolutionTrace = false;
         scene.Shadows.Enabled = false;
         scene.Lighting = scene.Lighting with { SunIntensity = 0f, SkyExposure = 0f, AmbientFloor = 0f };
         scene.VoxelGi.Resolution = 64;

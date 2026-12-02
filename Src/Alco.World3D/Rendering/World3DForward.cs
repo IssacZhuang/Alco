@@ -404,7 +404,7 @@ public sealed partial class World3DScene
                         snapshotId,
                         giDiffId,
                         start,
-                        0u,
+                        _scene.MaterialRoughnessScale,
                         drawFlags);
                     pass.DrawIndirect(material, in root, DepthStencilState.ReadReverseZ, argsSlice, (uint)count, stride: ForwardArgsStride);
                     first += count;
@@ -468,6 +468,6 @@ public sealed partial class World3DScene
         [field: FieldOffset(108)] GPUTextureId ColorSnapshotTex,
         [field: FieldOffset(112)] GPUTextureId GiDiffuseTex,
         [field: FieldOffset(116)] uint FirstDraw,
-        [field: FieldOffset(120)] uint Reserved0,
+        [field: FieldOffset(120)] float RoughnessScale,
         [field: FieldOffset(124)] uint Flags);
 }
