@@ -56,6 +56,7 @@ public sealed class TestWorld3DPhase1
             Assert.Ignore($"The bundled shader compiler cannot emit {target} on this host.");
 
         using ShaderCompiler compiler = new(target, new ShaderCompilerOptions { SearchPaths = [] });
+        MotionVectorUtility.RegisterShaderModule(compiler);
         ReadOnlySpan<string> modules = ["World3DSceneData", "World3DOcclusionCommon", "World3DShadowSample",
             "World3DLightClusterCommon", "World3DPointShadowSample", "World3DCullSelect", "World3DBuildArgs",
             "World3DAtmosphere", "World3DDeferredLighting", "World3DSurface", "World3DPbrStandard", "World3DGBuffer"];
@@ -81,7 +82,7 @@ public sealed class TestWorld3DPhase1
             {
                 CompiledShader shader = compiler.CompileComposed("World3DGBuffer", surface, ShaderPipelineKind.Graphics,
                     new ShaderCompileOptions { SpecializationArgs = [alphaTest] });
-                Assert.That(shader.Reflection.Root?.SizeBytes, Is.EqualTo(40u), $"{surface}, alphaTest={alphaTest}");
+                Assert.That(shader.Reflection.Root?.SizeBytes, Is.EqualTo(64u), $"{surface}, alphaTest={alphaTest}");
             }
         }
     }
@@ -172,6 +173,110 @@ public sealed class TestWorld3DPhase1
             Assert.That(scene.LastRecordedSync, Is.EqualTo(expectedSync));
             Assert.That(scene.LastCandidateWrites, Is.Zero);
             Assert.That(scene.LastRecordedDraws, Is.EqualTo(new World3DDrawStats(1, 1)));
+        }
+    }
+
+    /// <summary>Reads signed vectors from opaque and cutout pixels through motion, rebasing, and history resets.</summary>
+    [TestCase(GraphicsBackend.VulkanCompact, Category = "VulkanCompact")]
+    [TestCase(GraphicsBackend.Dx12)]
+    [TestCase(GraphicsBackend.Metal)]
+    [NonParallelizable]
+    [Category("AlcoGpu")]
+    public void MotionVectorsUseLastSubmittedWorldViewAndPose(GraphicsBackend backend)
+    {
+        using SceneHarness harness = new(backend);
+        if (harness.System.ActiveBackend != backend)
+            Assert.Ignore($"{backend} is unavailable; fell back to {harness.System.ActiveBackend}.");
+        using Texture output = harness.CreateOutput();
+        using Texture motion = harness.System.CreateTexture(new TextureDesc
+        {
+            Extent = output.Extent,
+            Format = MotionVectorUtility.TargetFormat,
+            Usage = TextureUsage.ColorAttachment | TextureUsage.Sampled | TextureUsage.TransferSource,
+        });
+
+        World3DScene scene = harness.Scene;
+        World3DInstanceDesc panel = CreatePanelDescription(scene);
+        const int rebaseY = 2 * World3DSceneCoordinates.CellSize;
+        AddInstance(scene, panel with { Transform = TransformAt(8, rebaseY, 0, scale: 5) });
+        AddInstance(scene, panel with { Transform = TransformAt(4, rebaseY + 1.25, 0) });
+        TextureDesc maskTexture = new() { Extent = new Extent3D(2, 1, 1), Format = Format.Rgba8Unorm };
+        Assert.That(scene.TryCreateTexture(maskTexture, [255, 255, 255, 255, 255, 255, 255, 0], out var alpha), Is.True);
+        WorldMaterialHandle mask = RegisterMaterial(scene, new World3DMaterialDesc
+        {
+            AlphaMode = World3DAlphaMode.Mask, AlphaCutoff = 0.5f, BaseColorTexture = alpha,
+            Sampler = World3DMaterialSampler.NearestClamp,
+        });
+        World3DInstanceDesc moving = panel with { Material = mask, Transform = TransformAt(4, rebaseY - 1.25, 0) };
+        WorldInstanceHandle handle = AddInstance(scene, moving);
+        World3DCamera camera = s_camera with { Eye = new World3DPosition(0, rebaseY - 0.125, 0) };
+        World3DCamera rebasedCamera = camera with { Eye = new World3DPosition(0, rebaseY + 0.125, 0.125) };
+        Half[] vectors = new Half[FrameSize * FrameSize * 2];
+
+        harness.SubmitFrame(); // Pin the origin anchor before the first world frame.
+        Assert.That(harness.SubmitFrame(output, camera, motion).OriginAnchorCell.Y, Is.Zero);
+        ReadMotion(historyValid: false);
+        AssertMotion(33, 48, 0, 0, "First frame");
+
+        harness.SubmitFrame(output, camera);
+        Assert.That(scene.LastRecordedMotionHistoryValid, Is.True, "Default rendering retains history without a caller-owned texture.");
+
+        Assert.That(scene.TryUpdateInstance(handle, moving with { Transform = TransformAt(4, rebaseY - 1, 0.125) }), Is.True);
+        harness.SubmitFrame(camera: camera with { Eye = camera.Eye with { Z = 0.5 } });
+        moving = moving with { Transform = TransformAt(4, rebaseY - 0.75, 0.25) };
+        Assert.That(scene.TryUpdateInstance(handle, moving), Is.True);
+        harness.SubmitFrame(output, camera, motion);
+        ReadMotion(historyValid: true);
+        AssertMotion(36, 45, -0.5f / 8, 0.25f / 8, "Cutout motion since the last world submission");
+        AssertMotion(46, 45, 0, 0, "Transparent cutout texel preserves the backing surface");
+        AssertMotion(64, 48, 0, 0, "Unchanged instance sharing the same geometry");
+
+        harness.SubmitFrame(output, camera, motion);
+        ReadMotion(historyValid: true);
+        AssertMotion(36, 45, 0, 0, "Object stops without another transform update");
+
+        harness.RecordFrame(output, camera with { Eye = camera.Eye with { Y = rebaseY - 2 } }, motion);
+        harness.Context.DiscardFrame();
+        Assert.That(harness.SubmitFrame(output, rebasedCamera, motion).OriginAnchorCell.Y, Is.EqualTo(2));
+        ReadMotion(historyValid: true);
+        AssertMotion(33, 46, 0.25f / 8, -0.125f / 8, "Cutout camera motion across origin rebase");
+        AssertMotion(42, 46, 0.25f / 16, -0.125f / 16, "Camera motion on the backing surface");
+        AssertMotion(62, 48, 0.25f / 8, -0.125f / 8, "Camera history ignores discarded frames");
+        AssertMotion(0, 0, 0, 0, "Uncovered sky");
+
+        scene.ResetMotionVectorHistory();
+        harness.SubmitFrame(output, camera, motion);
+        ReadMotion(historyValid: false);
+        AssertMotion(36, 45, 0, 0, "Camera cut");
+
+        moving = moving with { Transform = TransformAt(4, rebaseY - 1.25, 0) };
+        Assert.That(scene.TryUpdateInstance(handle, moving, resetMotionHistory: true), Is.True);
+        AddInstance(scene, panel with { Transform = TransformAt(4, rebaseY, 1.5) });
+        harness.SubmitFrame(output, rebasedCamera, motion);
+        ReadMotion(historyValid: true);
+        AssertMotion(27, 49, 0, 0, "Teleported instance");
+        AssertMotion(46, 31, 0, 0, "A new instance has no previous pose");
+        AssertMotion(62, 48, 0.25f / 8, -0.125f / 8, "Other instances keep valid motion");
+
+        const int resized = 64;
+        using Texture resizedOutput = harness.CreateOutput(resized);
+        using Texture resizedMotion = harness.System.CreateTexture(motion.Desc with { Extent = resizedOutput.Extent });
+        harness.SubmitFrame(resizedOutput, camera, resizedMotion);
+        Assert.That(scene.LastRecordedMotionHistoryValid, Is.False);
+        harness.System.ReadTexture(resizedMotion, MemoryMarshal.AsBytes(vectors.AsSpan()));
+        AssertMotion(42, 32, 0, 0, "Target resize", resized);
+
+        void ReadMotion(bool historyValid)
+        {
+            Assert.That(scene.LastRecordedMotionHistoryValid, Is.EqualTo(historyValid));
+            harness.System.ReadTexture(motion, MemoryMarshal.AsBytes(vectors.AsSpan()));
+        }
+
+        void AssertMotion(int x, int y, float u, float v, string probe, int width = FrameSize)
+        {
+            int index = (y * width + x) * 2;
+            Assert.That((float)vectors[index], Is.EqualTo(u).Within(0.0002f), $"{probe}: X");
+            Assert.That((float)vectors[index + 1], Is.EqualTo(v).Within(0.0002f), $"{probe}: Y");
         }
     }
 
@@ -592,27 +697,28 @@ public sealed class TestWorld3DPhase1
         public World3DScene Scene { get; }
 
         /// <summary>Creates an sRGB render target that can be read back.</summary>
-        public Texture CreateOutput() => System.CreateTexture(new TextureDesc
+        public Texture CreateOutput(uint size = FrameSize) => System.CreateTexture(new TextureDesc
         {
-            Extent = new Extent3D(FrameSize, FrameSize, 1),
+            Extent = new Extent3D(size, size, 1),
             Format = Format.Rgba8Srgb,
             Usage = TextureUsage.ColorAttachment | TextureUsage.TransferSource,
         });
 
         /// <summary>Records a frame without submitting it.</summary>
-        public World3DView RecordFrame(Texture? output, World3DCamera? camera = null)
+        public World3DView RecordFrame(Texture? output, World3DCamera? camera = null, Texture? motion = null)
         {
             Context.BeginFrame();
             RenderGraphTarget target = output == null ? default : RenderGraphTarget.FromTexture(output);
             RGUsage finalUsage = output == null ? RGUsage.None : RGUsage.TransferRead;
-            Assert.That(Scene.TryRecordFrame(Context, camera ?? s_camera, new Extent2D(FrameSize, FrameSize), out var view, target, finalUsage), Is.True);
+            Assert.That(Scene.TryRecordFrame(Context, camera ?? s_camera, new Extent2D(FrameSize, FrameSize), out var view,
+                target, finalUsage, motionVectors: motion), Is.True);
             return view;
         }
 
         /// <summary>Records and waits for a full or headless frame.</summary>
-        public World3DView SubmitFrame(Texture? output = null, World3DCamera? camera = null)
+        public World3DView SubmitFrame(Texture? output = null, World3DCamera? camera = null, Texture? motion = null)
         {
-            World3DView view = RecordFrame(output, camera);
+            World3DView view = RecordFrame(output, camera, motion);
             Context.SubmitWithCompletion().Wait();
             return view;
         }

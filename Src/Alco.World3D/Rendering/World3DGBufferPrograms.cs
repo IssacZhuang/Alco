@@ -1,6 +1,7 @@
 using System.Numerics;
 using System.Runtime.InteropServices;
 using Alco.Graphics;
+using Alco.Rendering;
 using GpuBuffer = Alco.Graphics.Buffer;
 
 namespace Alco.World3D;
@@ -24,6 +25,7 @@ public sealed partial class World3DScene
         {
             ShaderSystem shaders = system.Shaders;
             ShaderCompiler compiler = shaders.Compiler;
+            MotionVectorUtility.RegisterShaderModule(compiler);
             RegisterModule(compiler, SurfaceContractModule);
             RegisterModule(compiler, StandardSurfaceModule);
             RegisterModule(compiler, GBufferTemplate);
@@ -42,10 +44,11 @@ public sealed partial class World3DScene
         /// <summary>Records one GBuffer indirect draw packet for a bucket chunk.</summary>
         public void Draw(RenderContext.RenderScope pass, string? surfaceModule, bool alphaTest, CullMode cull,
             GPUBufferView directory, GPUBufferView views, GPUBufferView drawRefs, GpuBuffer geometryPage,
-            uint firstDraw, BufferSlice args, uint count, uint viewIndex = 0)
+            uint firstDraw, BufferSlice args, uint count, in GBufferMotionHistory history)
         {
             Material material = _gbuffer.GetMaterial(surfaceModule ?? StandardSurfaceModule, alphaTest, cull);
-            World3DGBufferRoot root = new(directory, views, drawRefs, geometryPage.View, firstDraw, viewIndex);
+            World3DGBufferRoot root = new(directory, views, drawRefs, geometryPage.View, firstDraw, 0,
+                history.Slots.View, history.Poses.View, history.PreviousViewPlusOne, 0);
             pass.DrawIndexedIndirect(material, in root, material.DepthStencilState, geometryPage.Slice(), IndexType.UInt32, args, count);
         }
 
@@ -116,14 +119,18 @@ public sealed partial class World3DScene
         }
     }
 
-    [StructLayout(LayoutKind.Explicit, Size = 40)]
+    [StructLayout(LayoutKind.Explicit, Size = 64)]
     private readonly record struct World3DGBufferRoot(
         [field: FieldOffset(0)] GPUBufferView Directory,
         [field: FieldOffset(8)] GPUBufferView Views,
         [field: FieldOffset(16)] GPUBufferView DrawRefs,
         [field: FieldOffset(24)] GPUBufferView PayloadPage,
         [field: FieldOffset(32)] uint FirstDraw,
-        [field: FieldOffset(36)] uint ViewIndex);
+        [field: FieldOffset(36)] uint ViewIndex,
+        [field: FieldOffset(40)] GPUBufferView MotionSlots,
+        [field: FieldOffset(48)] GPUBufferView MotionPoses,
+        [field: FieldOffset(56)] uint PreviousViewPlusOne,
+        [field: FieldOffset(60)] uint Reserved);
 
     [StructLayout(LayoutKind.Explicit, Size = 40)]
     private readonly record struct World3DShadowDrawRoot(

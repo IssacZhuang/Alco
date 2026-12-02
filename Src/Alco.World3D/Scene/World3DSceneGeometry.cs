@@ -137,6 +137,7 @@ public sealed partial class World3DScene
             if (end == lod.ByteCount)
             {
                 _gpu.SetGeometryLod(lod.Slot, lod.Lod, resident.Gpu);
+                InvalidateMotionSlots(lod.Geometry.Instances);
                 StageDrawResidency(lod.Geometry, lod.Lod, resident);
             }
             uploaded += size;

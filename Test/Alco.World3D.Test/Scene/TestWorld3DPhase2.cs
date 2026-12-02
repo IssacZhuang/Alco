@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Runtime.InteropServices;
 using Alco.Graphics;
 using Alco.Graphics.LowLevel;
 using Alco.Rendering;
@@ -181,7 +182,7 @@ public sealed class TestWorld3DPhase2
         Assert.That(scene.TryRemoveInstance(inst), Is.True);
     }
 
-    /// <summary>Verifies two-phase Hi-Z occlusion culls occluded objects then resurrects them in-frame when the occluder moves, matching reference pixels.</summary>
+    /// <summary>Verifies that Phase 2 redraws disoccluded geometry with the correct color and motion vectors.</summary>
     [Test]
     public void VulkanGpuTwoPhaseHiZResurrectsDisoccludedGeometryWithZeroDiff()
     {
@@ -189,6 +190,12 @@ public sealed class TestWorld3DPhase2
         using SceneHarness harness = new(GraphicsBackend.VulkanCompact);
         using Texture outputOcc = harness.CreateOutput(size, size);
         using Texture outputRef = harness.CreateOutput(size, size);
+        using Texture motion = harness.System.CreateTexture(new TextureDesc
+        {
+            Extent = outputOcc.Extent,
+            Format = MotionVectorUtility.TargetFormat,
+            Usage = TextureUsage.ColorAttachment | TextureUsage.Sampled | TextureUsage.TransferSource,
+        });
         World3DScene scene = harness.Scene;
         scene.Shadows.Enabled = false;
         scene.Occlusion.Enabled = true;
@@ -206,7 +213,8 @@ public sealed class TestWorld3DPhase2
 
         // Wall A cleanly covers center view; green Panel B sits completely behind Wall A.
         Assert.That(scene.TryAddInstance(new World3DInstanceDesc(sector, panelGeom, blueMat, TransformAt(5.0, 0.0, 0.0, 3.0f)), out WorldInstanceHandle wallA), Is.True);
-        Assert.That(scene.TryAddInstance(new World3DInstanceDesc(sector, panelGeom, greenMat, TransformAt(12.0, 0.0, 0.0, 0.8f)), out _), Is.True);
+        World3DInstanceDesc panel = new(sector, panelGeom, greenMat, TransformAt(12.0, 0.0, 0.0, 0.8f));
+        Assert.That(scene.TryAddInstance(panel, out WorldInstanceHandle panelB), Is.True);
 
         // Frame 0 builds initial Hi-Z. Frame 1 tests against PrevHiZ and finds Panel B occluded.
         harness.SubmitFrame(outputOcc, camera);
@@ -218,10 +226,19 @@ public sealed class TestWorld3DPhase2
 
         // Frame 2: Move Wall A laterally out of the way in the SAME frame where PrevHiZ still shows Wall A at center.
         Assert.That(scene.TryUpdateInstance(wallA, new World3DInstanceDesc(sector, panelGeom, blueMat, TransformAt(5.0, 8.0, 0.0, 3.0f))), Is.True);
-        harness.SubmitFrame(outputOcc, camera);
+        Assert.That(scene.TryUpdateInstance(panelB, panel with { Transform = TransformAt(12.0, 0.25, 0.0, 0.8f) }), Is.True);
+        harness.SubmitFrame(outputOcc, camera, motion);
         Assert.That(scene.TryReadOcclusionCounts(out uint p1After, out uint occAfter, out uint p2After), Is.True);
         Assert.That(occAfter, Is.EqualTo(1u), "PrevHiZ still saw Wall A blocking Panel B at center.");
         Assert.That(p2After, Is.EqualTo(1u), "Phase 2 retest immediately resurrected Panel B in the same frame.");
+
+        Span<Half> vector = stackalloc Half[2];
+        harness.System.ReadTexture(motion, MemoryMarshal.AsBytes(vector), new TextureCopyDesc
+        {
+            Offset = new Extent3D(size / 2, size / 2, 0), Extent = new Extent3D(1, 1, 1),
+        });
+        Assert.That((float)vector[0], Is.EqualTo(-0.25f / (24f * MathF.Tan(camera.Fov / 2))).Within(0.0001f));
+        Assert.That((float)vector[1], Is.EqualTo(0).Within(0.0001f));
 
         byte[] occPixels = new byte[size * size * 4];
         harness.System.ReadTexture(outputOcc, occPixels);
@@ -818,18 +835,20 @@ public sealed class TestWorld3DPhase2
             Usage = TextureUsage.ColorAttachment | TextureUsage.TransferSource,
         });
 
-        public World3DView RecordFrame(Texture output, World3DCamera camera)
+        /// <summary>Records a scene frame with optional motion-vector output.</summary>
+        public World3DView RecordFrame(Texture output, World3DCamera camera, Texture? motion = null)
         {
             Context.BeginFrame();
             RenderGraphTarget target = RenderGraphTarget.FromTexture(output);
-            Assert.That(Scene.TryRecordFrame(Context, camera, output.Extent is { X: var x, Y: var y } ? new Extent2D(x, y) : default,
-                out World3DView view, target, RGUsage.TransferRead), Is.True);
+            Assert.That(Scene.TryRecordFrame(Context, camera, target.Extent,
+                out World3DView view, target, RGUsage.TransferRead, motionVectors: motion), Is.True);
             return view;
         }
 
-        public World3DView SubmitFrame(Texture output, World3DCamera camera)
+        /// <summary>Submits a frame and waits for its GPU completion.</summary>
+        public World3DView SubmitFrame(Texture output, World3DCamera camera, Texture? motion = null)
         {
-            World3DView view = RecordFrame(output, camera);
+            World3DView view = RecordFrame(output, camera, motion);
             Context.SubmitWithCompletion().Wait();
             return view;
         }

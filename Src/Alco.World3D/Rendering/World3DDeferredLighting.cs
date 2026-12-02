@@ -179,7 +179,7 @@ public sealed partial class World3DScene
         public Vector4 SkyZenith;
         public GPUBufferView LocalLighting;
         public GPUTextureId GiRawDiffuse;
-        public uint Reserved0;
+        public GPUTextureId MotionVectors;
         public uint GiFlags;
         public float GiDiffuseScale;
         public float GiSpecularScale;
@@ -291,6 +291,8 @@ public sealed partial class World3DScene
             pass.Read(gbuffer.Material, RGUsage.ComputeRead);
             pass.Read(gbuffer.Emissive, RGUsage.ComputeRead);
             pass.Read(gbuffer.Depth, RGUsage.ComputeRead);
+            if (_scene.LightingDebugView == World3DLightingDebugView.MotionVectors)
+                pass.Read(gbuffer.MotionVectors, RGUsage.ComputeRead);
             _scene.ReadClusteredLocalLighting(builder, pass, RGUsage.ComputeRead);
             pass.Write(_hdr, RGUsage.ComputeWrite);
         }
@@ -313,6 +315,8 @@ public sealed partial class World3DScene
             root.Material = GPUTextureId.FromSampled(context.GetTexture(gbuffer.Material));
             root.Emissive = GPUTextureId.FromSampled(context.GetTexture(gbuffer.Emissive));
             root.Depth = GPUTextureId.FromSampled(context.GetTexture(gbuffer.Depth));
+            if (_scene.LightingDebugView == World3DLightingDebugView.MotionVectors)
+                root.MotionVectors = GPUTextureId.FromSampled(context.GetTexture(gbuffer.MotionVectors));
             root.Hdr = GPUTextureId.FromStorage(context.GetTexture(_hdr));
             root.LocalLighting = _scene.GetLocalLightingFrameView(in context);
 

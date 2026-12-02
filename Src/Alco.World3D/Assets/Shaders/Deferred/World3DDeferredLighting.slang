@@ -30,7 +30,7 @@ public struct DeferredLightingRoot
     public float4 SkyZenith;
     public GPUBufferView LocalLighting;
     public GPUTextureId GiRawDiffuse;
-    public uint Reserved0;
+    public GPUTextureId MotionVectors;
     public uint GiFlags; // bit 0 = VoxelGI active
     public float GiDiffuseScale;
     public float GiSpecularScale;
@@ -175,13 +175,22 @@ void MainCS(uint3 id : SV_DispatchThreadID)
     int3 pixel = int3(id.xy, 0);
     Texture2D<float> depthTexture = gpu_texture<Texture2D<float>>(root.Depth.index);
     float depth = depthTexture.Load(pixel);
+    RWTexture2D<float4> hdr = gpu_texture<RWTexture2D<float4>>(root.Hdr.index);
+    if (root.MotionVectors.index != 0u)
+    {
+        Texture2D<float2> motion = gpu_texture<Texture2D<float2>>(root.MotionVectors.index);
+        float2 pixels = motion.Load(pixel) * view.ViewportSizeInvSize.xy;
+        float2 color = saturate(0.5 + pixels / 8.0);
+        hdr[id.xy] = depth > 0.0 ? float4(color, 0.5, 1.0) : float4(0.0, 0.0, 0.0, 1.0);
+        return;
+    }
+
     float2 uv = (float2(id.xy) + 0.5) * view.ViewportSizeInvSize.zw;
     float2 ndc = uv * float2(2.0, -2.0) + float2(-1.0, 1.0);
     float4 eyeRelativeH = mul(float4(ndc, depth, 1.0), view.CameraInvVP);
     float3 ray = normalize(eyeRelativeH.xyz);
 
     World3DShadowFrameGpu shadowFrame = gpu_load<World3DShadowFrameGpu>(root.ShadowFrame, 0);
-    RWTexture2D<float4> hdr = gpu_texture<RWTexture2D<float4>>(root.Hdr.index);
 
     if (shadowFrame.DebugView == 5u && (shadowFrame.Flags & WORLD3D_SHADOW_FLAG_HIZ_ACTIVE) != 0u && shadowFrame.HiZTex.index != 0u)
     {

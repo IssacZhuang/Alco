@@ -125,6 +125,8 @@ public enum World3DLightingDebugView
     SsrReflection = 12,
     /// <summary>Visualizes screen-space reflection confidence and hit mask.</summary>
     SsrConfidence = 13,
+    /// <summary>Visualizes signed horizontal and vertical motion in the red and green channels.</summary>
+    MotionVectors = 14,
 }
 
 /// <summary>Summarizes the recorded occlusion state and latest async GPU culling readback counts.</summary>

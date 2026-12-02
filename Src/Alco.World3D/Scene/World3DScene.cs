@@ -181,6 +181,8 @@ public sealed partial class World3DScene : IDisposable
         MaterialRoute previousRoute = material.Route;
         bool affectsVoxelGi = previousRoute.AlphaMode != World3DAlphaMode.Blend || route.AlphaMode != World3DAlphaMode.Blend;
         bool changesPointDepth = affectsVoxelGi && ChangesPointShadowMaterial(previousRoute, route, material.Gpu, in gpu);
+        if (changesPointDepth)
+            InvalidateMotionSlots(material.Instances);
         if (previousRoute != route)
         {
             material.Route = route;
@@ -389,6 +391,8 @@ public sealed partial class World3DScene : IDisposable
             return false;
         LinkInstance(slot, instance);
         AddPointShadowCaster(slot, instance);
+        if (_submittedMotionView.HasValue)
+            _motionChanges[slot] = null;
         _dirtyDrawInstances.Add(slot);
         _gpu.SetInstance(slot, in gpu);
         MarkShadowSceneDirty();
@@ -402,15 +406,18 @@ public sealed partial class World3DScene : IDisposable
     /// <summary>Replaces an instance's placement, resources, and sector without changing its handle.</summary>
     /// <param name="handle">The instance to update.</param>
     /// <param name="description">The replacement placement, resources, and opacity.</param>
+    /// <param name="resetMotionHistory">True when this edit teleports the instance rather than moving it continuously.</param>
     /// <returns>Whether the instance and the new description were valid.</returns>
-    public bool TryUpdateInstance(WorldInstanceHandle handle, in World3DInstanceDesc description)
+    public bool TryUpdateInstance(WorldInstanceHandle handle, in World3DInstanceDesc description, bool resetMotionHistory = false)
     {
         BeginEdit();
         if (!TryGetInstanceEntry(handle, out InstanceEntry? previous) ||
             !TryResolveInstance(in description, out InstanceGpu gpu, out InstanceEntry? instance))
             return false;
-        if (!ReferenceEquals(previous.Geometry, instance.Geometry) || GetDrawRoute(previous) != GetDrawRoute(instance))
+        bool drawChanged = !ReferenceEquals(previous.Geometry, instance.Geometry) || GetDrawRoute(previous) != GetDrawRoute(instance);
+        if (drawChanged)
             _dirtyDrawInstances.Add(handle.Slot);
+        TrackMotionChange(handle.Slot, previous, instance, resetMotionHistory || drawChanged);
         if (!previous.Description.Dynamic && previous.Description.AffectsGlobalIllumination
             && previous.Material.Route.AlphaMode != World3DAlphaMode.Blend)
             MarkVoxelGiSpatialDirty(previous.Spatial);
@@ -492,6 +499,7 @@ public sealed partial class World3DScene : IDisposable
         _geometries.Clear();
         _materials.Clear();
         _instances.Clear();
+        _motionChanges.Clear();
         _sectors.Clear();
         _localLights.Clear();
         _localLightIndex.Clear();
@@ -577,6 +585,7 @@ public sealed partial class World3DScene : IDisposable
         RemovePointShadowCaster(slot, instance);
         UnlinkInstance(slot, instance, unlinkSector);
         _instances.Remove(slot);
+        _motionChanges.Remove(slot);
         _dirtyDrawInstances.Add(slot);
         _gpu.SetInstance(slot, default);
         MarkShadowSceneDirty();

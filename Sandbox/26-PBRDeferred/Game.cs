@@ -15,6 +15,7 @@ internal sealed class Game : GameEngine
     private const float MaximumPitch = 1.55f;
     private const float MinimumFlySpeed = 0.1f;
     private const float MaximumFlySpeed = 200f;
+    private static readonly World3DPosition s_proceduralCenter = new(0, 0, 0.85);
 
     private readonly SandboxOptions _options;
     private readonly string? _bistroDirectory;
@@ -29,6 +30,7 @@ internal sealed class Game : GameEngine
     private readonly List<double> _prepareAndRecordCpuMs = [];
     private readonly List<double> _localLightCpuMs = [];
     private readonly List<double> _graphGpuMs = [];
+    private readonly List<double> _gbufferGpuMs = [];
     private readonly SortedDictionary<string, List<double>> _passGpuMs = new(StringComparer.Ordinal);
     private readonly float[] _autoExposurePlot = new float[64];
     private readonly World3DPointLight[] _pointLights;
@@ -46,6 +48,8 @@ internal sealed class Game : GameEngine
     private bool _pointLightsAffectVoxelGi;
     private bool _pointLightsDirty;
     private WorldGeometryHandle _proceduralGeometry;
+    private WorldInstanceHandle _motionBox;
+    private bool _resetMotionHistory;
     private Extent2D _previousViewport;
     private ulong _firstMeasuredFrameId;
     private ulong _lastMeasuredFrameId;
@@ -102,7 +106,7 @@ internal sealed class Game : GameEngine
             scene.VoxelGi.BootstrapFullVolumeOnReset = options.BootstrapGi || (options.Frames.HasValue && !options.FlyStress);
             if (options.RsmEnabled.HasValue)
                 scene.Shadows.Rsm.Enabled = options.RsmEnabled.Value;
-            scene.LightingDebugView = options.GiDebugView;
+            scene.LightingDebugView = options.MotionDemo ? World3DLightingDebugView.MotionVectors : options.GiDebugView;
             (string Name, World3DPointLight Light)[] presets = bistroDirectory != null ? CreateBistroLightRig() : options.Procedural
                 ?
                 [
@@ -264,6 +268,16 @@ internal sealed class Game : GameEngine
                     UpdateFlyStressCamera(_renderedFrames);
             }
             _largeWorld?.PrepareFrame(in _camera, _renderedFrames);
+            if (_resetMotionHistory)
+            {
+                _scene.ResetMotionVectorHistory();
+                _resetMotionHistory = false;
+            }
+            if (_options.MotionDemo && !TryUpdateMotionDemo())
+            {
+                Fail("Could not animate the motion-vector demo box.");
+                return;
+            }
             // The panel is drawn after recording, when scene edits are no longer allowed.
             ApplyPointLightChanges();
             _scene.AutoExposure.TelemetryEnabled = hasImGuiFrame && _showImGui && _scene.AutoExposure.Enabled;
@@ -372,7 +386,10 @@ internal sealed class Game : GameEngine
             ImGui.SliderFloat("Fly speed", ref _flySpeed, MinimumFlySpeed, MaximumFlySpeed, "%.1f",
                 ImGuiSliderFlags.Logarithmic | ImGuiSliderFlags.AlwaysClamp);
             if (ImGui.Button("Reset camera"))
+            {
                 _camera = _initialCamera;
+                _resetMotionHistory = true;
+            }
             ImGui.SameLine();
             if (ImGui.Button("Copy camera args"))
                 CopyCameraArgs();
@@ -580,7 +597,7 @@ internal sealed class Game : GameEngine
 
         int debugView = (int)_scene.LightingDebugView;
         if (ImGui.Combo("Debug view", ref debugView,
-            "None\0Cascade Index\0Shadow Factor\0Min-Max Early-Out\0Far Shadow Blend\0Hi-Z Mip0\0RSM Flux\0GI Diffuse\0GI Specular\0GI Visibility\0GI Raw Trace\0Cloud Opacity\0SSR Reflection\0SSR Confidence\0"))
+            "None\0Cascade Index\0Shadow Factor\0Min-Max Early-Out\0Far Shadow Blend\0Hi-Z Mip0\0RSM Flux\0GI Diffuse\0GI Specular\0GI Visibility\0GI Raw Trace\0Cloud Opacity\0SSR Reflection\0SSR Confidence\0Motion Vectors\0"))
             _scene.LightingDebugView = (World3DLightingDebugView)debugView;
 
         World3DShadowStats stats = _scene.LastRecordedShadows;
@@ -1077,9 +1094,12 @@ internal sealed class Game : GameEngine
         _minTimedPasses = Math.Min(_minTimedPasses, passes.Length);
         _maxTimedPasses = Math.Max(_maxTimedPasses, passes.Length);
         double totalMs = 0.0;
+        double gbufferMs = 0.0;
         foreach (ref readonly RenderGraphPassReport pass in passes)
         {
             totalMs += pass.GpuMilliseconds;
+            if (pass.Name is "World3D.GBuffer" or "World3D.GBuffer.Phase2")
+                gbufferMs += pass.GpuMilliseconds;
             if (!IsComparisonPass(pass.Name))
                 continue;
             if (!_passGpuMs.TryGetValue(pass.Name, out List<double>? times))
@@ -1087,6 +1107,8 @@ internal sealed class Game : GameEngine
             times.Add(pass.GpuMilliseconds);
         }
         _graphGpuMs.Add(totalMs);
+        if (gbufferMs > 0.0)
+            _gbufferGpuMs.Add(gbufferMs);
     }
 
     private static bool IsComparisonPass(string name) =>
@@ -1114,6 +1136,7 @@ internal sealed class Game : GameEngine
             {
                 Log.Info($"[GPU graph] completedFrames={_graphGpuMs.Count}/{_recordCpuMs.Count}, timedPassesPerFrame={_minTimedPasses}..{_maxTimedPasses}");
                 LogPercentiles("GPU graph sum of timed passes", _graphGpuMs);
+                LogPercentiles("GPU G-buffer", _gbufferGpuMs);
                 foreach ((string name, List<double> times) in _passGpuMs)
                     LogPercentiles($"GPU {name}", times);
             }
@@ -1285,15 +1308,33 @@ internal sealed class Game : GameEngine
 
         return TryAddBox(new World3DPosition(0, 0, -0.18), new Vector3(16, 16, 0.35f), new Vector3(0.28f, 0.32f, 0.38f), 0, 0.85f) &&
             TryAddBox(new World3DPosition(0, -2.2, 0.7), new Vector3(1.4f), new Vector3(0.85f, 0.18f, 0.08f), 0, 0.5f) &&
-            TryAddBox(new World3DPosition(0, 0, 0.85), new Vector3(1.7f), new Vector3(1.0f, 0.7f, 0.22f), 0.9f, 0.28f) &&
+            TryAddBox(s_proceduralCenter, new Vector3(1.7f), new Vector3(1.0f, 0.7f, 0.22f), 0.9f, 0.28f, animate: _options.MotionDemo) &&
             TryAddBox(new World3DPosition(0, 2.2, 0.7), new Vector3(1.4f), new Vector3(0.08f, 0.35f, 0.86f), 0.25f, 0.75f);
 
-        bool TryAddBox(World3DPosition pivot, Vector3 scale, Vector3 color, float metallic, float roughness)
+        bool TryAddBox(World3DPosition pivot, Vector3 scale, Vector3 color, float metallic, float roughness, bool animate = false)
         {
             var material = new World3DMaterialDesc { BaseColor = new Vector4(color, 1), Metallic = metallic, Roughness = roughness };
-            return _scene.TryRegisterMaterial(material, out WorldMaterialHandle handle) &&
-                _scene.TryAddInstance(new World3DInstanceDesc(sector, _proceduralGeometry, handle,
-                    new World3DTransform(pivot, Quaternion.Identity, scale)), out _);
+            if (!_scene.TryRegisterMaterial(material, out WorldMaterialHandle handle) ||
+                !_scene.TryAddInstance(new World3DInstanceDesc(sector, _proceduralGeometry, handle,
+                    new World3DTransform(pivot, Quaternion.Identity, scale), Dynamic: animate), out WorldInstanceHandle instance))
+                return false;
+            if (animate)
+                _motionBox = instance;
+            return true;
         }
+    }
+
+    private bool TryUpdateMotionDemo()
+    {
+        if (!_scene.TryGetInstance(_motionBox, out World3DInstanceDesc box))
+            return false;
+
+        float angle = _renderedFrames * (MathF.Tau / 120f);
+        World3DTransform transform = box.Transform with
+        {
+            Position = s_proceduralCenter with { X = MathF.Sin(angle) * 1.7, Z = s_proceduralCenter.Z + 0.25 * (1 - MathF.Cos(angle)) },
+            Rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, angle),
+        };
+        return _scene.TryUpdateInstance(_motionBox, box with { Transform = transform });
     }
 }

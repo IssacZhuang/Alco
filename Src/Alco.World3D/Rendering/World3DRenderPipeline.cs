@@ -15,7 +15,7 @@ public sealed partial class World3DScene
     private World3DView? _submittedView;
     private bool _recordingSucceeded;
 
-    /// <summary>Records incremental scene updates and renders to the output when supplied.</summary>
+    /// <summary>Records incremental scene updates and writes color and motion vectors when rendering the world.</summary>
     /// <param name="context">The same active render context for every frame, recording on queue zero.</param>
     /// <param name="camera">The primary view's double-position camera.</param>
     /// <param name="viewport">The headless viewport size; a valid output supplies its own size.</param>
@@ -24,11 +24,13 @@ public sealed partial class World3DScene
     /// <param name="outputFinalUsage">The output's next usage outside the graph.</param>
     /// <param name="renderWorld">Whether to render instead of only synchronizing and clearing the output.</param>
     /// <param name="deltaTime">Elapsed frame time in seconds for temporal GI convergence.</param>
-    /// <returns>Whether the camera and viewport were valid and the frame was recorded.</returns>
+    /// <param name="motionVectors">Optional caller-owned RG16Float destination matching the color output size, with color-attachment and sampled usage.
+    /// If omitted, the graph allocates the target. Both store previous-minus-current UV displacement for opaque and cutout surfaces.</param>
+    /// <returns>Whether the camera and targets were valid and the frame was recorded.</returns>
     /// <remarks>Call after BeginFrame, then submit or discard before editing the scene. Discard the frame if recording throws.</remarks>
     public bool TryRecordFrame(RenderContext context, in World3DCamera camera, Extent2D viewport, out World3DView view,
         RenderGraphTarget output = default, RGUsage outputFinalUsage = RGUsage.None, bool renderWorld = true,
-        float deltaTime = 1f / 60f)
+        float deltaTime = 1f / 60f, Texture? motionVectors = null)
     {
         ArgumentNullException.ThrowIfNull(context);
         ObjectDisposedException.ThrowIf(context.IsDisposed, context);
@@ -37,6 +39,10 @@ public sealed partial class World3DScene
         BeginEdit();
         if (output.IsValid)
             viewport = output.Extent;
+        view = default;
+        if (motionVectors != null && (!output.IsValid || !renderWorld || ReferenceEquals(output.Texture, motionVectors) ||
+            !IsMotionTargetValid(motionVectors, viewport)))
+            return false;
         if (!World3DView.TryCreate(camera, viewport, _submittedView?.OriginAnchorCell, out view))
             return false;
         if (!_graph.Viewport.Equals(viewport))
@@ -48,6 +54,7 @@ public sealed partial class World3DScene
         _recordedCamera = camera;
         _recordedView = view;
         _recordedWorld = output.IsValid && renderWorld;
+        _recordedMotionTarget = motionVectors;
         _gpu.ResetJobs();
         LastRecordedSync = default;
         LastRecordedDraws = default;
@@ -94,6 +101,7 @@ public sealed partial class World3DScene
         ReconcileFarShadow(submitted);
         ReconcilePointShadows(submitted);
         ReconcileLocalLightTelemetry(submitted);
+        ReconcileMotionVectors(submitted);
         ReconcileVoxelGi(submitted);
         ReconcileSsr(submitted);
         ReconcileForwardPasses(submitted);

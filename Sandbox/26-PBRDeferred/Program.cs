@@ -82,13 +82,14 @@ internal sealed record SandboxOptions
     private const int DefaultFrames = 3;
 
     /// <summary>Gets the supported command-line switches.</summary>
-    public const string Usage = "26-PBRDeferred [--backend=VulkanCompact] [--interior | --procedural | --large-world] " +
+    public const string Usage = "26-PBRDeferred [--backend=VulkanCompact] [--interior | --procedural | --motion-demo | --large-world] " +
         "[--large-world-offset=X,Y,Z] [--streaming-radius=N] " +
         "[--asset-root=<parent of Bistro>] [--require-bistro] [--bistro-legacy-metallic] [--software-bc] " +
         "[--no-gi] [--no-clouds] [--no-vollight] [--no-ssr] [--no-forward] [--no-auto-exposure] [--rsm=on|off] " +
-        "[--gi-debug=<view|0..13>] [--bootstrap-gi] [--fly-stress] [--point-lights | --no-point-lights] [--gpu-timings | --no-gpu-timings] " +
-        "[--pos=x,y,z] [--look=x,y,z] [--size=1280x720] [--headless] [--frames=N] [--capture=<path.png>]\n" +
+        "[--gi-debug=<view|0..14>] [--bootstrap-gi] [--fly-stress] [--point-lights | --no-point-lights] [--gpu-timings | --no-gpu-timings] " +
+        "[--pos=x,y,z] [--look=x,y,z] [--size=1280x720] [--headless] [--frames=N] [--warmup-frames=N] [--capture=<path.png>]\n" +
         "Bistro loads the exterior and interior together. --interior starts the camera indoors. --large-world launches the 8 km streaming stress city.\n" +
+        "--motion-demo animates a box in the procedural scene and displays signed motion vectors.\n" +
         "Bistro enables its hand-placed fixture lights by default. --point-lights enables demo lights in the procedural scene.\n" +
         "Night comparison (requires --large-world): --local-lights=off|direct|direct+shadow\n" +
         "  Use the same --fly-stress --frames=N, --warmup-frames=N (default 1), and settings in all three runs.\n" +
@@ -103,6 +104,8 @@ internal sealed record SandboxOptions
     public bool Interior { get; private init; }
     /// <summary>Gets whether to use the explicit synthetic scene.</summary>
     public bool Procedural { get; private init; }
+    /// <summary>Gets whether to animate a procedural box and display motion vectors by default.</summary>
+    public bool MotionDemo { get; private init; }
     /// <summary>Gets whether to launch the 8 km streamed open-world stress scene.</summary>
     public bool LargeWorld { get; private init; }
     /// <summary>Gets the double-precision center coordinate of the large-world stress grid.</summary>
@@ -196,6 +199,7 @@ internal sealed record SandboxOptions
                 case "--help" or "-h" when equals < 0: options = options with { Help = true }; break;
                 case "--interior" when equals < 0: options = options with { Interior = true }; break;
                 case "--procedural" when equals < 0: options = options with { Procedural = true }; break;
+                case "--motion-demo" when equals < 0: options = options with { Procedural = true, MotionDemo = true }; break;
                 case "--large-world" when equals < 0: options = options with { LargeWorld = true }; break;
                 case "--large-world-offset" when TryParseDoubleVector(value, out World3DPosition worldOffset):
                     options = options with { LargeWorldOffset = worldOffset };

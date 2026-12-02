@@ -4,6 +4,7 @@ module World3DGBuffer;
 import Core;
 import World3DSceneData;
 import World3DSurface;
+import AlcoRendering_MotionVectors;
 
 [GPURoot]
 public struct World3DGBufferRoot
@@ -14,6 +15,10 @@ public struct World3DGBufferRoot
     public GPUBufferView PayloadPage;
     public uint FirstDraw;
     public uint ViewIndex;
+    public GPUBufferView MotionSlots;
+    public GPUBufferView MotionPoses;
+    public uint PreviousViewPlusOne;
+    public uint Reserved;
 };
 
 // Parallel to the indexed indirect argument stream; one eight-byte record per draw.
@@ -33,6 +38,8 @@ public struct GBufferVaryings
     public nointerpolation uint MaterialSlot : TEXCOORD4;
     public nointerpolation float Fade : TEXCOORD5;
     public nointerpolation uint Mirrored : TEXCOORD6;
+    public float4 CurrentClip : TEXCOORD7;
+    public float4 PreviousClip : TEXCOORD8;
 };
 
 public struct GBufferOutput
@@ -41,7 +48,30 @@ public struct GBufferOutput
     public float4 Normal : SV_Target1;
     public float4 MetallicRoughnessAO : SV_Target2;
     public float4 Emissive : SV_Target3;
+    public float2 Motion : SV_Target4;
 };
+
+float4 previousClipPosition<T : ISurface>(World3DGBufferRoot root, uint slot,
+    World3DInstanceSpatialGpu spatial, World3DVertexGpu vertex, T surface)
+{
+    if (root.PreviousViewPlusOne == 0u)
+        return float4(0.0);
+
+    if (root.MotionSlots.Index != 0u)
+    {
+        uint pose = gpu_load<uint>(root.MotionSlots, slot);
+        if (pose == 0xffffffffu)
+            return float4(0.0);
+        if (pose != 0u)
+            spatial = gpu_load<World3DInstanceSpatialGpu>(root.MotionPoses, pose - 1u);
+    }
+    World3DView previousView = gpu_load<World3DView>(root.Views, root.PreviousViewPlusOne - 1u);
+    float3 previousPosition = world3d_eye_relative_position(spatial, previousView, vertex.Position);
+    bool mirrored;
+    float3 previousNormal = transformNormal(vertex.Normal, (float3x3)spatial.ObjectToCell, mirrored);
+    previousPosition = surface.getWorldPosition(previousPosition, previousNormal, vertex.UV);
+    return mul(float4(previousPosition, 1.0), previousView.CameraVP);
+}
 
 float3 normalizeOr(float3 direction, float3 fallback)
 {
@@ -121,6 +151,8 @@ public GBufferVaryings vsMain<T : ISurface>(uint vertexId : SV_VertexID)
     output.MaterialSlot = instance.MaterialSlot;
     output.Fade = instance.Fade;
     output.Mirrored = mirrored ? 1u : 0u;
+    output.CurrentClip = output.Position;
+    output.PreviousClip = previousClipPosition(root, draw.InstanceSlot, instance.Spatial, vertex, surface);
     return output;
 }
 
@@ -165,5 +197,6 @@ public GBufferOutput psMain<T : ISurface, let alphaTest : bool>(GBufferVaryings 
     output.Normal = float4(normal * 0.5 + 0.5, geometryNormal.x);
     output.MetallicRoughnessAO = float4(mrAO, 1.0);
     output.Emissive = float4(surface.getEmissive(input), geometryNormal.y);
+    output.Motion = alco_motion_vector(vertex.CurrentClip, vertex.PreviousClip);
     return output;
 }

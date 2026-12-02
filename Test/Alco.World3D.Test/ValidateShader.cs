@@ -1,5 +1,6 @@
 using System.Reflection;
 using Alco.Graphics;
+using Alco.Rendering;
 using NUnit.Framework;
 
 namespace Alco.World3D.Test;
@@ -123,6 +124,7 @@ public sealed class ValidateShader
             Assert.Ignore($"The bundled shader compiler cannot emit {target} on this host.");
 
         using ShaderCompiler compiler = new(target, new ShaderCompilerOptions { SearchPaths = [] });
+        MotionVectorUtility.RegisterShaderModule(compiler);
         RegisterAllWorld3DModules(compiler);
 
         string customSurfacePath = Path.Combine(TestContext.CurrentContext.TestDirectory,
@@ -151,7 +153,7 @@ public sealed class ValidateShader
         ReadOnlySpan<string> alphaSpecs = ["false", "true"];
         (string Template, uint RootBytes)[] rasterTemplates =
         [
-            ("World3DGBuffer", 40u),
+            ("World3DGBuffer", 64u),
             ("World3DShadowDepth", 40u),
             ("World3DRsm", 80u),
         ];

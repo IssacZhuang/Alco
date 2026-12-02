@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Alco.Graphics;
+using Alco.Rendering;
 using GpuBuffer = Alco.Graphics.Buffer;
 
 namespace Alco.World3D;
@@ -79,6 +80,8 @@ public sealed partial class World3DScene
         _frameCullViews = default;
         _frameTargetSlots = default;
         _frameShadowData = default;
+        _frameMotion = default;
+        LastRecordedMotionHistoryValid = false;
         _frameDrawSlots = 0;
         _frameCullViewCount = 0;
         if (!_recordedWorld)
@@ -118,6 +121,7 @@ public sealed partial class World3DScene
             _stagingViews.Add(_submittedPrevView);
         }
 
+        LastRecordedMotionHistoryValid = PrepareMotionVectors(context);
         _frameViews = context.UploadTransient<World3DView>(CollectionsMarshal.AsSpan(_stagingViews));
         _frameCullViews = context.UploadTransient<World3DCullViewGpu>(CollectionsMarshal.AsSpan(_stagingCullViews));
         _frameTargetSlots = context.UploadTransient<uint>(CollectionsMarshal.AsSpan(_stagingTargetSlots));
@@ -180,7 +184,8 @@ public sealed partial class World3DScene
         return calls;
     }
 
-    private readonly record struct GBufferTargets(RGTexture Albedo, RGTexture Normal, RGTexture Material, RGTexture Emissive, RGTexture Depth);
+    private readonly record struct GBufferTargets(RGTexture Albedo, RGTexture Normal, RGTexture Material, RGTexture Emissive,
+        RGTexture Depth, RGTexture MotionVectors);
 
     [StructLayout(LayoutKind.Sequential, Size = 100)]
     private readonly record struct CullSelectRoot(
@@ -341,12 +346,18 @@ public sealed partial class World3DScene
                 }
             }
 
+            const string motionName = "World3D.MotionVectors";
+            RGTexture motionVectors = _scene._recordedMotionTarget is Texture motionTarget
+                ? builder.ImportTexture(motionTarget, motionName)
+                : builder.CreateTexture(new RGTextureDesc { Name = motionName, Format = MotionVectorUtility.TargetFormat });
+
             GBufferTargets targets = new(
                 builder.CreateTexture(new RGTextureDesc { Name = "World3D.Albedo", Format = Format.Rgba8Unorm }),
                 builder.CreateTexture(new RGTextureDesc { Name = "World3D.Normal", Format = Format.Rgba16Float }),
                 builder.CreateTexture(new RGTextureDesc { Name = "World3D.Material", Format = Format.Rgba8Unorm }),
                 builder.CreateTexture(new RGTextureDesc { Name = "World3D.Emissive", Format = Format.Rgba16Float }),
-                builder.CreateTexture(new RGTextureDesc { Name = "World3D.Depth", Format = Format.D32Float }));
+                builder.CreateTexture(new RGTextureDesc { Name = "World3D.Depth", Format = Format.D32Float }),
+                motionVectors);
             _scene._gbufferTargets = targets;
 
             RenderGraphPassBuilder gbuffer = builder.AddPass("World3D.GBuffer", GBufferPhase1);
@@ -355,9 +366,11 @@ public sealed partial class World3DScene
             gbuffer.Write(targets.Material, RGUsage.ColorAttachmentWrite);
             gbuffer.Write(targets.Emissive, RGUsage.ColorAttachmentWrite);
             gbuffer.Write(targets.Depth, RGUsage.DepthStencil);
+            gbuffer.Write(targets.MotionVectors, RGUsage.ColorAttachmentWrite);
             if (draws)
             {
                 gbuffer.Read(views, RGUsage.VertexRead);
+                ReadMotionHistory(builder, gbuffer);
                 gbuffer.Read(args, RGUsage.IndirectRead);
                 gbuffer.Read(drawRefs, RGUsage.VertexRead);
                 _scene._gpu.ReadTables(builder, gbuffer, RGUsage.VertexRead | RGUsage.PixelRead, materials: true);
@@ -414,7 +427,9 @@ public sealed partial class World3DScene
                     gbuffer2.ReadWrite(targets.Material, RGUsage.ColorAttachment);
                     gbuffer2.ReadWrite(targets.Emissive, RGUsage.ColorAttachment);
                     gbuffer2.ReadWrite(targets.Depth, RGUsage.DepthStencil);
+                    gbuffer2.ReadWrite(targets.MotionVectors, RGUsage.ColorAttachment);
                     gbuffer2.Read(views, RGUsage.VertexRead);
+                    ReadMotionHistory(builder, gbuffer2);
                     gbuffer2.Read(phase2Args, RGUsage.IndirectRead);
                     gbuffer2.Read(phase2Refs, RGUsage.VertexRead);
                     _scene._gpu.ReadTables(builder, gbuffer2, RGUsage.VertexRead | RGUsage.PixelRead, materials: true);
@@ -433,6 +448,14 @@ public sealed partial class World3DScene
                     }
                 }
             }
+        }
+
+        private void ReadMotionHistory(RenderGraphBuilder builder, RenderGraphPassBuilder pass)
+        {
+            if (_scene._frameMotion.Slots.Buffer is GpuBuffer slots)
+                pass.Read(builder.ImportBuffer(slots, "World3D.MotionSlots"), RGUsage.VertexRead);
+            if (_scene._frameMotion.Poses.Buffer is GpuBuffer poses)
+                pass.Read(builder.ImportBuffer(poses, "World3D.PreviousPoses"), RGUsage.VertexRead);
         }
 
         void IRenderGraphNode.Execute(in RenderGraphContext context, int passId)
@@ -596,9 +619,11 @@ public sealed partial class World3DScene
                     Attachment(context.GetRenderTarget(targets.Normal), loadOp),
                     Attachment(context.GetRenderTarget(targets.Material), loadOp),
                     Attachment(context.GetRenderTarget(targets.Emissive), loadOp),
+                    Attachment(context.GetRenderTarget(targets.MotionVectors), loadOp),
                 ],
                 Depth = new DepthAttachment { Target = context.GetRenderTarget(targets.Depth), Load = loadOp, Store = StoreOp.Store, Clear = 0 },
             };
+
             using RenderContext.RenderScope pass = context.RenderContext.BeginRenderPass(attachments);
             if (_scene._frameDrawSlots == 0)
                 return;
@@ -620,7 +645,8 @@ public sealed partial class World3DScene
                         uint start = (uint)(chunk.First + first);
                         BufferSlice args = argsBuffer.Slice((ulong)start * IndexedArgsStride, (ulong)count * IndexedArgsStride);
                         _scene._gbufferPrograms.Draw(pass, route.SurfaceModule, route.AlphaMode == World3DAlphaMode.Mask, route.Cull,
-                            _scene._gpu.Directory!.View, _scene._frameViews.View, refsBuffer.View, bucket.Key.Page, start, args, (uint)count);
+                            _scene._gpu.Directory!.View, _scene._frameViews.View, refsBuffer.View, bucket.Key.Page, start, args, (uint)count,
+                            in _scene._frameMotion);
                         ++calls;
                         first += count;
                     }
