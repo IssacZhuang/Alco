@@ -195,7 +195,7 @@ public GBufferOutput psMain<T : ISurface, let alphaTest : bool>(GBufferVaryings 
     GBufferOutput output;
     output.Albedo = float4(encodeSRGB(baseColor.rgb), mrAO.y);
     output.Normal = float4(normal * 0.5 + 0.5, geometryNormal.x);
-    output.MetallicRoughnessAO = float4(mrAO, 1.0);
+    output.MetallicRoughnessAO = float4(mrAO, world3d_encode_previous_depth(vertex.CurrentClip, vertex.PreviousClip));
     output.Emissive = float4(surface.getEmissive(input), geometryNormal.y);
     output.Motion = alco_motion_vector(vertex.CurrentClip, vertex.PreviousClip);
     return output;

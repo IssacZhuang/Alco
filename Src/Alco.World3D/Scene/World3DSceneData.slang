@@ -53,6 +53,27 @@ public struct World3DView
     public float4 ViewportSizeInvSize;
 };
 
+// GBuffer material alpha is UNORM8: zero means no previous surface, 128 means unchanged reverse-Z.
+static const float PREVIOUS_DEPTH_BIAS = 128.0;
+static const float PREVIOUS_DEPTH_STEPS_PER_STOP = 64.0;
+
+public float world3d_encode_previous_depth(float4 currentClip, float4 previousClip)
+{
+    if (!(previousClip.z > 0.0 && previousClip.z <= previousClip.w && all(abs(previousClip.xy) <= previousClip.w)))
+        return 0.0;
+
+    float depthRatio = (previousClip.z * currentClip.w) / (currentClip.z * previousClip.w);
+    float code = PREVIOUS_DEPTH_BIAS + round(log2(depthRatio) * PREVIOUS_DEPTH_STEPS_PER_STOP);
+    return code >= 1.0 && code <= 255.0 ? code / 255.0 : 0.0;
+}
+
+public bool world3d_try_previous_log_depth(float encoded, float currentLogDepth, out float previousLogDepth)
+{
+    float code = round(encoded * 255.0);
+    previousLogDepth = currentLogDepth + (code - PREVIOUS_DEPTH_BIAS) / PREVIOUS_DEPTH_STEPS_PER_STOP;
+    return code > 0.0;
+}
+
 public struct World3DCullViewGpu
 {
     public row_major float4x4 ViewProj;

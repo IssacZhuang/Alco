@@ -2,30 +2,31 @@
 module World3DVoxelDemosaic;
 
 import Core;
-import SharedSampler;
 import World3DSceneData;
 
 [GPURoot]
 public struct VoxelDemosaicRoot
 {
-    public GPUBufferView Views; // [0] = current, [1] = previous
     public GPUTextureId DepthTex;
     public GPUTextureId NormalTex;
+    public GPUTextureId MotionTex;
+    public GPUTextureId MaterialTex;
     public GPUTextureId RawDiffuseTex;
     public GPUTextureId RawSpecularTex;
     public GPUTextureId PrevHistoryDiffuseTex;
     public GPUTextureId PrevHistorySpecularTex;
+    public GPUTextureId PrevGeometryTex;
     public GPUTextureId OutResolvedDiffuseTex;
     public GPUTextureId OutResolvedSpecularTex;
     public GPUTextureId OutHistoryDiffuseTex;
     public GPUTextureId OutHistorySpecularTex;
+    public GPUTextureId OutGeometryTex;
     public uint TraceWidth;
     public uint TraceHeight;
     public uint FullWidth;
     public uint FullHeight;
     public uint HalfResMode;
     public uint FrameIndex;
-    public uint HasHistory;
     public float TemporalBlendAlpha;
 };
 
@@ -34,6 +35,76 @@ uint2 traceCoordToFullPixel(uint2 traceCoord, uint frameIndex, uint halfRes, uin
     if (halfRes == 0u)
         return min(traceCoord, fullSize - 1u);
     return min(traceCoord * 2u + uint2((traceCoord.x ^ frameIndex) & 1u, (traceCoord.y ^ (frameIndex >> 1)) & 1u), fullSize - 1u);
+}
+
+void historyFootprint(VoxelDemosaicRoot root, float2 pixel, int2 maxTrace, out int2 base, out float2 fraction)
+{
+    if (root.HalfResMode == 0u)
+    {
+        base = int2(floor(pixel));
+        fraction = frac(pixel);
+        return;
+    }
+
+    // The XOR phase makes adjacent trace samples one or three full pixels apart, not always two.
+    uint2 fullSize = uint2(root.FullWidth, root.FullHeight);
+    uint phase = root.FrameIndex - 1u;
+    int2 block = min(int2((pixel + 0.5) * 0.5), maxTrace);
+    float2 samplePixel = float2(traceCoordToFullPixel(uint2(block), phase, 1u, fullSize));
+    base = max(block - int2(pixel.x < samplePixel.x ? 1 : 0, pixel.y < samplePixel.y ? 1 : 0), int2(0));
+    float2 lo = float2(traceCoordToFullPixel(uint2(base), phase, 1u, fullSize));
+    float2 hi = float2(traceCoordToFullPixel(uint2(min(base + 1, maxTrace)), phase, 1u, fullSize));
+    fraction = saturate((pixel - lo) / max(hi - lo, 1.0));
+}
+
+bool trySampleHistory(VoxelDemosaicRoot root, uint2 centerFull, float logDepth, float3 normal,
+    out float4 diffuse, out float4 specular)
+{
+    diffuse = specular = float4(0.0);
+    if (root.TemporalBlendAlpha >= 0.999)
+        return false;
+
+    int3 receiver = int3(centerFull, 0);
+    float encoded = gpu_texture<Texture2D<float4>>(root.MaterialTex.index).Load(receiver).a;
+    float expectedLogDepth;
+    if (!world3d_try_previous_log_depth(encoded, logDepth, expectedLogDepth))
+        return false;
+
+    float2 motion = gpu_texture<Texture2D<float2>>(root.MotionTex.index).Load(receiver);
+    float2 fullSize = float2(root.FullWidth, root.FullHeight);
+    float2 prevPixel = float2(centerFull) + motion * fullSize;
+    if (!(all(prevPixel >= -0.5) && all(prevPixel < fullSize - 0.5)))
+        return false;
+
+    int2 maxTrace = int2(root.TraceWidth, root.TraceHeight) - 1;
+    int2 base;
+    float2 fraction;
+    historyFootprint(root, prevPixel, maxTrace, base, fraction);
+    float weightSum = 0.0;
+    [unroll]
+    for (int y = 0; y < 2; ++y)
+    {
+        [unroll]
+        for (int x = 0; x < 2; ++x)
+        {
+            float weight = (x == 0 ? 1.0 - fraction.x : fraction.x) * (y == 0 ? 1.0 - fraction.y : fraction.y);
+            if (weight <= 0.0)
+                continue;
+            int3 tap = int3(clamp(base + int2(x, y), int2(0), maxTrace), 0);
+            float4 geometry = gpu_texture<Texture2D<float4>>(root.PrevGeometryTex.index).Load(tap);
+            // Allow two depth-ratio code steps (about 2% in depth), including FP16 history quantization.
+            if (!(abs(geometry.w - expectedLogDepth) <= 0.03125 && dot(geometry.xyz, normal) >= 0.9))
+                continue;
+            diffuse += gpu_texture<Texture2D<float4>>(root.PrevHistoryDiffuseTex.index).Load(tap) * weight;
+            specular += gpu_texture<Texture2D<float4>>(root.PrevHistorySpecularTex.index).Load(tap) * weight;
+            weightSum += weight;
+        }
+    }
+    if (weightSum < 0.25)
+        return false;
+    diffuse /= weightSum;
+    specular /= weightSum;
+    return true;
 }
 
 [shader("compute")]
@@ -58,6 +129,7 @@ public void csMain(uint3 id : SV_DispatchThreadID)
     RWTexture2D<float4> outSpec = gpu_texture<RWTexture2D<float4>>(root.OutResolvedSpecularTex.index);
     RWTexture2D<float4> outHistDiff = gpu_texture<RWTexture2D<float4>>(root.OutHistoryDiffuseTex.index);
     RWTexture2D<float4> outHistSpec = gpu_texture<RWTexture2D<float4>>(root.OutHistorySpecularTex.index);
+    RWTexture2D<float4> outGeometry = gpu_texture<RWTexture2D<float4>>(root.OutGeometryTex.index);
 
     float centerDepth = depthTex.Load(centerFullInt);
     if (centerDepth == 0.0)
@@ -68,10 +140,13 @@ public void csMain(uint3 id : SV_DispatchThreadID)
         outSpec[id.xy] = skyS;
         outHistDiff[id.xy] = skyD;
         outHistSpec[id.xy] = skyS;
+        outGeometry[id.xy] = float4(0.0);
         return;
     }
 
     float3 centerN = normalize(normalTex.Load(centerFullInt).xyz * 2.0 - 1.0);
+    float logDepth = log2(centerDepth);
+    outGeometry[id.xy] = float4(centerN, logDepth);
     float4 sumDiff = float4(0.0);
     float4 sumSpec = float4(0.0);
     float sumW = 0.0;
@@ -128,39 +203,15 @@ public void csMain(uint3 id : SV_DispatchThreadID)
     float4 finalDiff = spatialDiff;
     float4 finalSpec = spatialSpec;
 
-    if (root.HasHistory != 0u && root.TemporalBlendAlpha < 0.999)
+    float4 hDiff, hSpec;
+    if (trySampleHistory(root, centerFull, logDepth, centerN, hDiff, hSpec))
     {
-        World3DView currView = gpu_load<World3DView>(root.Views, 0u);
-        World3DView prevView = gpu_load<World3DView>(root.Views, 1u);
-
-        float2 uv = (float2(centerFull) + 0.5) * currView.ViewportSizeInvSize.zw;
-        float2 ndc = uv * float2(2.0, -2.0) + float2(-1.0, 1.0);
-        float4 eyeRelativeH = mul(float4(ndc, centerDepth, 1.0), currView.CameraInvVP);
-        float3 eyeRelPos = eyeRelativeH.xyz / max(eyeRelativeH.w, 1e-6);
-
-        float3 prevEyeRel = eyeRelPos
-            + float3(currView.EyeCell.xyz - prevView.EyeCell.xyz) * WORLD3D_CELL_SIZE
-            + (currView.EyeLocalNear.xyz - prevView.EyeLocalNear.xyz);
-        float4 prevClip = mul(float4(prevEyeRel, 1.0), prevView.CameraVP);
-        if (prevClip.w > 1e-5)
-        {
-            float2 prevUv = (prevClip.xy / prevClip.w) * float2(0.5, -0.5) + float2(0.5, 0.5);
-            if (all(prevUv > 0.001 && prevUv < 0.999))
-            {
-                SamplerState linearClamp = shared_sampler_linear_clamp();
-                float4 hDiff = gpu_texture<Texture2D<float4>>(root.PrevHistoryDiffuseTex.index).SampleLevel(linearClamp, prevUv, 0.0);
-                float4 hSpec = gpu_texture<Texture2D<float4>>(root.PrevHistorySpecularTex.index).SampleLevel(linearClamp, prevUv, 0.0);
-
-                float4 padD = max(abs(maxDiff - minDiff) * 0.35, float4(0.015));
-                float4 padS = max(abs(maxSpec - minSpec) * 0.35, float4(0.015));
-                hDiff = clamp(hDiff, minDiff - padD, maxDiff + padD);
-                hSpec = clamp(hSpec, minSpec - padS, maxSpec + padS);
-
-                float alpha = saturate(root.TemporalBlendAlpha);
-                finalDiff = lerp(hDiff, spatialDiff, alpha);
-                finalSpec = lerp(hSpec, spatialSpec, alpha);
-            }
-        }
+        float4 padD = max(abs(maxDiff - minDiff) * 0.35, float4(0.015));
+        float4 padS = max(abs(maxSpec - minSpec) * 0.35, float4(0.015));
+        hDiff = clamp(hDiff, minDiff - padD, maxDiff + padD);
+        hSpec = clamp(hSpec, minSpec - padS, maxSpec + padS);
+        finalDiff = lerp(hDiff, spatialDiff, root.TemporalBlendAlpha);
+        finalSpec = lerp(hSpec, spatialSpec, root.TemporalBlendAlpha);
     }
 
     outDiff[id.xy] = finalDiff;

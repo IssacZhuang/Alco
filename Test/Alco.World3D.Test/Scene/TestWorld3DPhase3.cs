@@ -9,7 +9,7 @@ namespace Alco.World3D.Test;
 
 /// <summary>Exercises Phase 3 zero-CPU-BVH GPU-driven VoxelGI: clipmap math, shaders, Cornell bounce, custom surfaces, dynamic geo, RSM/lights, 500 km stability, and fly stress.</summary>
 [TestFixture]
-public sealed class TestWorld3DPhase3
+public sealed partial class TestWorld3DPhase3
 {
     private const string CustomSurfaceModule = "TestPhase3CustomSurface";
     private const string CustomSurfaceSource = """
@@ -114,7 +114,7 @@ public sealed class TestWorld3DPhase3
             ("World3DVoxelMipChain", 32),
             ("World3DVoxelPropagate", 88),
             ("World3DVoxelTrace", 64),
-            ("World3DVoxelDemosaic", 80),
+            ("World3DVoxelDemosaic", 84),
             ("World3DVoxelUpsample", 48),
         ];
         foreach ((string module, uint rootBytes) in kernels)
@@ -441,6 +441,95 @@ public sealed class TestWorld3DPhase3
 
         Assert.That(lFloorLeftFrame, Is.GreaterThan(rFloorLeftFrame + 10.0), "Left floor receives cyan GI when dynamic emitter is on the left.");
         Assert.That(rFloorRightFrame, Is.GreaterThan(lFloorRightFrame + 10.0), "Right floor receives cyan GI after dynamic emitter moves right with no ghost on the left.");
+    }
+
+    /// <summary>Tracks a GI pulse across a moving foreground surface, a newly revealed background, and motion-history resets.</summary>
+    [Test]
+    [NonParallelizable]
+    [Category("AlcoGpu")]
+    [Category("VulkanCompact")]
+    public void VulkanCompactVoxelGiHistoryFollowsTheMovingOccluderButNotTheRevealedWall()
+    {
+        const int size = 96, oldX = 24, newX = 72, staticX = 41;
+        using SceneHarness harness = new(GraphicsBackend.VulkanCompact);
+        using Texture output = harness.CreateOutput(size, size);
+        Assert.That(harness.System.ActiveBackend, Is.EqualTo(GraphicsBackend.VulkanCompact), "This regression requires actual GPU shader execution.");
+        World3DScene scene = harness.Scene;
+        scene.Occlusion.Enabled = false;
+        scene.Shadows.Enabled = false;
+        scene.LightingDebugView = World3DLightingDebugView.GiDiffuse;
+        scene.VoxelGi.Resolution = 32;
+        scene.VoxelGi.StaticBrickPoolCapacity = 256;
+        scene.VoxelGi.DynamicLevelCount = 0;
+        scene.VoxelGi.TemporalBlendSpeed = 0.25f;
+        scene.VoxelGi.IndirectDiffuseIntensity = 16f;
+        scene.Lighting = new World3DLighting
+        {
+            AmbientFloor = 0.0625f, SkyExposure = 0f, SunIntensity = 0f, StarIntensity = 0f, SunDiscBrightness = 0f,
+        };
+
+        // Only the ambient floor feeds the trace; neither receiver injects or occludes voxel radiance.
+        // The pulse is small enough to survive the neighborhood clamp. Amplification is only on the debug display.
+        World3DCamera camera = new(default, Quaternion.Identity, MathF.PI / 2f, 0.125f);
+        Assert.That(scene.TryAttachSector(out WorldSectorHandle sector), Is.True);
+        Assert.That(scene.TryRegisterGeometry(s_boxMin, s_boxMax, out WorldGeometryHandle box), Is.True);
+        Assert.That(scene.TryQueueGeometryLod(box, 0, s_boxVertices, s_boxIndices), Is.True);
+        Assert.That(scene.TryRegisterMaterial(new World3DMaterialDesc(), out WorldMaterialHandle material), Is.True);
+        World3DInstanceDesc wall = new(sector, box, material,
+            new World3DTransform(new World3DPosition(12.125, -6, 0), Quaternion.Identity, new Vector3(0.125f, 5.5f, 6f)),
+            AffectsGlobalIllumination: false);
+        Assert.That(scene.TryAddInstance(wall, out _), Is.True);
+        harness.SubmitFrame(output, camera); // Finish geometry residency before probing the wall alone.
+        byte[] wallOnly = Capture();
+        Assert.That(Probe(wallOnly, oldX), Is.GreaterThan(30), "The vacated probe has a real backing surface, not sky.");
+        Assert.That(Probe(wallOnly, newX), Is.LessThanOrEqualTo(2), "The destination was sky.");
+
+        World3DInstanceDesc occluder = wall with
+        {
+            Transform = new World3DTransform(new World3DPosition(4.125, -2, 0), Quaternion.Identity, new Vector3(0.125f, 1f, 1f)),
+            Dynamic = true,
+        };
+        Assert.That(scene.TryAddInstance(occluder, out WorldInstanceHandle handle), Is.True);
+        byte[] pulse = Capture();
+        double seeded = Probe(pulse, oldX);
+        Assert.That(seeded, Is.GreaterThan(30));
+        Assert.That(Probe(pulse, staticX), Is.GreaterThan(30));
+        Assert.That(Probe(pulse, newX), Is.LessThanOrEqualTo(2));
+
+        // Move the front face from 4 m to 8 m as well as across the screen. Comparing history to current
+        // depth instead of expected previous depth would incorrectly reject the moving surface's own pulse.
+        occluder = occluder with { Transform = occluder.Transform with { Position = new World3DPosition(8.125, 4, 0) } };
+        Assert.That(scene.TryUpdateInstance(handle, occluder), Is.True);
+        scene.Lighting = scene.Lighting with { AmbientFloor = 0f }; // From here on every raw GI sample is black.
+        byte[] moved = Capture();
+        Assert.That(Probe(moved, oldX), Is.LessThanOrEqualTo(2), "The exposed wall must not inherit foreground GI, even for one frame.");
+        Assert.That(Probe(moved, newX), Is.GreaterThan(seeded * 0.5), "The moving surface must fetch its own GI from the left.");
+        Assert.That(Probe(moved, staticX), Is.GreaterThan(seeded * 0.5), "Valid zero motion must retain history.");
+
+        Assert.That(scene.TryUpdateInstance(handle, occluder, resetMotionHistory: true), Is.True);
+        byte[] instanceReset = Capture();
+        Assert.That(Probe(instanceReset, newX), Is.LessThanOrEqualTo(2), "Invalid zero motion must not revive the same-depth, same-normal history.");
+        Assert.That(Probe(instanceReset, staticX), Is.GreaterThan(seeded * 0.5), "Resetting one instance must leave the wall's history alone.");
+        scene.ResetMotionVectorHistory();
+        Assert.That(Probe(Capture(), staticX), Is.LessThanOrEqualTo(2), "A camera-history reset must discard even geometrically matching GI.");
+
+        // Both 95 and 96 map to a 48x48 trace history. Its allocation size alone cannot validate reprojection.
+        using Texture oddOutput = harness.CreateOutput(size - 1, size - 1);
+        scene.VoxelGi.HalfResolutionTrace = true;
+        scene.Lighting = scene.Lighting with { AmbientFloor = 0.0625f };
+        Assert.That(Probe(Capture(oddOutput), staticX, size - 1), Is.GreaterThan(30), "Seed half-resolution history on the wall.");
+        scene.Lighting = scene.Lighting with { AmbientFloor = 0f };
+        Assert.That(Probe(Capture(), staticX), Is.LessThanOrEqualTo(2), "Changing full viewport size must discard history even at the same trace size.");
+
+        byte[] Capture(Texture? target = null)
+        {
+            target ??= output;
+            harness.SubmitFrame(target, camera);
+            return ReadPixels(harness.System, target, (int)target.Extent.X);
+        }
+
+        static double Probe(byte[] pixels, int x, int width = size) =>
+            AverageRegionLuma(pixels, width, x - 1, x + 2, width / 2 - 1, width / 2 + 2);
     }
 
     /// <summary>Verifies RSM sun bounce boost and World3DPointLight direct and indirect lighting.</summary>
