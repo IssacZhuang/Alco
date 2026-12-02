@@ -248,12 +248,9 @@ float3 evaluateRsmNearBounce(
     World3DShadowFrameGpu shadowFrame,
     float3 receiverAnchorRel,
     float3 receiverNormal,
-    float4 blueNoise,
+    float2 samplePhase,
     float voxelSize0)
 {
-    if (frame.HasRsm == 0u || shadowFrame.RsmFluxTex.index == 0u || shadowFrame.RsmNormalTex.index == 0u || frame.RsmDepthTex.index == 0u)
-        return float3(0.0);
-
     float rsmExtent = max(shadowFrame.RsmParams.x, 1.0);
     float maxRadiusMeters = clamp(voxelSize0 * 10.0, 1.75, 3.5);
     float searchUvRadius = maxRadiusMeters / rsmExtent;
@@ -273,13 +270,14 @@ float3 evaluateRsmNearBounce(
     SamplerState s = shared_sampler_linear_clamp();
     SamplerState sDepth = shared_sampler_nearest_clamp();
 
-    float baseAngle = blueNoise.x * 6.2831853;
+    float baseAngle = samplePhase.x * 6.2831853;
     float3 accum = float3(0.0);
     [unroll]
     for (uint ti = 0u; ti < 4u; ++ti)
     {
-        float f = (float(ti) + blueNoise.y) * 0.25;
-        float r = sqrt(f) * searchUvRadius;
+        float u = (float(ti) + samplePhase.y) * 0.25;
+        float radiusFraction = u * u;
+        float r = radiusFraction * searchUvRadius;
         float ang = baseAngle + float(ti) * 2.3999632;
         float2 uv = centerUv + float2(cos(ang), sin(ang)) * r;
         if (any(uv <= 0.005 || uv >= 0.995))
@@ -309,20 +307,57 @@ float3 evaluateRsmNearBounce(
         float nearWindow = 1.0 - smoothstep(0.6, maxRadiusMeters, dist);
         float3 flux = fluxTex.SampleLevel(s, uv, 0.0).rgb;
         float weight = recCos * emCos * nearWindow / (distSq + 0.35);
-        accum += flux * (weight * (maxRadiusMeters * maxRadiusMeters) * 0.25);
+        // For r/R = u², the disk-area Jacobian is 4u³ and each stratum spans 1/4.
+        float areaWeight = (maxRadiusMeters * maxRadiusMeters) * (radiusFraction * u);
+        accum += flux * (weight * areaWeight);
     }
     return accum;
 }
 
+struct RsmReceiverSample
+{
+    float3 position;
+    float3 normal;
+    float3 bounce;
+};
+
+groupshared RsmReceiverSample sRsmTile[8 * 8];
+
+float3 filterHalfRateRsm(uint lane, float3 position, float3 normal, float3 geomNormal, float3 bounce, float footprint)
+{
+    RsmReceiverSample receiver = { position, normal, bounce };
+    sRsmTile[lane] = receiver;
+    GroupMemoryBarrierWithGroupSync();
+    if (all(normal == 0.0))
+        return float3(0.0);
+
+    // Immediate neighbors already meet in demosaic. Two-texel strides give it disjoint sets of RSM samples.
+    static const uint offsets[3] = { 2u, 2u * 8u, 2u + 2u * 8u };
+    float invFootprint = rcp(max(footprint, 1e-4));
+    float sumW = 1.0;
+    [unroll]
+    for (uint i = 0u; i < 3u; ++i)
+    {
+        RsmReceiverSample tap = sRsmTile[lane ^ offsets[i]];
+        float3 offset = (tap.position - position) * invFootprint;
+        float wDistance = saturate(1.0 - dot(offset, offset));
+        float wPlane = saturate(1.0 - 16.0 * abs(dot(offset, geomNormal)));
+        float wNormal = saturate((dot(normal, tap.normal) - 0.95) * 20.0);
+        float w = wDistance * wPlane * wNormal;
+        bounce += tap.bounce * w;
+        sumW += w;
+    }
+    return bounce / sumW;
+}
+
 [shader("compute")]
 [numthreads(8, 8, 1)]
-public void csMain(uint3 id : SV_DispatchThreadID)
+public void csMain(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex)
 {
     VoxelTraceRoot root = gpu_load_root<VoxelTraceRoot>();
     World3DVoxelFrameGpu frame = gpu_load<World3DVoxelFrameGpu>(root.Frame, 0u);
     uint2 traceSize = uint2(frame.TraceWidth, frame.TraceHeight);
-    if (any(id.xy >= traceSize))
-        return;
+    bool inBounds = all(id.xy < traceSize);
 
     uint2 fullSize = uint2(frame.FullWidth, frame.FullHeight);
     uint frameIdx = uint(frame.SkyZenithAndFrameIndex.w);
@@ -330,38 +365,56 @@ public void csMain(uint3 id : SV_DispatchThreadID)
 
     int3 fullCoord = int3(int2(fullPixel), 0);
     Texture2D<float> depthTex = gpu_texture<Texture2D<float>>(root.DepthTex.index);
-    float depth = depthTex.Load(fullCoord);
+    float depth = inBounds ? depthTex.Load(fullCoord) : 0.0;
+    World3DView view = gpu_load<World3DView>(root.Views, 0u);
+    World3DVoxelCascadeGpu c0 = gpu_load<World3DVoxelCascadeGpu>(frame.Cascades, 0u);
+    float voxelSize0 = c0.OriginVoxelSize.w;
+    float3 eyeRelPos = float3(0.0);
+    float3 anchorRelPos = float3(0.0);
+    float3 shadingNormal = float3(0.0);
+    float3 geomNormal = float3(0.0);
+    float2 bn = float2(0.0);
+    if (depth != 0.0)
+    {
+        float2 uv = (float2(fullPixel) + 0.5) * view.ViewportSizeInvSize.zw;
+        float2 ndc = uv * float2(2.0, -2.0) + float2(-1.0, 1.0);
+        float4 eyeRelativeH = mul(float4(ndc, depth, 1.0), view.CameraInvVP);
+        eyeRelPos = eyeRelativeH.xyz / max(eyeRelativeH.w, 1e-6);
+        anchorRelPos = eyeRelPos + float3(view.EyeCell.xyz - view.OriginAnchorCell.xyz) * WORLD3D_CELL_SIZE + view.EyeLocalNear.xyz;
+        float4 normalSample = gpu_texture<Texture2D<float4>>(root.NormalTex.index).Load(fullCoord);
+        float geomY = gpu_texture<Texture2D<float4>>(root.EmissiveTex.index).Load(fullCoord).a;
+        shadingNormal = normalize(normalSample.xyz * 2.0 - 1.0);
+        geomNormal = decodeGeometryNormal(float2(normalSample.a, geomY));
+        bn = gpu_texture<Texture2D<float4>>(frame.BlueNoiseTex.index).Load(int3(int2(id.xy & 63u), 0)).xy;
+    }
 
+    World3DShadowFrameGpu shadowFrame = gpu_load<World3DShadowFrameGpu>(root.ShadowFrame, 0u);
+    float3 rsmBounce = float3(0.0);
+    if (frame.HasRsm != 0u && shadowFrame.RsmFluxTex.index != 0u && shadowFrame.RsmNormalTex.index != 0u && frame.RsmDepthTex.index != 0u)
+    {
+        if (depth != 0.0)
+        {
+            float2 samplePhase = frac(bn + float(frameIdx & 63u) * float2(0.7548776662, 0.5698402909));
+            rsmBounce = evaluateRsmNearBounce(frame, view, shadowFrame, anchorRelPos, shadingNormal, samplePhase, voxelSize0);
+        }
+        // Even sky and padding lanes must reach the half-rate tile barrier.
+        if (frame.HalfResMode != 0u)
+            rsmBounce = filterHalfRateRsm(lane, anchorRelPos, shadingNormal, geomNormal, rsmBounce,
+                min(voxelSize0, shadowFrame.RsmParams.x * shadowFrame.RsmParams.y));
+    }
+    if (!inBounds)
+        return;
     RWTexture2D<float4> outDiff = gpu_texture<RWTexture2D<float4>>(root.OutDiffuseTex.index);
     RWTexture2D<float4> outSpec = gpu_texture<RWTexture2D<float4>>(root.OutSpecularTex.index);
     if (depth == 0.0)
     {
         outDiff[id.xy] = float4(0.0, 0.0, 0.0, 1.0);
-        outSpec[id.xy] = float4(0.0, 0.0, 0.0, 0.0);
+        outSpec[id.xy] = float4(0.0);
         return;
     }
 
-    World3DView view = gpu_load<World3DView>(root.Views, 0u);
-    World3DShadowFrameGpu shadowFrame = gpu_load<World3DShadowFrameGpu>(root.ShadowFrame, 0u);
-
-    float2 uv = (float2(fullPixel) + 0.5) * view.ViewportSizeInvSize.zw;
-    float2 ndc = uv * float2(2.0, -2.0) + float2(-1.0, 1.0);
-    float4 eyeRelativeH = mul(float4(ndc, depth, 1.0), view.CameraInvVP);
-    float3 eyeRelPos = eyeRelativeH.xyz / max(eyeRelativeH.w, 1e-6);
-    float3 anchorRelPos = eyeRelPos
-        + float3(view.EyeCell.xyz - view.OriginAnchorCell.xyz) * WORLD3D_CELL_SIZE
-        + view.EyeLocalNear.xyz;
-
-    float4 normalSample = gpu_texture<Texture2D<float4>>(root.NormalTex.index).Load(fullCoord);
-    float4 emissiveSample = gpu_texture<Texture2D<float4>>(root.EmissiveTex.index).Load(fullCoord);
     float3 material = gpu_texture<Texture2D<float4>>(root.MaterialTex.index).Load(fullCoord).xyz;
-
-    float3 shadingNormal = normalize(normalSample.xyz * 2.0 - 1.0);
-    float3 geomNormal = decodeGeometryNormal(float2(normalSample.a, emissiveSample.a));
-
-    World3DVoxelCascadeGpu c0 = gpu_load<World3DVoxelCascadeGpu>(frame.Cascades, 0u);
     World3DVoxelCascadeGpu cLast = gpu_load<World3DVoxelCascadeGpu>(frame.Cascades, WORLD3D_VOXEL_CASCADE_COUNT - 1u);
-    float voxelSize0 = c0.OriginVoxelSize.w;
     float localVoxelSize = computeLocalVoxelSize(frame, anchorRelPos);
     float maxTraceDist = cLast.OriginVoxelSize.w * float(cLast.BricksPerAxis * WORLD3D_VOXEL_BRICK_SIZE) * 0.5;
 
@@ -374,8 +427,6 @@ public void csMain(uint3 id : SV_DispatchThreadID)
     float diffuseClearance = max(0.0, 1.5 * localVoxelSize - max(1.5 * voxelSize0, dot(diffuseBias, biasNormal)));
     float3 extraOriginBias = originBiasPerVoxel * (localVoxelSize - voxelSize0);
 
-    Texture2D<float4> bnTex = gpu_texture<Texture2D<float4>>(frame.BlueNoiseTex.index);
-    float4 bn = bnTex.Load(int3(int2(id.xy & 63u), 0));
     float angleJitter = frac(bn.x + 0.61803399 * float(frameIdx & 63u)) * 6.2831853;
 
     float3 upVec = abs(shadingNormal.z) < 0.99 ? float3(0.0, 0.0, 1.0) : float3(1.0, 0.0, 0.0);
@@ -407,7 +458,7 @@ public void csMain(uint3 id : SV_DispatchThreadID)
         visAccum += cTap.a * 0.18;
     }
 
-    diffAccum += evaluateRsmNearBounce(frame, view, shadowFrame, anchorRelPos, shadingNormal, bn, voxelSize0);
+    diffAccum += rsmBounce;
 
     float3 rawReflDir = reflect(-viewDir, shadingNormal);
     float3 reflDir = rawReflDir;
