@@ -41,10 +41,10 @@ public sealed class World3DVoxelGiSettings
     /// <summary>Gets or sets the multi-bounce directional propagation retention factor per sweep.</summary>
     public float PropagationDecay { get; set; } = 0.88f;
 
-    /// <summary>Gets or sets the temporal convergence rate (1/s) used when demosaicing traced diffuse GI.</summary>
+    /// <summary>Gets or sets the base GI convergence rate (1/s) for stable lighting; glossy reflections and lighting changes converge faster.</summary>
     public float TemporalBlendSpeed { get; set; } = 8.0f;
 
-    /// <summary>Gets or sets whether GI cone tracing runs at checkerboard half resolution instead of full resolution.</summary>
+    /// <summary>Gets or sets whether GI traces one rotating sample per 2×2 pixel block and reconstructs the full-resolution result.</summary>
     public bool HalfResolutionTrace { get; set; }
 
     /// <summary>Gets or sets the maximum number of point lights injected into VoxelGI, clamped to [0, 256].</summary>

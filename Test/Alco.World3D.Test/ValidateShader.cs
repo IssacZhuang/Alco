@@ -59,7 +59,7 @@ public sealed class ValidateShader
         ("World3DVoxelMipChain", 32u),
         ("World3DVoxelPropagate", 88u),
         ("World3DVoxelTrace", 64u),
-        ("World3DVoxelDemosaic", 84u),
+        ("World3DVoxelDemosaic", 76u),
         ("World3DVoxelUpsample", 48u),
         // Volumetric Clouds & Light
         ("World3DCloudNoise", 20u),

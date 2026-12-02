@@ -2,6 +2,7 @@
 module World3DVoxelUpsample;
 
 import Core;
+import World3DSceneData;
 
 [GPURoot]
 public struct VoxelUpsampleRoot
@@ -20,9 +21,56 @@ public struct VoxelUpsampleRoot
     public uint Reserved0;
 };
 
-uint2 halfCoordToFullPixel(uint2 halfCoord, uint frameIndex, uint2 fullSize)
+bool agreesWithDepth(Texture2D<float> depthTex, int2 p, int2 fullSize, float expected, float tolerance)
 {
-    return min(halfCoord * 2u + uint2((halfCoord.x ^ frameIndex) & 1u, (halfCoord.y ^ (frameIndex >> 1)) & 1u), fullSize - 1u);
+    if (expected <= 0.0 || any(p < 0) || any(p >= fullSize))
+        return false;
+    float depth = depthTex.Load(int3(p, 0));
+    return depth > 0.0 && abs(depth - expected) <= tolerance;
+}
+
+// Rasterized reverse-Z is affine over a triangle in screen space. For a large depth change,
+// require another on-screen depth on the same line; widening the depth tolerance at an edge leaks light.
+bool followsDepthSlope(Texture2D<float> depthTex, int2 fullSize, int2 center, int2 tap,
+    float centerDepth, float tapDepth, float tolerance)
+{
+    int2 delta = tap - center;
+    int2 extent = abs(delta);
+    int span = max(extent.x, extent.y);
+    float dz = tapDepth - centerDepth;
+    if (span > 1 && (extent.x == 0 || extent.y == 0 || extent.x == extent.y))
+    {
+        float t = rcp(float(span));
+        return agreesWithDepth(depthTex, center + clamp(delta, int2(-1), int2(1)), fullSize,
+            centerDepth + dz * t, tolerance * t);
+    }
+    // No interior integer center: either end can corroborate the slope, including at silhouettes.
+    if (agreesWithDepth(depthTex, center - delta, fullSize, centerDepth - dz, tolerance))
+        return true;
+    return agreesWithDepth(depthTex, tap + delta, fullSize, tapDepth + dz, tolerance);
+}
+
+float surfaceWeight(Texture2D<float> depthTex, Texture2D<float4> normalTex, int2 fullSize,
+    int2 center, float centerDepth, float3 centerNormal, int2 tap)
+{
+    float tapDepth = depthTex.Load(int3(tap, 0));
+    if (!(tapDepth > 0.0))
+        return 0.0;
+    float3 tapNormal = normalize(normalTex.Load(int3(tap, 0)).xyz * 2.0 - 1.0);
+    float cosine = dot(centerNormal, tapNormal);
+    if (!(cosine >= 0.8))
+        return 0.0;
+
+    float tolerance = min(centerDepth, tapDepth) * 0.01;
+    if (abs(tapDepth - centerDepth) > tolerance)
+    {
+        if (!followsDepthSlope(depthTex, fullSize, center, tap, centerDepth, tapDepth, tolerance))
+            return 0.0;
+    }
+
+    float n2 = saturate(cosine) * saturate(cosine);
+    float n4 = n2 * n2;
+    return n4 * n4;
 }
 
 [shader("compute")]
@@ -44,63 +92,89 @@ public void csMain(uint3 id : SV_DispatchThreadID)
     RWTexture2D<float4> outSpec = gpu_texture<RWTexture2D<float4>>(root.OutSpecularTex.index);
 
     float depth = depthTex.Load(fullInt);
-    if (depth == 0.0)
+    if (!(depth > 0.0))
     {
         outDiff[id.xy] = float4(0.0, 0.0, 0.0, 1.0);
         outSpec[id.xy] = float4(0.0, 0.0, 0.0, 0.0);
         return;
     }
 
-    float3 normal = normalize(normalTex.Load(fullInt).xyz * 2.0 - 1.0);
+    uint2 block = id.xy >> 1u;
+    if (all(voxel_trace_coord_to_full_pixel(block, root.FrameIndex, 1u, fullSize) == id.xy))
+    {
+        outDiff[id.xy] = halfDiff.Load(int3(block, 0));
+        outSpec[id.xy] = halfSpec.Load(int3(block, 0));
+        return;
+    }
 
-    float2 halfContinuous = (float2(id.xy) + 0.5) * 0.5 - 0.5;
-    int2 baseH = int2(floor(halfContinuous));
-    float2 fracH = saturate(halfContinuous - float2(baseH));
+    float3 normal = normalize(normalTex.Load(fullInt).xyz * 2.0 - 1.0);
     int2 maxH = int2(halfSize) - 1;
+    int2 base;
+    float2 fraction;
+    voxel_trace_footprint(float2(id.xy), root.FrameIndex, 1u, fullSize, maxH, base, fraction);
 
     float4 accumDiff = float4(0.0);
     float4 accumSpec = float4(0.0);
     float weightSum = 0.0;
-
     [unroll]
-    for (int oy = 0; oy < 2; ++oy)
+    for (int y = 0; y < 2; ++y)
     {
         [unroll]
-        for (int ox = 0; ox < 2; ++ox)
+        for (int x = 0; x < 2; ++x)
         {
-            uint2 hCoord = uint2(clamp(baseH + int2(ox, oy), int2(0), maxH));
-            uint2 hFull = halfCoordToFullPixel(hCoord, root.FrameIndex, fullSize);
-            int3 hFullInt = int3(int2(hFull), 0);
-
-            float hDepth = depthTex.Load(hFullInt);
-            float4 tapD = halfDiff.Load(int3(int2(hCoord), 0));
-            float4 tapS = halfSpec.Load(int3(int2(hCoord), 0));
-            if (hDepth == 0.0)
+            float spatial = (x == 0 ? 1.0 - fraction.x : fraction.x) * (y == 0 ? 1.0 - fraction.y : fraction.y);
+            if (spatial <= 0.0)
                 continue;
-
-            float3 hNormal = normalize(normalTex.Load(hFullInt).xyz * 2.0 - 1.0);
-            float relDepth = abs(depth - hDepth) / max(depth, 1e-4);
-            float wDepth = exp(-relDepth * 45.0);
-            float wNorm = pow(saturate(dot(normal, hNormal)), 10.0);
-            float wx = ox == 0 ? (1.0 - fracH.x) : fracH.x;
-            float wy = oy == 0 ? (1.0 - fracH.y) : fracH.y;
-            float w = max(wx * wy, 0.05) * wDepth * wNorm;
-
-            accumDiff += tapD * w;
-            accumSpec += tapS * w;
+            int2 h = min(base + int2(x, y), maxH);
+            int2 tap = int2(voxel_trace_coord_to_full_pixel(uint2(h), root.FrameIndex, 1u, fullSize));
+            float w = spatial * surfaceWeight(depthTex, normalTex, int2(fullSize), int2(id.xy), depth, normal, tap);
+            if (w <= 0.0)
+                continue;
+            accumDiff += halfDiff.Load(int3(h, 0)) * w;
+            accumSpec += halfSpec.Load(int3(h, 0)) * w;
             weightSum += w;
         }
     }
 
-    if (weightSum > 1e-5)
+    if (weightSum > 0.0)
     {
+        // Diffuse alpha is visibility, not a filter weight. Reconstruct both RGBA signals on the same support.
         outDiff[id.xy] = accumDiff / weightSum;
         outSpec[id.xy] = accumSpec / weightSum;
+        return;
     }
-    else
+
+    // A thin or oblique surface can miss the bracketing taps. Only on failure, try the four blocks
+    // sharing an edge with the receiver's block, loading radiance only for the best verified match.
+    static const int2 neighbors[4] = { int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) };
+    int2 rejectedLo = min(base + int2(fraction.x == 1.0 ? 1 : 0, fraction.y == 1.0 ? 1 : 0), maxH);
+    int2 rejectedHi = min(base + int2(fraction.x > 0.0 ? 1 : 0, fraction.y > 0.0 ? 1 : 0), maxH);
+    int2 best = int2(0);
+    float bestScore = 0.0;
+    [unroll]
+    for (int i = 0; i < 4; ++i)
     {
-        uint2 fallbackCoord = uint2(clamp(baseH, int2(0), maxH));
-        outDiff[id.xy] = halfDiff.Load(int3(int2(fallbackCoord), 0));
-        outSpec[id.xy] = halfSpec.Load(int3(int2(fallbackCoord), 0));
+        int2 h = int2(block) + neighbors[i];
+        if (any(h < 0) || any(h > maxH) || all(h >= rejectedLo && h <= rejectedHi))
+            continue;
+        int2 tap = int2(voxel_trace_coord_to_full_pixel(uint2(h), root.FrameIndex, 1u, fullSize));
+        float2 offset = float2(tap - int2(id.xy));
+        float score = surfaceWeight(depthTex, normalTex, int2(fullSize), int2(id.xy), depth, normal, tap)
+            / (1.0 + dot(offset, offset));
+        if (score > bestScore)
+        {
+            bestScore = score;
+            best = h;
+        }
     }
+
+    if (bestScore > 0.0)
+    {
+        outDiff[id.xy] = halfDiff.Load(int3(best, 0));
+        outSpec[id.xy] = halfSpec.Load(int3(best, 0));
+        return;
+    }
+    // No evidence for indirect light, sky visibility, or a valid specular sample on this receiver.
+    outDiff[id.xy] = float4(0.0);
+    outSpec[id.xy] = float4(0.0);
 }

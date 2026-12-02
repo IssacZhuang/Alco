@@ -114,7 +114,7 @@ public sealed partial class TestWorld3DPhase3
             ("World3DVoxelMipChain", 32),
             ("World3DVoxelPropagate", 88),
             ("World3DVoxelTrace", 64),
-            ("World3DVoxelDemosaic", 84),
+            ("World3DVoxelDemosaic", 76),
             ("World3DVoxelUpsample", 48),
         ];
         foreach ((string module, uint rootBytes) in kernels)

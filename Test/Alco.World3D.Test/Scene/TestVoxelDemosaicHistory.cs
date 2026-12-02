@@ -60,39 +60,9 @@ public sealed partial class TestWorld3DPhase3
             SetReceiver(3, 0, -6, 0.375f);                  // Only 1/8 of the footprint is valid; fall back to current.
         }
 
-        using SceneHarness harness = new(GraphicsBackend.VulkanCompact, textureHeapMb: 8);
-        RenderingSystem system = harness.System;
-        Assert.That(system.ActiveBackend, Is.EqualTo(GraphicsBackend.VulkanCompact));
-        const string module = "World3DVoxelDemosaic";
-        using StreamReader source = new(typeof(World3DScene).Assembly.GetManifestResourceStream(module + ".slang")!);
-        Shader shader = system.Shaders.GetShaderFromSource(module, module + ".slang", source.ReadToEnd(), ShaderKind.Compute);
-
-        using Texture depthTex = Input(full, Format.R32Float, depth);
-        using Texture normalTex = Input(full, Format.Rgba16Float, normals);
-        using Texture motionTex = Input(full, Format.Rg16Float, motion);
-        using Texture materialTex = Input(full, Format.Rgba8Unorm, material);
-        using Texture rawD = Input(TraceSize, Format.Rgba16Float, Enumerable.Repeat((Half4)currentDiffuse, historyDiffuse.Length).ToArray());
-        using Texture rawS = Input(TraceSize, Format.Rgba16Float, Enumerable.Repeat((Half4)currentSpecular, historySpecular.Length).ToArray());
-        using Texture prevD = Input(TraceSize, Format.Rgba16Float, Array.ConvertAll(historyDiffuse, v => (Half4)v));
-        using Texture prevS = Input(TraceSize, Format.Rgba16Float, Array.ConvertAll(historySpecular, v => (Half4)v));
-        using Texture prevG = Input(TraceSize, Format.Rgba16Float, Array.ConvertAll(previousGeometry, v => (Half4)v));
-        using Texture outD = Output(), outS = Output(), nextD = Output(), nextS = Output(), nextG = Output();
-        World3DScene.VoxelDemosaicRoot root = new(
-            GPUTextureId.FromSampled(depthTex), GPUTextureId.FromSampled(normalTex), GPUTextureId.FromSampled(motionTex), GPUTextureId.FromSampled(materialTex),
-            GPUTextureId.FromSampled(rawD), GPUTextureId.FromSampled(rawS), GPUTextureId.FromSampled(prevD), GPUTextureId.FromSampled(prevS), GPUTextureId.FromSampled(prevG),
-            GPUTextureId.FromStorage(outD), GPUTextureId.FromStorage(outS), GPUTextureId.FromStorage(nextD), GPUTextureId.FromStorage(nextS), GPUTextureId.FromStorage(nextG),
-            TraceSize, TraceSize, (uint)full, (uint)full, halfResolution ? 1u : 0u, 1u, Alpha);
-        system.FlushUploads();
-        harness.Context.BeginFrame();
-        harness.Context.Barrier(Stage.Transfer, Access.TransferWrite, Stage.Compute, Access.ShaderRead | Access.ShaderWrite);
-        using (RenderContext.ComputeScope compute = harness.Context.BeginCompute())
-            compute.Dispatch(shader, root, new Extent3D(1, 1, 1));
-        harness.Context.Barrier(Stage.Compute, Access.ShaderWrite, Stage.Transfer, Access.TransferRead);
-        harness.Context.SubmitWithCompletion().Wait();
-
-        Half4[] diffuse = Read(outD), specular = Read(outS), geometry = Read(nextG);
-        Assert.That(Read(nextD), Is.EqualTo(diffuse), "Next diffuse history must contain the actual resolve.");
-        Assert.That(Read(nextS), Is.EqualTo(specular), "Next specular history must contain the actual resolve.");
+        var (diffuse, specular, geometry) = ResolveHistory(full, full, halfResolution, depth, normals, motion, material,
+            Enumerable.Repeat(currentDiffuse, historyDiffuse.Length).ToArray(), Enumerable.Repeat(currentSpecular, historySpecular.Length).ToArray(),
+            historyDiffuse, historySpecular, previousGeometry);
         Expect(2, 1, (halfResolution ? 2 : 1, 1));
         Expect(1, 2); // Same normal, rejected depth.
         Expect(2, 2); // Same depth, rejected normal.
@@ -122,27 +92,7 @@ public sealed partial class TestWorld3DPhase3
             depth[i] = reverseDepth;
             normals[i] = (Half4)new Vector4(0.5f, 0.5f, 0, 1);
             motion[i] = new Half2((Half)(dx / full), (Half)(dy / full));
-            material[i] = new Color32(0, 0, 0, depthCode);
-        }
-
-        Texture Input<T>(int size, Format format, T[] pixels) where T : unmanaged
-        {
-            Texture texture = system.CreateTexture(new TextureDesc
-            {
-                Extent = new Extent3D((uint)size, (uint)size, 1), Format = format, Usage = TextureUsage.Sampled | TextureUsage.TransferDestination,
-            });
-            system.UploadTexture(texture, MemoryMarshal.AsBytes(pixels.AsSpan()));
-            return texture;
-        }
-        Texture Output() => system.CreateTexture(new TextureDesc
-        {
-            Extent = new Extent3D(TraceSize, TraceSize, 1), Format = Format.Rgba16Float, Usage = TextureUsage.Storage | TextureUsage.TransferSource,
-        });
-        Half4[] Read(Texture texture)
-        {
-            Half4[] pixels = new Half4[TraceSize * TraceSize];
-            system.ReadTexture(texture, MemoryMarshal.AsBytes(pixels.AsSpan()));
-            return pixels;
+            material[i] = new Color32(0, 255, 0, depthCode);
         }
 
         void Expect(int x, int y, (int X, int Y)? first = null, (int X, int Y)? second = null, float t = 0f)
@@ -158,6 +108,111 @@ public sealed partial class TestWorld3DPhase3
             AssertVector(diffuse[y * TraceSize + x], d, $"Diffuse ({x},{y})");
             AssertVector(specular[y * TraceSize + x], s, $"Specular ({x},{y})");
         }
+    }
+
+    /// <summary>Checks light switches, equal-luminance color changes and lobe-specific history on stationary surfaces.</summary>
+    [Test, NonParallelizable, Category("AlcoGpu"), Category("VulkanCompact")]
+    public void VulkanCompactVoxelGiTracksChangedLightingWithoutDiscardingStableLobes()
+    {
+        const int width = 48, height = 3, count = width * height;
+        Half4 normal = (Half4)new Vector4(0.5f, 0.5f, 0, 1);
+        var material = Enumerable.Repeat(new Color32(0, 255, 0, 128), count).ToArray();
+        Vector4[] rawD = new Vector4[count], rawS = new Vector4[count], prevD = new Vector4[count], prevS = new Vector4[count];
+        Vector4 stable = new(0.5f, 0.25f, 0.125f, 1);
+        Vector4 noisy = stable with { X = 0.5078125f };
+        Vector4 off = new(0, 0, 0, 1), on = new(1, 0.5f, 0.25f, 1);
+        for (int y = 0; y < height; y++)
+        for (int x = 0; x < width; x++)
+        {
+            int i = y * width + x;
+            rawD[i] = rawS[i] = stable;
+            prevD[i] = prevS[i] = noisy;
+            switch (x / 6)
+            {
+                case 0: rawD[i] = off; prevD[i] = on; break;
+                case 1: rawD[i] = on; prevD[i] = off; break;
+                case 2: rawD[i] = new Vector4(0.2126f, 0.2126f, 0.2126f, 1); prevD[i] = new Vector4(1, 0, 0, 1); break;
+                case 3: rawS[i] = off; prevS[i] = on; break;
+                case 4: rawS[i] = on; prevS[i] = off; break;
+                case 5: material[i] = new Color32(0, 0, 0, 128); break;
+                case 7: rawD[i] = x % 2 == 0 ? off : on; prevD[i] = stable; break;
+            }
+        }
+        var (diffuse, specular, _) = ResolveHistory(width, height, false, Enumerable.Repeat(0.125f, count).ToArray(),
+            Enumerable.Repeat(normal, count).ToArray(), new Half2[count], material, rawD, rawS, prevD, prevS,
+            Enumerable.Repeat(new Vector4(0, 0, -1, -3), count).ToArray());
+
+        Vector4 smoothDiffuse = Vector4.Lerp(noisy, stable, Alpha);
+        for (int patch = 0; patch < 7; patch++)
+        {
+            int i = width + patch * 6 + 2;
+            Vector4 expectedD = patch < 3 ? rawD[i] : smoothDiffuse;
+            Vector4 expectedS = patch is 3 or 4 ? rawS[i] : patch == 5 ? Vector4.Lerp(stable, noisy, 0.75f * 0.75f * 0.75f) : smoothDiffuse;
+            Assert.That(Vector4.Distance(diffuse[i], expectedD), Is.LessThan(0.0006f), $"Diffuse, lighting patch {patch}");
+            Assert.That(Vector4.Distance(specular[i], expectedS), Is.LessThan(0.0006f), $"Specular, lighting patch {patch}");
+        }
+        int flickerProbe = width + 44;
+        // Alternating cone samples bracket the old radiance; fluctuations inside that range are not a light switch.
+        Assert.That(((Vector4)diffuse[flickerProbe]).X, Is.EqualTo(0.75f * 0.5f + 0.25f * 4.5f / 7f).Within(0.001f));
+    }
+
+    private static (Half4[] Diffuse, Half4[] Specular, Half4[] Geometry) ResolveHistory(int width, int height, bool halfResolution,
+        float[] depth, Half4[] normals, Half2[] motion, Color32[] material, Vector4[] rawD, Vector4[] rawS,
+        Vector4[] previousD, Vector4[] previousS, Vector4[] previousGeometry)
+    {
+        int tw = halfResolution ? (width + 1) / 2 : width, th = halfResolution ? (height + 1) / 2 : height;
+        using SceneHarness harness = new(GraphicsBackend.VulkanCompact, textureHeapMb: 8);
+        RenderingSystem system = harness.System;
+        Assert.That(system.ActiveBackend, Is.EqualTo(GraphicsBackend.VulkanCompact));
+        using Texture z = CreateVoxelInput(system, width, height, Format.R32Float, depth);
+        using Texture n = CreateVoxelInput(system, width, height, Format.Rgba16Float, normals);
+        using Texture mv = CreateVoxelInput(system, width, height, Format.Rg16Float, motion);
+        using Texture mat = CreateVoxelInput(system, width, height, Format.Rgba8Unorm, material);
+        using Texture rd = Radiance(rawD), rs = Radiance(rawS), pd = Radiance(previousD), ps = Radiance(previousS), pg = Radiance(previousGeometry);
+        using Texture resultD = CreateVoxelOutput(system, tw, th), resultS = CreateVoxelOutput(system, tw, th), resultG = CreateVoxelOutput(system, tw, th);
+        World3DScene.VoxelDemosaicRoot root = new(GPUTextureId.FromSampled(z), GPUTextureId.FromSampled(n), GPUTextureId.FromSampled(mv), GPUTextureId.FromSampled(mat),
+            GPUTextureId.FromSampled(rd), GPUTextureId.FromSampled(rs), GPUTextureId.FromSampled(pd), GPUTextureId.FromSampled(ps), GPUTextureId.FromSampled(pg),
+            GPUTextureId.FromStorage(resultD), GPUTextureId.FromStorage(resultS), GPUTextureId.FromStorage(resultG),
+            (uint)tw, (uint)th, (uint)width, (uint)height, halfResolution ? 1u : 0u, 1u, Alpha);
+        DispatchVoxelTestKernel(harness, "World3DVoxelDemosaic", root, tw, th);
+        return (ReadVoxelOutput(system, resultD), ReadVoxelOutput(system, resultS), ReadVoxelOutput(system, resultG));
+
+        Texture Radiance(Vector4[] pixels) => CreateVoxelInput(system, tw, th, Format.Rgba16Float, Array.ConvertAll(pixels, v => (Half4)v));
+    }
+
+    private static Texture CreateVoxelInput<T>(RenderingSystem system, int width, int height, Format format, T[] pixels) where T : unmanaged
+    {
+        Texture texture = system.CreateTexture(new TextureDesc
+        {
+            Extent = new Extent3D((uint)width, (uint)height, 1), Format = format, Usage = TextureUsage.Sampled | TextureUsage.TransferDestination,
+        });
+        system.UploadTexture(texture, MemoryMarshal.AsBytes(pixels.AsSpan()));
+        return texture;
+    }
+
+    private static Texture CreateVoxelOutput(RenderingSystem system, int width, int height) => system.CreateTexture(new TextureDesc
+    {
+        Extent = new Extent3D((uint)width, (uint)height, 1), Format = Format.Rgba16Float, Usage = TextureUsage.Storage | TextureUsage.TransferSource,
+    });
+
+    private static Half4[] ReadVoxelOutput(RenderingSystem system, Texture texture)
+    {
+        Half4[] pixels = new Half4[texture.Desc.Extent.X * texture.Desc.Extent.Y];
+        system.ReadTexture(texture, MemoryMarshal.AsBytes(pixels.AsSpan()));
+        return pixels;
+    }
+
+    private static void DispatchVoxelTestKernel<T>(SceneHarness harness, string module, in T root, int width, int height) where T : unmanaged
+    {
+        using StreamReader source = new(typeof(World3DScene).Assembly.GetManifestResourceStream(module + ".slang")!);
+        Shader shader = harness.System.Shaders.GetShaderFromSource(module, module + ".slang", source.ReadToEnd(), ShaderKind.Compute);
+        harness.System.FlushUploads();
+        harness.Context.BeginFrame();
+        harness.Context.Barrier(Stage.Transfer, Access.TransferWrite, Stage.Compute, Access.ShaderRead | Access.ShaderWrite);
+        using (RenderContext.ComputeScope compute = harness.Context.BeginCompute())
+            compute.Dispatch(shader, root, new Extent3D(((uint)width + 7) / 8, ((uint)height + 7) / 8, 1));
+        harness.Context.Barrier(Stage.Compute, Access.ShaderWrite, Stage.Transfer, Access.TransferRead);
+        harness.Context.SubmitWithCompletion().Wait();
     }
 
     // Distinct, exactly representable RGB signals below the resolve's minimum clamp pad. The two lobes

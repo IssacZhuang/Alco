@@ -74,6 +74,37 @@ public bool world3d_try_previous_log_depth(float encoded, float currentLogDepth,
     return code > 0.0;
 }
 
+/// Returns the full-resolution pixel represented by a voxel GI trace texel in the given frame.
+[ForceInline]
+public uint2 voxel_trace_coord_to_full_pixel(uint2 traceCoord, uint frameIndex, uint halfRes, uint2 fullSize)
+{
+    if (halfRes == 0u)
+        return min(traceCoord, fullSize - 1u);
+    uint2 offset = (traceCoord ^ uint2(frameIndex, frameIndex >> 1)) & 1u;
+    return min(traceCoord * 2u + offset, fullSize - 1u);
+}
+
+/// Brackets a full-resolution pixel position (integer centers) on the specified frame's trace lattice.
+[ForceInline]
+public void voxel_trace_footprint(float2 pixel, uint frameIndex, uint halfRes, uint2 fullSize, int2 maxTrace,
+    out int2 base, out float2 fraction)
+{
+    if (halfRes == 0u)
+    {
+        base = int2(floor(pixel));
+        fraction = frac(pixel);
+        return;
+    }
+
+    // XOR phase alternates one- and three-pixel gaps; the final sample may be clamped on an odd viewport.
+    int2 block = min(int2((pixel + 0.5) * 0.5), maxTrace);
+    float2 samplePixel = float2(voxel_trace_coord_to_full_pixel(uint2(block), frameIndex, 1u, fullSize));
+    base = max(block - int2(pixel.x < samplePixel.x ? 1 : 0, pixel.y < samplePixel.y ? 1 : 0), int2(0));
+    float2 lo = float2(voxel_trace_coord_to_full_pixel(uint2(base), frameIndex, 1u, fullSize));
+    float2 hi = float2(voxel_trace_coord_to_full_pixel(uint2(min(base + 1, maxTrace)), frameIndex, 1u, fullSize));
+    fraction = saturate((pixel - lo) / max(hi - lo, 1.0));
+}
+
 public struct World3DCullViewGpu
 {
     public row_major float4x4 ViewProj;

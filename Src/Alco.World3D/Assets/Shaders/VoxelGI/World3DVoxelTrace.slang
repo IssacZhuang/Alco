@@ -336,9 +336,7 @@ public void csMain(uint3 id : SV_DispatchThreadID)
 
     uint2 fullSize = uint2(frame.FullWidth, frame.FullHeight);
     uint frameIdx = uint(frame.SkyZenithAndFrameIndex.w);
-    uint2 fullPixel = frame.HalfResMode != 0u
-        ? min(id.xy * 2u + uint2((id.x ^ frameIdx) & 1u, (id.y ^ (frameIdx >> 1)) & 1u), fullSize - 1u)
-        : id.xy;
+    uint2 fullPixel = voxel_trace_coord_to_full_pixel(id.xy, frameIdx, frame.HalfResMode, fullSize);
 
     int3 fullCoord = int3(int2(fullPixel), 0);
     Texture2D<float> depthTex = gpu_texture<Texture2D<float>>(root.DepthTex.index);
