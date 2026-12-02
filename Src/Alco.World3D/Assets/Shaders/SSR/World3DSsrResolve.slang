@@ -40,65 +40,97 @@ float3 ssrFromTonemap(float3 c)
     return c / max(1.0 - ssrLuma(c), 1e-3);
 }
 
-void accumulateSsrTap(
-    int2 traceCoord,
-    int2 off,
-    int2 traceDims,
-    SsrTraceGrid grid,
-    float nearPlane,
-    float centerLinearZ,
-    float3 centerNormal,
-    float depthTol,
-    float normExp,
-    float invSigma2,
-    Texture2D<float4> rawTex,
-    Texture2D<float4> normalTex,
-    Texture2D<float> depthTex,
-    inout float confSum,
-    inout float confWeightSum,
-    inout float cMom1,
-    inout float cMom2,
-    inout float3 colorSumTm,
-    inout float colorWeightSum,
-    inout float3 rgbMom1,
-    inout float3 rgbMom2)
+static const int SSR_GROUP = 8;
+static const int SSR_HALO = 2;
+static const int SSR_TILE = SSR_GROUP + 2 * SSR_HALO;
+groupshared float4 sGeometry[SSR_TILE * SSR_TILE]; // World normal, reverse-Z.
+groupshared float4 sSignal[SSR_TILE * SSR_TILE];   // Tonemapped radiance, hit confidence.
+groupshared uint sHasHit;
+
+void ssrLoadTile(SsrResolveRoot root, SsrTraceGrid grid, int2 dims, int2 origin, uint lane)
 {
-    int2 tc = traceCoord + off;
-    if (tc.x < 0 || tc.x >= traceDims.x || tc.y < 0 || tc.y >= traceDims.y)
-        return;
-
-    int2 nbFull = grid.receiver(tc);
-    float nbDepth = depthTex.Load(int3(nbFull, 0));
-    if (nbDepth <= 0.0)
-        return;
-
-    float nbLinearZ = nearPlane / max(nbDepth, 1e-6);
-    float3 nbNormal = normalize(normalTex.Load(int3(nbFull, 0)).xyz * 2.0 - 1.0);
-    float depthW = exp(-abs(nbLinearZ - centerLinearZ) / depthTol);
-    float normW = pow(saturate(dot(centerNormal, nbNormal)), normExp);
-    float geomW = exp(-float(off.x * off.x + off.y * off.y) * invSigma2) * depthW * normW;
-
-    float4 s = rawTex.Load(int3(tc, 0));
-    confSum += s.a * geomW;
-    confWeightSum += geomW;
-    cMom1 += s.a * geomW;
-    cMom2 += s.a * s.a * geomW;
-
-    if (s.a > 0.001)
+    Texture2D<float4> raw = gpu_texture<Texture2D<float4>>(root.RawColorTex.index);
+    Texture2D<float4> normals = gpu_texture<Texture2D<float4>>(root.NormalTex.index);
+    Texture2D<float> depths = gpu_texture<Texture2D<float>>(root.DepthTex.index);
+    if (lane == 0u)
+        sHasHit = 0u;
+    bool hasHit = false;
+    for (uint i = lane; i < SSR_TILE * SSR_TILE; i += SSR_GROUP * SSR_GROUP)
     {
-        float3 tm = ssrToTonemap(s.rgb);
-        float cw = geomW * s.a;
-        colorSumTm += tm * cw;
-        colorWeightSum += cw;
-        rgbMom1 += tm * cw;
-        rgbMom2 += (tm * tm) * cw;
+        int2 tc = origin + int2(i % SSR_TILE, i / SSR_TILE) - SSR_HALO;
+        float4 geometry = 0.0, signal = 0.0;
+        if (all(tc >= 0) && all(tc < dims))
+        {
+            int3 full = int3(grid.receiver(tc), 0);
+            float depth = depths.Load(full);
+            if (depth > 0.0)
+            {
+                geometry = float4(normalize(normals.Load(full).xyz * 2.0 - 1.0), depth);
+                float4 hit = raw.Load(int3(tc, 0));
+                signal = float4(hit.a > 0.001 ? ssrToTonemap(hit.rgb) : float3(0.0), hit.a);
+                hasHit = hasHit || hit.a > 0.0;
+            }
+        }
+        sGeometry[i] = geometry;
+        sSignal[i] = signal;
     }
+    GroupMemoryBarrierWithGroupSync();
+    if (hasHit)
+        InterlockedOr(sHasHit, 1u);
+    GroupMemoryBarrierWithGroupSync();
+}
+
+struct SsrMoments
+{
+    float4 first;
+    float4 second;
+    float colorWeight;
+    float geometryWeight;
+
+    [mutating]
+    void add(float4 signal, float weight)
+    {
+        float cw = signal.a > 0.001 ? signal.a * weight : 0.0;
+        float4 weighted = signal * float4(cw.xxx, weight);
+        first += weighted;
+        second += weighted * signal;
+        colorWeight += cw;
+        geometryWeight += weight;
+    }
+
+    float4 invWeights()
+    {
+        float colorInv = colorWeight > 1e-5 ? rcp(colorWeight) : 0.0;
+        return float4(colorInv.xxx, rcp(geometryWeight));
+    }
+};
+
+void ssrAddTap(inout SsrMoments moments, int tap, float spatialWeight, float3 normal, float linearZ,
+    float nearPlane, float invDepthTol, float normExp)
+{
+    float4 g = sGeometry[tap];
+    if (g.w <= 0.0)
+        return;
+    float depthWeight = exp(-abs(nearPlane / max(g.w, 1e-6) - linearZ) * invDepthTol);
+    float normalWeight = pow(saturate(dot(normal, g.xyz)), normExp);
+    moments.add(sSignal[tap], spatialWeight * depthWeight * normalWeight);
+}
+
+bool ssrCrossAgrees(SsrMoments cross, float4 previous)
+{
+    float4 inv = cross.invWeights();
+    float4 mean = cross.first * inv;
+    float4 variance = cross.second * inv - mean * mean;
+    // The test is per channel: an equal-luminance color change is still a reflection change.
+    float4 tolerance = float4(0.025 + 0.05 * mean.rgb, 0.07);
+    return all(variance <= tolerance * tolerance) && all(abs(previous - mean) <= tolerance);
 }
 
 struct SsrHistorySample
 {
     float3 normal;
     float4 color;
+    float support;
 };
 
 bool ssrTryGather(SsrResolveRoot root, int2 dims, int2 fullDims, float2 uv, float expectedLogDepth, float3 normal,
@@ -143,6 +175,7 @@ bool ssrTryGather(SsrResolveRoot root, int2 dims, int2 fullDims, float2 uv, floa
         return false;
     sample.normal = normalize(sample.normal);
     sample.color /= sum;
+    sample.support = sum;
     return true;
 }
 
@@ -154,11 +187,12 @@ float3 ssrEyePosition(World3DView view, float2 uv, float depth)
 }
 
 bool ssrTryHistory(SsrResolveRoot root, World3DView view, int2 dims, int2 receiver, float2 uv,
-    float depth, float4 material, float3 normal, float4 hit, out float2 previousUv, out float4 color)
+    float depth, float4 material, float3 normal, float4 hit, out float2 previousUv, out float4 color, out float support)
 {
     Texture2D<float2> motion = gpu_texture<Texture2D<float2>>(root.MotionTex.index);
     previousUv = uv + motion.Load(int3(receiver, 0));
     color = float4(0.0);
+    support = 0.0;
     float receiverLogZ;
     if (!world3d_try_previous_log_depth(material.a, log2(depth), receiverLogZ) ||
         !(all(previousUv >= 0.0) && all(previousUv < 1.0)))
@@ -176,12 +210,14 @@ bool ssrTryHistory(SsrResolveRoot root, World3DView view, int2 dims, int2 receiv
     SsrHistorySample sample;
     if (!ssrTryGather(root, dims, fullDims, previousHitUv, hitLogZ, hitNormal, false, 0.0, sample))
         return false;
+    support = sample.support;
 
     float expectedDistance = 0.0;
     if (material.g < 0.30)
     {
         if (!ssrTryGather(root, dims, fullDims, previousUv, receiverLogZ, normal, false, 0.0, sample))
             return false;
+        support = min(support, sample.support);
         float3 previousNormal = dot(sample.normal, normal) > 0.99999 ? normal : sample.normal;
         World3DView previousView = gpu_load<World3DView>(root.Views, 1u);
         float3 r = ssrEyePosition(view, uv, depth);
@@ -209,134 +245,105 @@ bool ssrTryHistory(SsrResolveRoot root, World3DView view, int2 dims, int2 receiv
     if (!ssrTryGather(root, dims, fullDims, previousUv, receiverLogZ, normal, true, expectedDistance, sample))
         return false;
     color = sample.color;
+    support = min(support, sample.support);
     return true;
 }
 
 [shader("compute")]
-[numthreads(8, 8, 1)]
-public void csMain(uint3 id : SV_DispatchThreadID)
+[numthreads(SSR_GROUP, SSR_GROUP, 1)]
+public void csMain(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
 {
     SsrResolveRoot root = gpu_load_root<SsrResolveRoot>();
-    if (id.x >= root.TraceWidth || id.y >= root.TraceHeight)
+    World3DView view = gpu_load<World3DView>(root.Views, 0u);
+    int2 dims = int2(root.TraceWidth, root.TraceHeight);
+    SsrTraceGrid grid = ssr_trace_grid(int2(view.ViewportSizeInvSize.xy), dims);
+    int2 origin = int2(group.xy) * SSR_GROUP;
+    // Partial edge groups must stage their halo and reach both barriers before any lane exits.
+    ssrLoadTile(root, grid, dims, origin, lane);
+    if (any(int2(id.xy) >= dims))
         return;
 
     RWTexture2D<float4> historyOut = gpu_texture<RWTexture2D<float4>>(root.HistoryOutTex.index);
     RWTexture2D<float4> geometryOut = gpu_texture<RWTexture2D<float4>>(root.GeometryOutTex.index);
-    Texture2D<float4> rawTex = gpu_texture<Texture2D<float4>>(root.RawColorTex.index);
-    Texture2D<float4> metaTex = gpu_texture<Texture2D<float4>>(root.MetaTex.index);
-    Texture2D<float4> normalTex = gpu_texture<Texture2D<float4>>(root.NormalTex.index);
-    Texture2D<float4> matTex = gpu_texture<Texture2D<float4>>(root.MaterialTex.index);
-    Texture2D<float> depthTex = gpu_texture<Texture2D<float>>(root.DepthTex.index);
-
-    World3DView currView = gpu_load<World3DView>(root.Views, 0u);
-    int2 traceDims = int2(int(root.TraceWidth), int(root.TraceHeight));
-    int2 fullDims = max(int2(currView.ViewportSizeInvSize.xy), int2(1, 1));
-    SsrTraceGrid grid = ssr_trace_grid(fullDims, traceDims);
-    int2 centerFull = grid.receiver(int2(id.xy));
-    float2 uv = (float2(centerFull) + 0.5) * currView.ViewportSizeInvSize.zw;
-    float centerDepth = depthTex.Load(int3(centerFull, 0));
-    if (centerDepth <= 0.0)
+    int2 local = int2(id.xy) - origin + SSR_HALO;
+    int center = local.y * SSR_TILE + local.x;
+    float4 geometry = sGeometry[center];
+    if (geometry.w <= 0.0)
     {
-        historyOut[id.xy] = float4(0.0);
+        historyOut[id.xy] = 0.0;
         geometryOut[id.xy] = float4(0.0, 0.0, 1.0, 0.0); // Valid log2(reverse-Z) is never positive.
         return;
     }
 
-    float nearPlane = max(currView.EyeLocalNear.w, 1e-6);
-    float centerLinearZ = nearPlane / max(centerDepth, 1e-6);
-    float3 centerNormal = normalize(normalTex.Load(int3(centerFull, 0)).xyz * 2.0 - 1.0);
-    float4 material = matTex.Load(int3(centerFull, 0));
-    float roughness = clamp(material.g, 0.02, 1.0);
-
-    float4 centerRaw = rawTex.Load(int3(id.xy, 0));
-    float4 centerMeta = metaTex.Load(int3(id.xy, 0));
-    geometryOut[id.xy] = float4(encodeGeometryNormal(centerNormal), log2(centerDepth), centerRaw.a > 0.001 ? centerMeta.z : 0.0);
-
-    float roughT = saturate(roughness * 1.8);
-    float normExp = lerp(14.0, 2.5, roughT);
-    float invSigma2 = lerp(0.55, 0.18, roughT);
-    float depthTol = max(centerLinearZ * 0.06, 0.15);
-
-    float confSum = centerRaw.a;
-    float confWeightSum = 1.0;
-    float cMom1 = centerRaw.a;
-    float cMom2 = centerRaw.a * centerRaw.a;
-
-    float3 colorSumTm = float3(0.0);
-    float colorWeightSum = 0.0;
-    float3 rgbMom1 = float3(0.0);
-    float3 rgbMom2 = float3(0.0);
-
-    if (centerRaw.a > 0.001)
+    float4 signal = sSignal[center];
+    float4 hit = signal.a > 0.001 ? gpu_texture<Texture2D<float4>>(root.MetaTex.index).Load(int3(id.xy, 0)) : 0.0;
+    geometryOut[id.xy] = float4(encodeGeometryNormal(geometry.xyz), log2(geometry.w), hit.z);
+    if (sHasHit == 0u)
     {
-        float3 tm0 = ssrToTonemap(centerRaw.rgb);
-        float cw0 = centerRaw.a;
-        colorSumTm = tm0 * cw0;
-        colorWeightSum = cw0;
-        rgbMom1 = tm0 * cw0;
-        rgbMom2 = (tm0 * tm0) * cw0;
-    }
-
-    static const int2 innerOffsets[8] = {
-        int2(-1, -1), int2(0, -1), int2(1, -1),
-        int2(-1,  0),              int2(1,  0),
-        int2(-1,  1), int2(0,  1), int2(1,  1)
-    };
-    static const int2 outerOffsets[8] = {
-        int2(-2,  0), int2(2,  0), int2(0, -2), int2(0,  2),
-        int2(-2, -2), int2(2, -2), int2(-2,  2), int2(2,  2)
-    };
-
-    int2 traceCoord = int2(id.xy);
-    [unroll]
-    for (uint i = 0u; i < 8u; ++i)
-    {
-        accumulateSsrTap(
-            traceCoord, innerOffsets[i], traceDims, grid, nearPlane, centerLinearZ, centerNormal,
-            depthTol, normExp, invSigma2, rawTex, normalTex, depthTex,
-            confSum, confWeightSum, cMom1, cMom2, colorSumTm, colorWeightSum, rgbMom1, rgbMom2);
-    }
-
-    if (roughness >= 0.10)
-    {
-        [unroll]
-        for (uint j = 0u; j < 8u; ++j)
-        {
-            accumulateSsrTap(
-                traceCoord, outerOffsets[j], traceDims, grid, nearPlane, centerLinearZ, centerNormal,
-                depthTol, normExp, invSigma2, rawTex, normalTex, depthTex,
-                confSum, confWeightSum, cMom1, cMom2, colorSumTm, colorWeightSum, rgbMom1, rgbMom2);
-        }
-    }
-
-    float spatialConf = saturate(confSum / max(confWeightSum, 1e-4));
-    float3 spatialTm = colorWeightSum > 1e-5 ? (colorSumTm / colorWeightSum) : float3(0.0);
-    float2 prevUv;
-    float4 prevRaw;
-    if (root.HistoryValid == 0u || root.TemporalBlend <= 0.0 || centerRaw.a <= 0.001 ||
-        !ssrTryHistory(root, currView, traceDims, centerFull, uv, centerDepth, material, centerNormal, centerMeta, prevUv, prevRaw))
-    {
-        historyOut[id.xy] = float4(ssrFromTonemap(spatialTm), spatialConf);
+        historyOut[id.xy] = 0.0;
         return;
     }
 
-    float3 prevTm = ssrToTonemap(prevRaw.rgb);
+    int2 receiver = grid.receiver(int2(id.xy));
+    float2 uv = (float2(receiver) + 0.5) * view.ViewportSizeInvSize.zw;
+    float4 material = gpu_texture<Texture2D<float4>>(root.MaterialTex.index).Load(int3(receiver, 0));
+    float2 prevUv = uv;
+    float4 prevRaw = 0.0;
+    float support = 0.0;
+    bool hasHistory = root.HistoryValid != 0u && root.TemporalBlend > 0.0 && signal.a > 0.001 &&
+        ssrTryHistory(root, view, dims, receiver, uv, geometry.w, material, geometry.xyz, hit, prevUv, prevRaw, support);
+    float4 previous = float4(ssrToTonemap(prevRaw.rgb), prevRaw.a);
+    float motionPx = length((prevUv - uv) * float2(dims));
 
-    float gamma = lerp(1.5, 2.5, roughT);
-    float meanConf = cMom1 / max(confWeightSum, 1e-4);
-    float stdConf = sqrt(max(cMom2 / max(confWeightSum, 1e-4) - meanConf * meanConf, 0.0));
-    float clampedPrevConf = clamp(prevRaw.a, meanConf - stdConf * gamma, meanConf + stdConf * gamma);
+    float roughness = clamp(material.g, 0.02, 1.0);
+    float roughT = saturate(roughness * 1.8);
+    float normExp = lerp(14.0, 2.5, roughT);
+    float axisWeight = exp(-lerp(0.55, 0.18, roughT));
+    float nearPlane = max(view.EyeLocalNear.w, 1e-6);
+    float linearZ = nearPlane / max(geometry.w, 1e-6);
+    float invDepthTol = rcp(max(linearZ * 0.06, 0.15));
+    static const int axis[4] = {-1, 1, -SSR_TILE, SSR_TILE};
+    static const int diagonal[4] = {-SSR_TILE-1, -SSR_TILE+1, SSR_TILE-1, SSR_TILE+1};
+    SsrMoments moments = (SsrMoments)0;
+    moments.add(signal, 1.0);
+    [unroll]
+    for (int i = 0; i < 4; ++i)
+        ssrAddTap(moments, center + axis[i], axisWeight, geometry.xyz, linearZ, nearPlane, invDepthTol, normExp);
 
-    float3 meanRgb = rgbMom1 / colorWeightSum;
-    float3 stdRgb = sqrt(max(rgbMom2 / colorWeightSum - meanRgb * meanRgb, float3(0.0)));
-    float3 clampedPrevTm = clamp(prevTm, meanRgb - stdRgb * gamma, meanRgb + stdRgb * gamma);
+    // A partially matching footprint may contribute history without being reliable enough to drop spatial taps.
+    bool useCross = hasHistory && root.TemporalBlend >= 0.5 && support >= 0.75 && motionPx <= 2.0 &&
+        min(signal.a, previous.a) >= 0.65 && moments.geometryWeight >= 1.0 + 3.25 * axisWeight &&
+        ssrCrossAgrees(moments, previous);
+    [branch]
+    if (!useCross)
+    {
+        float diagonalWeight = axisWeight * axisWeight;
+        [unroll]
+        for (int i = 0; i < 4; ++i)
+            ssrAddTap(moments, center + diagonal[i], diagonalWeight, geometry.xyz, linearZ, nearPlane, invDepthTol, normExp);
+        if (roughness >= 0.10)
+        {
+            float outerWeight = diagonalWeight * diagonalWeight;
+            [unroll]
+            for (int i = 0; i < 4; ++i)
+            {
+                ssrAddTap(moments, center + 2 * axis[i], outerWeight, geometry.xyz, linearZ, nearPlane, invDepthTol, normExp);
+                ssrAddTap(moments, center + 2 * diagonal[i], outerWeight * outerWeight, geometry.xyz, linearZ, nearPlane, invDepthTol, normExp);
+            }
+        }
+    }
 
-    float uvDeltaPx = length((prevUv - uv) * float2(traceDims));
-    float motionFactor = lerp(1.0, 0.72, saturate(uvDeltaPx * 0.08));
-    float confJumpFactor = lerp(1.0, 0.65, saturate(abs(prevRaw.a - spatialConf) * 2.5));
-    float blend = saturate(root.TemporalBlend * motionFactor * confJumpFactor);
-
-    float3 finalTm = lerp(spatialTm, clampedPrevTm, blend);
-    float finalConf = lerp(spatialConf, clampedPrevConf, blend);
-    historyOut[id.xy] = float4(ssrFromTonemap(finalTm), saturate(finalConf));
+    float4 inv = moments.invWeights();
+    float4 mean = moments.first * inv;
+    float4 result = mean;
+    if (hasHistory)
+    {
+        float4 sigma = sqrt(max(moments.second * inv - mean * mean, 0.0));
+        float4 radius = lerp(1.5, 2.5, roughT) * sigma;
+        float motionFactor = lerp(1.0, 0.72, saturate(motionPx * 0.08));
+        float confJumpFactor = lerp(1.0, 0.65, saturate(abs(previous.a - mean.a) * 2.5));
+        float blend = saturate(root.TemporalBlend * motionFactor * confJumpFactor);
+        result = lerp(mean, clamp(previous, mean - radius, mean + radius), blend);
+    }
+    historyOut[id.xy] = float4(ssrFromTonemap(result.rgb), saturate(result.a));
 }

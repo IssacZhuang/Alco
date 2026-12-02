@@ -822,6 +822,140 @@ public sealed class TestWorld3DPhase4
         }
     }
 
+    /// <summary>Checks which spatial taps reach SSR resolve under stable history, rejection, and a hole across a workgroup boundary.</summary>
+    [Test, NonParallelizable, Category("AlcoGpu"), Category("VulkanCompact")]
+    public void VulkanCompact_SsrResolve_UsesFiveTapsOnlyForStableSupportedHits()
+    {
+        const int width = 49, height = 9, count = width * height, row = 4 * width;
+        const int smooth = 3, rough = 8, noisy = 13, relit = 18, oldConfidence = 23, weakHit = 28, wrongReceiver = 33, sparse = 38, wrongTarget = 43;
+        const float distance = 4f / height; // Two vertical pixels on the plane at eye depth 1, vertical FOV 90 degrees.
+        Half4 center = new(0, 0.25f, 0, 1), axis = new(0, 0.2578125f, 0, 1);
+        Half4 diagonal = new(1, 0.25f, 0, 1), outer = new(0, 0.25f, 1, 1);
+        Half4 plane = new(0, 0.5f, -3, distance); // Oct -X, log2(1/8 reverse-Z), previous hit distance.
+        Half4[] raw = new Half4[count], meta = new Half4[count];
+        Half4[] previous = Enumerable.Repeat(center, count).ToArray(), geometry = Enumerable.Repeat(plane, count).ToArray();
+        Color32[] material = Enumerable.Repeat(new Color32(0, 128, 0, 128), count).ToArray();
+        Half2[] motion = new Half2[count];
+        for (int x = smooth; x <= wrongTarget; x += 5)
+        for (int dy = -2; dy <= 2; ++dy)
+        for (int dx = -2; dx <= 2; ++dx)
+        {
+            Half4 tap = (Math.Abs(dx), Math.Abs(dy)) switch
+            {
+                (0, 0) => center, (0, 1) or (1, 0) => axis, (1, 1) => diagonal,
+                (0, 2) or (2, 0) or (2, 2) => outer, _ => Half4.Zero,
+            };
+            if (x == weakHit && Math.Abs(dx) + Math.Abs(dy) <= 1) tap.W = (Half)0.25f;
+            raw[row + x + dy * width + dx] = tap;
+        }
+        material[row + smooth].G = 10; // Only diagonals, not radius two, belong to its legacy nine taps.
+        raw[row + noisy - 1] = Half4.UnitW;
+        raw[row + noisy + 1] = new Half4(0, 0.609375f, 0, 1); // Opposite excursions in tonemapped green; the mean still matches history.
+        previous[row + relit] = new Half4(0, 2, 0, 1);
+        previous[row + oldConfidence].W = (Half)0.75f;
+        previous[row + weakHit].W = (Half)0.25f;
+        geometry[row + wrongReceiver].Z = (Half)(-1);
+        geometry[2 * width + wrongTarget] = new Half4(0.5f, 0.5f, -3, distance); // Previous hit normal +Z instead of -X.
+        motion[row + sparse] = new Half2(0.4375f / width, 0.4375f / height);
+        geometry[row + sparse + 1] = geometry[row + width + sparse] = geometry[row + width + sparse + 1] = geometry[row + wrongReceiver];
+        raw[count - 1 - 2 * width - 2] = outer; // The bottom-right 1x1 group misses. Its only hit is in the diagonal group's halo.
+        for (int i = 0; i < count; ++i)
+        {
+            int y = i / width;
+            bool hit = raw[i].W > (Half)0;
+            int targetY = hit ? (y >= 2 ? y - 2 : y + 2) : y;
+            meta[i] = new Half4((i % width + 0.5f) / width, (targetY + 0.5f) / height, hit ? distance : 0, material[i].G / 255f);
+        }
+
+        var (cold, warm) = RunSsrResolve(width, height, raw, meta, material, motion, geometry, previous);
+        Assert.Multiple(() =>
+        {
+            Assert.That((float)cold[row + smooth].X, Is.GreaterThan(0.05f), "Cold smooth: retain the red inner diagonals.");
+            Assert.That((float)cold[row + smooth].Z, Is.Zero, "Cold smooth: radius two is outside the nine-tap kernel.");
+            ExpectBothRings(cold[row + rough], "Cold rough");
+            foreach (int x in new[] { smooth, rough })
+            {
+                Vector4 p = warm[row + x];
+                Assert.That((p.X, p.Z), Is.EqualTo((0f, 0f)), $"Stable x={x}: neither red diagonals nor blue radius two may enter.");
+                // Neither the green center/history alone (0.25) nor an unblended cross (>0.255) is the answer.
+                Assert.That(p.Y, Is.InRange(0.251f, 0.255f), $"Stable x={x}: retain the small current axial tag and blend history.");
+            }
+            ExpectBothRings(warm[row + noisy], "High local variance");
+            ExpectBothRings(warm[row + relit], "Lighting change");
+            ExpectBothRings(warm[row + oldConfidence], "Confidence change");
+            ExpectBothRings(warm[row + weakHit], "Low-confidence hits");
+            ExpectBothRings(warm[row + sparse], "Only ~32% bilinear support");
+            Assert.That((float)warm[row + sparse].X, Is.LessThan((float)cold[row + sparse].X * 0.8f), "That support still admits P0 temporal blending, not kernel reduction.");
+            foreach (int x in new[] { wrongReceiver, wrongTarget })
+                Assert.That(Vector4.Distance(warm[row + x], cold[row + rough]), Is.LessThan(0.001f), $"Mismatched geometry at x={x} must use the full current result.");
+            Vector4 hole = warm[^1];
+            Assert.That(Vector4.Distance(hole with { W = 1 }, outer), Is.LessThan(0.001f), "A center miss must recover the lone radius-two color, not old green.");
+            Assert.That(hole.W, Is.InRange(0.01f, 0.2f), "Partial support for the filled hole must have nonzero, reduced confidence.");
+        });
+
+        static void ExpectBothRings(Vector4 p, string condition)
+        {
+            Assert.That(p.X, Is.GreaterThan(0.05f), $"{condition}: missing red diagonals.");
+            Assert.That(p.Z, Is.GreaterThan(0.05f), $"{condition}: missing blue radius-two taps.");
+        }
+    }
+
+    private static (Half4[] Cold, Half4[] Warm) RunSsrResolve(int width, int height, Half4[] raw, Half4[] meta, Color32[] material,
+        Half2[] motion, Half4[] geometry, Half4[] previous)
+    {
+        using SceneHarness h = new(GraphicsBackend.VulkanCompact, textureHeapMb: 8);
+        Assert.That(h.System.ActiveBackend, Is.EqualTo(GraphicsBackend.VulkanCompact));
+        Extent3D extent = new((uint)width, (uint)height, 1);
+        Assert.That(World3DView.TryCreate(s_ssrStripeCamera, new Extent2D(extent.X, extent.Y), null, out var view), Is.True);
+        using var views = h.System.CreateBuffer<World3DView>([view, view]);
+        const string module = "World3DSsrResolve";
+        using StreamReader source = new(typeof(World3DScene).Assembly.GetManifestResourceStream(module + ".slang")!);
+        Material pass = h.System.Shaders.GetShaderFromSource(module, module + ".slang", source.ReadToEnd(), ShaderKind.Compute).CreateMaterial();
+        pass.SetBuffer("Views", views);
+        pass.SetData("TraceWidth", ref extent.X);
+        pass.SetData("TraceHeight", ref extent.Y);
+        float blend = 0.5f;
+        pass.SetData("TemporalBlend", ref blend);
+        using Texture r = Input("RawColorTex", Format.Rgba16Float, raw), m = Input("MetaTex", Format.Rgba16Float, meta);
+        using Texture n = Input("NormalTex", Format.Rgba16Float, Enumerable.Repeat(new Half4(0, 0.5f, 0.5f, 1), raw.Length).ToArray());
+        using Texture z = Input("DepthTex", Format.R32Float, Enumerable.Repeat(0.125f, raw.Length).ToArray());
+        using Texture mat = Input("MaterialTex", Format.Rgba8Unorm, material), mv = Input("MotionTex", Format.Rg16Float, motion);
+        using Texture pg = Input("GeometryInTex", Format.Rgba16Float, geometry), pc = Input("HistoryInTex", Format.Rgba16Float, previous);
+        using Texture outG = Output("GeometryOutTex"), outC = Output("HistoryOutTex");
+        h.System.FlushUploads();
+        return (Dispatch(0), Dispatch(1)); // Identical inputs and temporal blend; only frame eligibility changes.
+
+        Texture Input<T>(string field, Format format, T[] data) where T : unmanaged
+        {
+            Texture t = h.System.CreateTexture(new TextureDesc { Extent = extent, Format = format, Usage = TextureUsage.Sampled | TextureUsage.TransferDestination });
+            h.System.UploadTexture(t, MemoryMarshal.AsBytes(data.AsSpan()));
+            pass.SetTexture(field, t);
+            return t;
+        }
+
+        Texture Output(string field)
+        {
+            Texture t = h.System.CreateTexture(new TextureDesc { Extent = extent, Format = Format.Rgba16Float, Usage = TextureUsage.Storage | TextureUsage.TransferSource | TextureUsage.TransferDestination });
+            pass.SetStorageTexture(field, t);
+            return t;
+        }
+
+        Half4[] Dispatch(uint valid)
+        {
+            pass.SetData("HistoryValid", ref valid);
+            Half4[] pixels = new Half4[raw.Length];
+            h.Context.BeginFrame();
+            h.Context.SetTextureData(outC, MemoryMarshal.AsBytes(pixels.AsSpan())); // A skipped edge lane cannot pass on a previous dispatch's output.
+            h.Context.Barrier(Stage.Transfer, Access.TransferWrite, Stage.Compute, Access.ShaderRead | Access.ShaderWrite);
+            using (RenderContext.ComputeScope compute = h.Context.BeginCompute())
+                compute.Dispatch(pass, new Extent3D((extent.X + 7) / 8, (extent.Y + 7) / 8, 1));
+            h.Context.Barrier(Stage.Compute, Access.ShaderWrite, Stage.Transfer, Access.TransferRead);
+            h.Context.SubmitWithCompletion().Wait();
+            h.System.ReadTexture(outC, MemoryMarshal.AsBytes(pixels.AsSpan()));
+            return pixels;
+        }
+    }
+
     private static (World3DInstanceDesc Floor, World3DInstanceDesc Wall, World3DMaterialDesc Bands) CreateSsrStripeScene(SceneHarness h, float roughness)
     {
         Assert.That(h.System.ActiveBackend, Is.EqualTo(GraphicsBackend.VulkanCompact));
