@@ -98,6 +98,8 @@ internal sealed class Game : GameEngine
             scene.GpuProfilingEnabled = options.ProfileGpu;
             scene.LocalLights.EnableOverflowTelemetry = options.LocalLightsMode.HasValue && GraphicsDevice.ActiveBackend != GraphicsBackend.NoGPU;
             scene.VoxelGi.Enabled = options.GiEnabled;
+            if (options.HalfResolutionTrace is bool halfResolutionTrace)
+                scene.VoxelGi.HalfResolutionTrace = halfResolutionTrace;
             scene.VolumetricClouds.Enabled = options.CloudsEnabled;
             scene.VolumetricLight.Enabled = options.VolLightEnabled;
             scene.Ssr.Enabled = options.SsrEnabled;
@@ -186,6 +188,8 @@ internal sealed class Game : GameEngine
     private static World3DPointLight FixtureLight(World3DPosition position, Vector3 color, float intensity, float range,
         float sourceRadius) => new(position, color, intensity, range) { SourceRadius = sourceRadius };
 
+    private string GiTraceMode => _scene.VoxelGi.HalfResolutionTrace ? "half" : "full";
+
     /// <summary>Gets the process result, including incomplete requested verification.</summary>
     public int ExitCode => _failed || !_ready || _renderedFrames == 0 || (_options.Frames.HasValue && !_completed) ? 1 : 0;
 
@@ -195,7 +199,7 @@ internal sealed class Game : GameEngine
         bool nativeBc = TextureUtility.IsBcSupported(RenderingSystem);
         bool softwareBc = _options.SoftwareBc || !nativeBc;
         Log.Info($"World3D backend: requested={_options.Backend}, active={GraphicsDevice.ActiveBackend}, " +
-            $"BC-supported={nativeBc}, output={(_offscreen != null ? "offscreen" : "swapchain")}");
+            $"BC-supported={nativeBc}, output={(_offscreen != null ? "offscreen" : "swapchain")}, giEnabled={_scene.VoxelGi.Enabled}, giTrace={GiTraceMode}");
         if (GraphicsDevice.ActiveBackend == GraphicsBackend.NoGPU && (_options.RequireBistro || _options.CapturePath != null))
         {
             Fail("The active backend has no GPU; Bistro verification and capture require a real backend.");
@@ -1112,7 +1116,8 @@ internal sealed class Game : GameEngine
     }
 
     private static bool IsComparisonPass(string name) =>
-        name is "World3D.DeferredLighting" or "World3D.Forward.Draw" ||
+        name is "World3D.DeferredLighting" or "World3D.Forward.Draw" or
+            "World3D.Voxel.Trace" or "World3D.Voxel.Demosaic" or "World3D.Voxel.Upsample" ||
         name.StartsWith("World3D.SceneSync.", StringComparison.Ordinal) ||
         name.StartsWith("World3D.LocalLights.", StringComparison.Ordinal) ||
         name.StartsWith("World3D.LocalLightClusters.", StringComparison.Ordinal) ||
@@ -1124,7 +1129,7 @@ internal sealed class Game : GameEngine
         if (!_collectTimings)
             return;
         Log.Info($"[World3D timings] measured={_recordCpuMs.Count}/{_renderedFrames}, warmup={_options.WarmupFrames}, " +
-            $"viewport={_previousViewport.X}x{_previousViewport.Y}; CPU samples exclude the frame-slot wait and submission");
+            $"viewport={_previousViewport.X}x{_previousViewport.Y}, giTrace={GiTraceMode}; CPU samples exclude the frame-slot wait and submission");
         LogPercentiles("CPU record", _recordCpuMs);
         LogPercentiles("CPU prepare+record", _prepareAndRecordCpuMs);
         LogPercentiles("CPU local-light prepare", _localLightCpuMs);

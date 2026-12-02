@@ -45,16 +45,6 @@ float3 decodeAlbedo(float3 color)
     return lerp(nonlinear, linear, step(color, float3(0.04045)));
 }
 
-float3 decodeGeometryNormal(float2 encoded)
-{
-    float2 f = encoded * 2.0 - 1.0;
-    float3 gn = float3(f.x, f.y, 1.0 - abs(f.x) - abs(f.y));
-    float t = saturate(-gn.z);
-    gn.xy += float2(gn.x >= 0.0 ? -t : t, gn.y >= 0.0 ? -t : t);
-    float lenSq = dot(gn, gn);
-    return lenSq > 0.0 && isfinite(lenSq) ? gn * rsqrt(lenSq) : float3(0.0, 0.0, 1.0);
-}
-
 float geometrySchlickGGX(float cosine, float k)
 {
     return cosine / (cosine * (1.0 - k) + k + 1e-6);

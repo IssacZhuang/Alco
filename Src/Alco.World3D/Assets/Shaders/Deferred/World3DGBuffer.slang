@@ -110,19 +110,6 @@ float3 encodeSRGB(float3 color)
     return lerp(hi, lo, step(color, float3(0.0031308)));
 }
 
-// Preserve the legacy octahedral geometry normal in the normal/emissive alpha channels.
-float2 encodeGeometryNormal(float3 normal)
-{
-    normal /= max(abs(normal.x) + abs(normal.y) + abs(normal.z), 0.0001);
-    float2 encoded = normal.xy;
-    if (normal.z < 0.0)
-    {
-        encoded = (1.0 - abs(encoded.yx))
-            * float2(encoded.x >= 0.0 ? 1.0 : -1.0, encoded.y >= 0.0 ? 1.0 : -1.0);
-    }
-    return encoded * 0.5 + 0.5;
-}
-
 [shader("vertex")]
 public GBufferVaryings vsMain<T : ISurface>(uint vertexId : SV_VertexID)
 {

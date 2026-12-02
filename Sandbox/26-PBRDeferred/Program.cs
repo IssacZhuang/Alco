@@ -85,11 +85,12 @@ internal sealed record SandboxOptions
     public const string Usage = "26-PBRDeferred [--backend=VulkanCompact] [--interior | --procedural | --motion-demo | --large-world] " +
         "[--large-world-offset=X,Y,Z] [--streaming-radius=N] " +
         "[--asset-root=<parent of Bistro>] [--require-bistro] [--bistro-legacy-metallic] [--software-bc] " +
-        "[--no-gi] [--no-clouds] [--no-vollight] [--no-ssr] [--no-forward] [--no-auto-exposure] [--rsm=on|off] " +
+        "[--no-gi] [--gi-trace=full|half] [--no-clouds] [--no-vollight] [--no-ssr] [--no-forward] [--no-auto-exposure] [--rsm=on|off] " +
         "[--gi-debug=<view|0..14>] [--bootstrap-gi] [--fly-stress] [--point-lights | --no-point-lights] [--gpu-timings | --no-gpu-timings] " +
         "[--pos=x,y,z] [--look=x,y,z] [--size=1280x720] [--headless] [--frames=N] [--warmup-frames=N] [--capture=<path.png>]\n" +
         "Bistro loads the exterior and interior together. --interior starts the camera indoors. --large-world launches the 8 km streaming stress city.\n" +
         "--motion-demo animates a box in the procedural scene and displays signed motion vectors.\n" +
+        "GI trace defaults to the engine setting (full). --headless --gpu-timings reports Trace and Demosaic, plus Upsample in half mode.\n" +
         "Bistro enables its hand-placed fixture lights by default. --point-lights enables demo lights in the procedural scene.\n" +
         "Night comparison (requires --large-world): --local-lights=off|direct|direct+shadow\n" +
         "  Use the same --fly-stress --frames=N, --warmup-frames=N (default 1), and settings in all three runs.\n" +
@@ -120,6 +121,8 @@ internal sealed record SandboxOptions
     public bool SoftwareBc { get; private init; }
     /// <summary>Gets whether VoxelGI is enabled.</summary>
     public bool GiEnabled { get; private init; } = true;
+    /// <summary>Gets the half-resolution VoxelGI trace override, or null to use the engine default.</summary>
+    public bool? HalfResolutionTrace { get; private init; }
     /// <summary>Gets whether volumetric clouds are enabled.</summary>
     public bool CloudsEnabled { get; private init; } = true;
     /// <summary>Gets whether shadowed volumetric light is enabled.</summary>
@@ -212,6 +215,12 @@ internal sealed record SandboxOptions
                 case "--software-bc" when equals < 0: options = options with { SoftwareBc = true }; break;
                 case "--headless" when equals < 0: options = options with { Headless = true }; break;
                 case "--no-gi" when equals < 0: options = options with { GiEnabled = false }; break;
+                case "--gi-trace" when value.Equals("full", StringComparison.OrdinalIgnoreCase):
+                    options = options with { HalfResolutionTrace = false };
+                    break;
+                case "--gi-trace" when value.Equals("half", StringComparison.OrdinalIgnoreCase):
+                    options = options with { HalfResolutionTrace = true };
+                    break;
                 case "--no-clouds" when equals < 0: options = options with { CloudsEnabled = false }; break;
                 case "--no-vollight" when equals < 0: options = options with { VolLightEnabled = false }; break;
                 case "--no-ssr" when equals < 0: options = options with { SsrEnabled = false }; break;

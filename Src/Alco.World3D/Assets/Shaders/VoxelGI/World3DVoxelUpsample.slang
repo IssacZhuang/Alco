@@ -3,6 +3,7 @@ module World3DVoxelUpsample;
 
 import Core;
 import World3DSceneData;
+import World3DVoxelCommon;
 
 [GPURoot]
 public struct VoxelUpsampleRoot
@@ -18,103 +19,137 @@ public struct VoxelUpsampleRoot
     public uint HalfWidth;
     public uint HalfHeight;
     public uint FrameIndex;
-    public uint Reserved0;
+    public GPUTextureId EmissiveTex;
+    public GPUTextureId NormalResponseTex;
+    public GPUTextureId MotionTex;
+    public GPUTextureId MaterialTex;
+    public GPUTextureId PrevHistoryDiffuseTex;
+    public GPUTextureId PrevHistorySpecularTex;
+    public GPUTextureId PrevGeometryTex;
+    public GPUTextureId OutGeometryTex;
+    public float TemporalBlendAlpha;
+    public GPUBufferView Views;
 };
 
-bool agreesWithDepth(Texture2D<float> depthTex, int2 p, int2 fullSize, float expected, float tolerance)
-{
-    if (expected <= 0.0 || any(p < 0) || any(p >= fullSize))
-        return false;
-    float depth = depthTex.Load(int3(p, 0));
-    return depth > 0.0 && abs(depth - expected) <= tolerance;
-}
-
-// Rasterized reverse-Z is affine over a triangle in screen space. For a large depth change,
-// require another on-screen depth on the same line; widening the depth tolerance at an edge leaks light.
-bool followsDepthSlope(Texture2D<float> depthTex, int2 fullSize, int2 center, int2 tap,
-    float centerDepth, float tapDepth, float tolerance)
-{
-    int2 delta = tap - center;
-    int2 extent = abs(delta);
-    int span = max(extent.x, extent.y);
-    float dz = tapDepth - centerDepth;
-    if (span > 1 && (extent.x == 0 || extent.y == 0 || extent.x == extent.y))
-    {
-        float t = rcp(float(span));
-        return agreesWithDepth(depthTex, center + clamp(delta, int2(-1), int2(1)), fullSize,
-            centerDepth + dz * t, tolerance * t);
-    }
-    // No interior integer center: either end can corroborate the slope, including at silhouettes.
-    if (agreesWithDepth(depthTex, center - delta, fullSize, centerDepth - dz, tolerance))
-        return true;
-    return agreesWithDepth(depthTex, tap + delta, fullSize, tapDepth + dz, tolerance);
-}
-
 float surfaceWeight(Texture2D<float> depthTex, Texture2D<float4> normalTex, int2 fullSize,
-    int2 center, float centerDepth, float3 centerNormal, int2 tap)
+    int2 center, float centerDepth, float3 centerNormal, int2 tap, out float3 tapNormal)
 {
+    tapNormal = centerNormal;
     float tapDepth = depthTex.Load(int3(tap, 0));
     if (!(tapDepth > 0.0))
         return 0.0;
-    float3 tapNormal = normalize(normalTex.Load(int3(tap, 0)).xyz * 2.0 - 1.0);
+    tapNormal = normalize(normalTex.Load(int3(tap, 0)).xyz * 2.0 - 1.0);
     float cosine = dot(centerNormal, tapNormal);
     if (!(cosine >= 0.8))
         return 0.0;
 
-    float tolerance = min(centerDepth, tapDepth) * 0.01;
-    if (abs(tapDepth - centerDepth) > tolerance)
-    {
-        if (!followsDepthSlope(depthTex, fullSize, center, tap, centerDepth, tapDepth, tolerance))
-            return 0.0;
-    }
+    if (!voxel_same_surface_depth(depthTex, fullSize, center, tap, centerDepth, tapDepth))
+        return 0.0;
 
     float n2 = saturate(cosine) * saturate(cosine);
     float n4 = n2 * n2;
     return n4 * n4;
 }
 
-[shader("compute")]
-[numthreads(8, 8, 1)]
-public void csMain(uint3 id : SV_DispatchThreadID)
+// Match the full-rate resolve's one-pixel radius. Filter the horizon itself: the horizon of an
+// averaged normal is not the average reflected visibility across a bevel.
+float4 filterReceiver(VoxelUpsampleRoot root, int2 p, int2 size, float depth, float3 normal, float3 geomNormal)
 {
-    VoxelUpsampleRoot root = gpu_load_root<VoxelUpsampleRoot>();
-    uint2 fullSize = uint2(root.FullWidth, root.FullHeight);
-    uint2 halfSize = uint2(root.HalfWidth, root.HalfHeight);
-    if (any(id.xy >= fullSize))
-        return;
-
-    int3 fullInt = int3(int2(id.xy), 0);
     Texture2D<float> depthTex = gpu_texture<Texture2D<float>>(root.DepthTex.index);
     Texture2D<float4> normalTex = gpu_texture<Texture2D<float4>>(root.NormalTex.index);
-    Texture2D<float4> halfDiff = gpu_texture<Texture2D<float4>>(root.HalfDiffuseTex.index);
-    Texture2D<float4> halfSpec = gpu_texture<Texture2D<float4>>(root.HalfSpecularTex.index);
-    RWTexture2D<float4> outDiff = gpu_texture<RWTexture2D<float4>>(root.OutDiffuseTex.index);
-    RWTexture2D<float4> outSpec = gpu_texture<RWTexture2D<float4>>(root.OutSpecularTex.index);
-
-    float depth = depthTex.Load(fullInt);
-    if (!(depth > 0.0))
+    Texture2D<float4> emissiveTex = gpu_texture<Texture2D<float4>>(root.EmissiveTex.index);
+    World3DView view = gpu_load<World3DView>(root.Views, 0u);
+    float2 ndcStep = float2(2.0, -2.0) * view.ViewportSizeInvSize.zw;
+    float2 ndc = (float2(p) + 0.5) * ndcStep + float2(-1.0, 1.0);
+    float3 ray = mul(float4(ndc, 1.0, 1.0), view.CameraInvVP).xyz;
+    float3 dx = ndcStep.x * view.CameraInvVP[0].xyz;
+    float3 dy = ndcStep.y * view.CameraInvVP[1].xyz;
+    float4 sum = float4(normal, voxel_specular_horizon(reflect(normalize(ray), normal), geomNormal));
+    float weight = 1.0;
+    [unroll]
+    for (int y = -1; y <= 1; ++y)
     {
-        outDiff[id.xy] = float4(0.0, 0.0, 0.0, 1.0);
-        outSpec[id.xy] = float4(0.0, 0.0, 0.0, 0.0);
-        return;
+        [unroll]
+        for (int x = -1; x <= 1; ++x)
+        {
+            if (x == 0 && y == 0)
+                continue;
+            int3 tap = int3(clamp(p + int2(x, y), int2(0), size - 1), 0);
+            float z = depthTex.Load(tap);
+            if (!(abs(z - depth) <= 0.01 * depth))
+                continue;
+            float4 encoded = normalTex.Load(tap);
+            float3 n = normalize(encoded.xyz * 2.0 - 1.0);
+            float cosine = dot(n, normal);
+            if (cosine >= 0.8)
+            {
+                float w = 0.75 * pow(saturate(cosine), 12.0);
+                float3 g = decodeGeometryNormal(float2(encoded.a, emissiveTex.Load(tap).a));
+                int2 offset = tap.xy - p;
+                float3 incident = normalize(ray + dx * float(offset.x) + dy * float(offset.y));
+                sum += w * float4(n, voxel_specular_horizon(reflect(incident, n), g));
+                weight += w;
+            }
+        }
+    }
+    return sum / weight;
+}
+
+void loadForNormal(VoxelUpsampleRoot root, int2 coord, float3 tapNormal, float3 perturbation,
+    out float4 diffuse, out float4 specular)
+{
+    int3 texel = int3(coord, 0);
+    float4 response = gpu_texture<Texture2D<float4>>(root.NormalResponseTex.index).Load(texel);
+    float2 delta = voxel_normal_coords(perturbation, voxel_normal_axis(tapNormal));
+    float2 gain = voxel_normal_gain(response, delta);
+    diffuse = gpu_texture<Texture2D<float4>>(root.HalfDiffuseTex.index).Load(texel);
+    specular = gpu_texture<Texture2D<float4>>(root.HalfSpecularTex.index).Load(texel);
+    diffuse.rgb *= gain.x;
+    specular.rgb *= gain.y;
+}
+
+struct SpatialEstimate
+{
+    float4 diffuse;
+    float4 specular;
+    float4 minD;
+    float4 maxD;
+    float4 minS;
+    float4 maxS;
+};
+
+SpatialEstimate singleTap(VoxelUpsampleRoot root, int2 h, float3 normal, float3 perturbation)
+{
+    SpatialEstimate s;
+    loadForNormal(root, h, normal, perturbation, s.diffuse, s.specular);
+    s.minD = s.maxD = s.diffuse;
+    s.minS = s.maxS = s.specular;
+    return s;
+}
+
+bool reconstruct(VoxelUpsampleRoot root, uint2 pixel, float depth, float3 normal, float3 perturbation,
+    out SpatialEstimate s, out float rejectedWeight)
+{
+    rejectedWeight = 0.0;
+    uint2 fullSize = uint2(root.FullWidth, root.FullHeight);
+    uint2 halfSize = uint2(root.HalfWidth, root.HalfHeight);
+    Texture2D<float> depthTex = gpu_texture<Texture2D<float>>(root.DepthTex.index);
+    Texture2D<float4> normalTex = gpu_texture<Texture2D<float4>>(root.NormalTex.index);
+    uint2 block = pixel >> 1u;
+    if (all(voxel_trace_coord_to_full_pixel(block, root.FrameIndex, 1u, fullSize) == pixel))
+    {
+        s = singleTap(root, int2(block), normal, perturbation);
+        return true;
     }
 
-    uint2 block = id.xy >> 1u;
-    if (all(voxel_trace_coord_to_full_pixel(block, root.FrameIndex, 1u, fullSize) == id.xy))
-    {
-        outDiff[id.xy] = halfDiff.Load(int3(block, 0));
-        outSpec[id.xy] = halfSpec.Load(int3(block, 0));
-        return;
-    }
-
-    float3 normal = normalize(normalTex.Load(fullInt).xyz * 2.0 - 1.0);
     int2 maxH = int2(halfSize) - 1;
     int2 base;
     float2 fraction;
-    voxel_trace_footprint(float2(id.xy), root.FrameIndex, 1u, fullSize, maxH, base, fraction);
+    voxel_half_trace_footprint(float2(pixel), root.FrameIndex, fullSize, maxH, base, fraction);
 
-    float4 accumDiff = float4(0.0);
-    float4 accumSpec = float4(0.0);
+    s = (SpatialEstimate)0;
+    s.minD = s.minS = float4(1e9);
+    s.maxD = s.maxS = float4(-1e9);
     float weightSum = 0.0;
     [unroll]
     for (int y = 0; y < 2; ++y)
@@ -127,11 +162,21 @@ public void csMain(uint3 id : SV_DispatchThreadID)
                 continue;
             int2 h = min(base + int2(x, y), maxH);
             int2 tap = int2(voxel_trace_coord_to_full_pixel(uint2(h), root.FrameIndex, 1u, fullSize));
-            float w = spatial * surfaceWeight(depthTex, normalTex, int2(fullSize), int2(id.xy), depth, normal, tap);
+            float3 tapNormal;
+            float w = spatial * surfaceWeight(depthTex, normalTex, int2(fullSize), int2(pixel), depth, normal, tap, tapNormal);
             if (w <= 0.0)
+            {
+                rejectedWeight += spatial;
                 continue;
-            accumDiff += halfDiff.Load(int3(h, 0)) * w;
-            accumSpec += halfSpec.Load(int3(h, 0)) * w;
+            }
+            float4 diffuse, specular;
+            loadForNormal(root, h, tapNormal, perturbation, diffuse, specular);
+            s.diffuse += diffuse * w;
+            s.specular += specular * w;
+            s.minD = min(s.minD, diffuse);
+            s.maxD = max(s.maxD, diffuse);
+            s.minS = min(s.minS, specular);
+            s.maxS = max(s.maxS, specular);
             weightSum += w;
         }
     }
@@ -139,17 +184,19 @@ public void csMain(uint3 id : SV_DispatchThreadID)
     if (weightSum > 0.0)
     {
         // Diffuse alpha is visibility, not a filter weight. Reconstruct both RGBA signals on the same support.
-        outDiff[id.xy] = accumDiff / weightSum;
-        outSpec[id.xy] = accumSpec / weightSum;
-        return;
+        s.diffuse /= weightSum;
+        s.specular /= weightSum;
+        return true;
     }
 
     // A thin or oblique surface can miss the bracketing taps. Only on failure, try the four blocks
     // sharing an edge with the receiver's block, loading radiance only for the best verified match.
+    rejectedWeight = 1.0;
     static const int2 neighbors[4] = { int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) };
     int2 rejectedLo = min(base + int2(fraction.x == 1.0 ? 1 : 0, fraction.y == 1.0 ? 1 : 0), maxH);
     int2 rejectedHi = min(base + int2(fraction.x > 0.0 ? 1 : 0, fraction.y > 0.0 ? 1 : 0), maxH);
     int2 best = int2(0);
+    float3 bestNormal = normal;
     float bestScore = 0.0;
     [unroll]
     for (int i = 0; i < 4; ++i)
@@ -158,23 +205,88 @@ public void csMain(uint3 id : SV_DispatchThreadID)
         if (any(h < 0) || any(h > maxH) || all(h >= rejectedLo && h <= rejectedHi))
             continue;
         int2 tap = int2(voxel_trace_coord_to_full_pixel(uint2(h), root.FrameIndex, 1u, fullSize));
-        float2 offset = float2(tap - int2(id.xy));
-        float score = surfaceWeight(depthTex, normalTex, int2(fullSize), int2(id.xy), depth, normal, tap)
+        float2 offset = float2(tap - int2(pixel));
+        float3 tapNormal;
+        float score = surfaceWeight(depthTex, normalTex, int2(fullSize), int2(pixel), depth, normal, tap, tapNormal)
             / (1.0 + dot(offset, offset));
         if (score > bestScore)
         {
             bestScore = score;
             best = h;
+            bestNormal = tapNormal;
         }
     }
 
-    if (bestScore > 0.0)
+    if (bestScore <= 0.0)
+        return false;
+    s = singleTap(root, best, bestNormal, perturbation);
+    return true;
+}
+
+[shader("compute")]
+[numthreads(8, 8, 1)]
+public void csMain(uint3 id : SV_DispatchThreadID)
+{
+    VoxelUpsampleRoot root = gpu_load_root<VoxelUpsampleRoot>();
+    uint2 size = uint2(root.FullWidth, root.FullHeight);
+    uint2 pixel = id.xy;
+    if (any(pixel >= size))
+        return;
+
+    int3 p = int3(pixel, 0);
+    Texture2D<float> depthTex = gpu_texture<Texture2D<float>>(root.DepthTex.index);
+    Texture2D<float4> normalTex = gpu_texture<Texture2D<float4>>(root.NormalTex.index);
+    RWTexture2D<float4> outD = gpu_texture<RWTexture2D<float4>>(root.OutDiffuseTex.index);
+    RWTexture2D<float4> outS = gpu_texture<RWTexture2D<float4>>(root.OutSpecularTex.index);
+    RWTexture2D<float4> outGeometry = gpu_texture<RWTexture2D<float4>>(root.OutGeometryTex.index);
+    float depth = depthTex.Load(p);
+    if (!(depth > 0.0))
     {
-        outDiff[id.xy] = halfDiff.Load(int3(best, 0));
-        outSpec[id.xy] = halfSpec.Load(int3(best, 0));
+        outD[pixel] = float4(0.0, 0.0, 0.0, 1.0);
+        outS[pixel] = float4(0.0);
+        outGeometry[pixel] = float4(0.0);
         return;
     }
-    // No evidence for indirect light, sky visibility, or a valid specular sample on this receiver.
-    outDiff[id.xy] = float4(0.0);
-    outSpec[id.xy] = float4(0.0);
+
+    float4 normalSample = normalTex.Load(p);
+    float3 normal = normalize(normalSample.xyz * 2.0 - 1.0);
+    float geomY = gpu_texture<Texture2D<float4>>(root.EmissiveTex.index).Load(p).a;
+    float3 geomNormal = decodeGeometryNormal(float2(normalSample.a, geomY));
+    float4 receiver = filterReceiver(root, int2(pixel), int2(size), depth, normal, geomNormal);
+    float logDepth = log2(depth);
+    SpatialEstimate s;
+    float rejectedWeight;
+    bool supported = reconstruct(root, pixel, depth, normal, receiver.xyz - geomNormal, s, rejectedWeight);
+    s.specular.rgb *= receiver.w;
+    s.minS.rgb *= receiver.w;
+    s.maxS.rgb *= receiver.w;
+    bool partialFootprint = !supported || rejectedWeight > 0.0;
+    uint age = 0u;
+    if (root.TemporalBlendAlpha < 0.999)
+    {
+        VoxelHistoryTextures prev = { root.MotionTex, root.MaterialTex, root.PrevHistoryDiffuseTex, root.PrevHistorySpecularTex, root.PrevGeometryTex };
+        VoxelHistorySample h;
+        if (voxel_try_sample_history(prev, pixel, size, logDepth, normal, true, partialFootprint ? 2u : 3u, h))
+        {
+            if (partialFootprint)
+            {
+                // Renormalizing a one-sided footprint to 100% mistakes extrapolation for a lighting
+                // change. Only its covered fraction supplies new evidence; a hole carries history alone.
+                float coverage = supported ? saturate(1.0 - rejectedWeight) : 0.0;
+                float alphaS = 1.0 - voxel_specular_retention(1.0 - root.TemporalBlendAlpha, h.roughness);
+                s.diffuse = lerp(h.diffuse, s.diffuse, coverage * root.TemporalBlendAlpha);
+                s.specular.rgb = lerp(h.specular.rgb, s.specular.rgb, coverage * alphaS);
+                s.specular.a = coverage > 0.0 ? s.specular.a : h.specular.a;
+                age = h.carriedFrames + 1u;
+                supported = true;
+            }
+            else
+            {
+                voxel_blend_history(h, root.TemporalBlendAlpha, s.minD, s.maxD, s.minS, s.maxS, s.diffuse, s.specular);
+            }
+        }
+    }
+    outGeometry[pixel] = supported ? voxel_pack_receiver(normal, logDepth, age) : float4(0.0);
+    outD[pixel] = s.diffuse;
+    outS[pixel] = s.specular;
 }

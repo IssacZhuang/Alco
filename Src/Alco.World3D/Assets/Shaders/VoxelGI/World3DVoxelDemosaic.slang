@@ -3,6 +3,7 @@ module World3DVoxelDemosaic;
 
 import Core;
 import World3DSceneData;
+import World3DVoxelCommon;
 
 [GPURoot]
 public struct VoxelDemosaicRoot
@@ -16,8 +17,8 @@ public struct VoxelDemosaicRoot
     public GPUTextureId PrevHistoryDiffuseTex;
     public GPUTextureId PrevHistorySpecularTex;
     public GPUTextureId PrevGeometryTex;
-    public GPUTextureId OutHistoryDiffuseTex;
-    public GPUTextureId OutHistorySpecularTex;
+    public GPUTextureId OutDiffuseTex;
+    public GPUTextureId OutSpecularTex;
     public GPUTextureId OutGeometryTex;
     public uint TraceWidth;
     public uint TraceHeight;
@@ -26,67 +27,34 @@ public struct VoxelDemosaicRoot
     public uint HalfResMode;
     public uint FrameIndex;
     public float TemporalBlendAlpha;
+    public GPUTextureId EmissiveTex;
+    public GPUTextureId OutNormalResponseTex;
 };
 
-float lightingHistoryConfidence(float3 history, float3 current, float3 neighborhoodMin, float3 neighborhoodMax)
+struct NormalFit
 {
-    // Only radiance outside the current surface's neighborhood is evidence of a lighting change.
-    float3 excess = abs(history - clamp(history, neighborhoodMin, neighborhoodMax));
-    float3 peak = max(current, history);
-    float relativeChange = max(excess.r, max(excess.g, excess.b)) / max(0.08, max(peak.r, max(peak.g, peak.b)));
-    return 1.0 - smoothstep(0.12, 0.60, relativeChange);
+    float2 offset;
+    float3 secondMoment;
+    float4 lightMoment;
+};
+
+float2 lobeLuminance(float3 diffuse, float3 specular)
+{
+    const float3 luma = float3(0.2126, 0.7152, 0.0722);
+    return float2(dot(diffuse, luma), dot(specular, luma));
 }
 
-bool trySampleHistory(VoxelDemosaicRoot root, uint2 centerFull, float logDepth, float3 normal,
-    out float4 diffuse, out float4 specular, out float roughness)
+// Fit relative diffuse and specular irradiance to the two local normal coordinates.
+// Ridge regularization gives unsupported directions zero slope, including a completely flat normal map.
+float4 normalResponse(NormalFit fit, float invWeight, float2 meanOffset, float2 meanLight)
 {
-    diffuse = specular = float4(0.0);
-    roughness = 1.0;
-    if (root.TemporalBlendAlpha >= 0.999)
-        return false;
-
-    int3 receiver = int3(centerFull, 0);
-    float4 material = gpu_texture<Texture2D<float4>>(root.MaterialTex.index).Load(receiver);
-    roughness = material.g;
-    float expectedLogDepth;
-    if (!world3d_try_previous_log_depth(material.a, logDepth, expectedLogDepth))
-        return false;
-
-    float2 motion = gpu_texture<Texture2D<float2>>(root.MotionTex.index).Load(receiver);
-    uint2 fullSize = uint2(root.FullWidth, root.FullHeight);
-    float2 prevPixel = float2(centerFull) + motion * float2(fullSize);
-    if (!(all(prevPixel >= -0.5) && all(prevPixel < float2(fullSize) - 0.5)))
-        return false;
-
-    int2 maxTrace = int2(root.TraceWidth, root.TraceHeight) - 1;
-    int2 base;
-    float2 fraction;
-    voxel_trace_footprint(prevPixel, root.FrameIndex - 1u, root.HalfResMode, fullSize, maxTrace, base, fraction);
-    float weightSum = 0.0;
-    [unroll]
-    for (int y = 0; y < 2; ++y)
-    {
-        [unroll]
-        for (int x = 0; x < 2; ++x)
-        {
-            float weight = (x == 0 ? 1.0 - fraction.x : fraction.x) * (y == 0 ? 1.0 - fraction.y : fraction.y);
-            if (weight <= 0.0)
-                continue;
-            int3 tap = int3(clamp(base + int2(x, y), int2(0), maxTrace), 0);
-            float4 geometry = gpu_texture<Texture2D<float4>>(root.PrevGeometryTex.index).Load(tap);
-            // Allow two depth-ratio code steps (about 2% in depth), including FP16 history quantization.
-            if (!(abs(geometry.w - expectedLogDepth) <= 0.03125 && dot(geometry.xyz, normal) >= 0.9))
-                continue;
-            diffuse += gpu_texture<Texture2D<float4>>(root.PrevHistoryDiffuseTex.index).Load(tap) * weight;
-            specular += gpu_texture<Texture2D<float4>>(root.PrevHistorySpecularTex.index).Load(tap) * weight;
-            weightSum += weight;
-        }
-    }
-    if (weightSum < 0.25)
-        return false;
-    diffuse /= weightSum;
-    specular /= weightSum;
-    return true;
+    const float ridge = 0.0001;
+    float3 covariance = fit.secondMoment * invWeight - meanOffset.xxy * meanOffset.xyy;
+    covariance.xz = max(covariance.xz, 0.0) + ridge;
+    float4 crossMoment = fit.lightMoment * invWeight - meanOffset.xyxy * meanLight.xxyy;
+    float det = max(covariance.x * covariance.z - covariance.y * covariance.y, ridge * ridge);
+    float4 slope = (covariance.zxzx * crossMoment - covariance.y * crossMoment.yxwz) / det;
+    return clamp(slope / max(meanLight.xxyy, 0.001), -16.0, 16.0);
 }
 
 [shader("compute")]
@@ -107,24 +75,25 @@ public void csMain(uint3 id : SV_DispatchThreadID)
     Texture2D<float4> rawDiffTex = gpu_texture<Texture2D<float4>>(root.RawDiffuseTex.index);
     Texture2D<float4> rawSpecTex = gpu_texture<Texture2D<float4>>(root.RawSpecularTex.index);
 
-    RWTexture2D<float4> outHistDiff = gpu_texture<RWTexture2D<float4>>(root.OutHistoryDiffuseTex.index);
-    RWTexture2D<float4> outHistSpec = gpu_texture<RWTexture2D<float4>>(root.OutHistorySpecularTex.index);
-    RWTexture2D<float4> outGeometry = gpu_texture<RWTexture2D<float4>>(root.OutGeometryTex.index);
+    RWTexture2D<float4> outDiff = gpu_texture<RWTexture2D<float4>>(root.OutDiffuseTex.index);
+    RWTexture2D<float4> outSpec = gpu_texture<RWTexture2D<float4>>(root.OutSpecularTex.index);
 
     float centerDepth = depthTex.Load(centerFullInt);
     if (centerDepth == 0.0)
     {
-        float4 skyD = float4(0.0, 0.0, 0.0, 1.0);
-        float4 skyS = float4(0.0, 0.0, 0.0, 0.0);
-        outHistDiff[id.xy] = skyD;
-        outHistSpec[id.xy] = skyS;
-        outGeometry[id.xy] = float4(0.0);
+        outDiff[id.xy] = float4(0.0, 0.0, 0.0, 1.0);
+        outSpec[id.xy] = float4(0.0);
+        if (root.HalfResMode != 0u)
+            gpu_texture<RWTexture2D<float4>>(root.OutNormalResponseTex.index)[id.xy] = float4(0.0);
+        else
+            gpu_texture<RWTexture2D<float4>>(root.OutGeometryTex.index)[id.xy] = float4(0.0);
         return;
     }
 
-    float3 centerN = normalize(normalTex.Load(centerFullInt).xyz * 2.0 - 1.0);
-    float logDepth = log2(centerDepth);
-    outGeometry[id.xy] = float4(centerN, logDepth);
+    float4 normalSample = normalTex.Load(centerFullInt);
+    float3 centerN = normalize(normalSample.xyz * 2.0 - 1.0);
+    uint axis = voxel_normal_axis(centerN);
+    NormalFit fit = (NormalFit)0;
     float4 sumDiff = float4(0.0);
     float4 sumSpec = float4(0.0);
     float sumW = 0.0;
@@ -144,23 +113,37 @@ public void csMain(uint3 id : SV_DispatchThreadID)
             int3 nFullInt = int3(int2(nFull), 0);
 
             float nDepth = depthTex.Load(nFullInt);
-            float4 rD = rawDiffTex.Load(int3(int2(nCoord), 0));
-            float4 rS = rawSpecTex.Load(int3(int2(nCoord), 0));
             if (nDepth == 0.0)
                 continue;
 
             float3 nNormal = normalize(normalTex.Load(nFullInt).xyz * 2.0 - 1.0);
+            float cosine = dot(centerN, nNormal);
+            if (root.HalfResMode != 0u && (!(cosine >= 0.8)
+                || !voxel_same_surface_depth(depthTex, int2(fullSize), int2(centerFull), int2(nFull), centerDepth, nDepth)))
+                continue;
+            float4 rD = rawDiffTex.Load(int3(int2(nCoord), 0));
+            float4 rS = rawSpecTex.Load(int3(int2(nCoord), 0));
             float relDepth = abs(centerDepth - nDepth) / max(centerDepth, 1e-4);
             float wDepth = exp(-relDepth * 40.0);
-            float wNormal = pow(saturate(dot(centerN, nNormal)), 12.0);
+            float wNormal = pow(saturate(cosine), 12.0);
             float wSpatial = (dx == 0 && dy == 0) ? 1.0 : 0.75;
             float w = wDepth * wNormal * wSpatial;
+            if (root.HalfResMode != 0u)
+            {
+                // One- and three-pixel phase gaps must not shift the filter centroid to the nearer or farther side.
+                float2 gap = max(abs(float2(nFull) - float2(centerFull)), 1.0);
+                w /= gap.x * gap.y;
+                float2 q = voxel_normal_coords(nNormal - centerN, axis);
+                fit.offset += w * q;
+                fit.secondMoment += (w * q.xxy) * q.xyy;
+                fit.lightMoment += (w * q.xyxy) * lobeLuminance(rD.rgb, rS.rgb).xxyy;
+            }
 
             sumDiff += rD * w;
             sumSpec += rS * w;
             sumW += w;
 
-            if (w > 0.1)
+            if (root.HalfResMode == 0u && w > 0.1)
             {
                 minDiff = min(minDiff, rD);
                 maxDiff = max(maxDiff, rD);
@@ -178,27 +161,33 @@ public void csMain(uint3 id : SV_DispatchThreadID)
         minSpec = maxSpec = spatialSpec;
     }
 
-    float4 finalDiff = spatialDiff;
-    float4 finalSpec = spatialSpec;
-
-    float4 hDiff, hSpec;
-    float roughness;
-    if (trySampleHistory(root, centerFull, logDepth, centerN, hDiff, hSpec, roughness))
+    if (root.HalfResMode != 0u)
     {
-        float keep = 1.0 - root.TemporalBlendAlpha;
-        float diffuseKeep = keep * lightingHistoryConfidence(hDiff.rgb, spatialDiff.rgb, minDiff.rgb, maxDiff.rgb);
-        // Cubing exponential retention gives polished reflections three times the convergence rate at any frame interval.
-        float specularKeep = lerp(keep * keep * keep, keep, smoothstep(0.12, 0.65, roughness))
-            * lightingHistoryConfidence(hSpec.rgb, spatialSpec.rgb, minSpec.rgb, maxSpec.rgb);
-        float4 padD = max(abs(maxDiff - minDiff) * 0.35, float4(0.015));
-        float4 padS = max(abs(maxSpec - minSpec) * 0.35, float4(0.015));
-        hDiff = clamp(hDiff, minDiff - padD, maxDiff + padD);
-        hSpec = clamp(hSpec, minSpec - padS, maxSpec + padS);
-        finalDiff.rgb = lerp(spatialDiff.rgb, hDiff.rgb, diffuseKeep);
-        finalDiff.a = lerp(spatialDiff.a, hDiff.a, keep);
-        finalSpec.rgb = lerp(spatialSpec.rgb, hSpec.rgb, specularKeep);
+        float invWeight = rcp(max(sumW, 1e-5));
+        float2 meanOffset = fit.offset * invWeight;
+        float4 response = normalResponse(fit, invWeight, meanOffset, lobeLuminance(spatialDiff.rgb, spatialSpec.rgb));
+        // The half-rate spatial estimate is anchored at the geometry normal; only the final
+        // receiver-normal radiance enters temporal history, never this phase's local fit.
+        float geomY = gpu_texture<Texture2D<float4>>(root.EmissiveTex.index).Load(centerFullInt).a;
+        float3 geomNormal = decodeGeometryNormal(float2(normalSample.a, geomY));
+        float2 toGeometry = voxel_normal_coords(geomNormal - centerN, axis) - meanOffset;
+        float2 shift = float2(dot(response.xy, toGeometry), dot(response.zw, toGeometry));
+        float2 scale = rcp(max(1.0, max(-2.0 * shift, shift)));
+        float2 gain = 1.0 + shift * scale;
+        spatialDiff.rgb *= gain.x;
+        spatialSpec.rgb *= gain.y;
+        gpu_texture<RWTexture2D<float4>>(root.OutNormalResponseTex.index)[id.xy] = response * (scale / gain).xxyy;
+    }
+    else
+    {
+        float logDepth = log2(centerDepth);
+        gpu_texture<RWTexture2D<float4>>(root.OutGeometryTex.index)[id.xy] = float4(centerN, logDepth);
+        VoxelHistoryTextures prev = { root.MotionTex, root.MaterialTex, root.PrevHistoryDiffuseTex, root.PrevHistorySpecularTex, root.PrevGeometryTex };
+        VoxelHistorySample h;
+        if (root.TemporalBlendAlpha < 0.999 && voxel_try_sample_history(prev, centerFull, fullSize, logDepth, centerN, false, 0u, h))
+            voxel_blend_history(h, root.TemporalBlendAlpha, minDiff, maxDiff, minSpec, maxSpec, spatialDiff, spatialSpec);
     }
 
-    outHistDiff[id.xy] = finalDiff;
-    outHistSpec[id.xy] = finalSpec;
+    outDiff[id.xy] = spatialDiff;
+    outSpec[id.xy] = spatialSpec;
 }

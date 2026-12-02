@@ -114,8 +114,8 @@ public sealed partial class TestWorld3DPhase3
             ("World3DVoxelMipChain", 32),
             ("World3DVoxelPropagate", 88),
             ("World3DVoxelTrace", 64),
-            ("World3DVoxelDemosaic", 76),
-            ("World3DVoxelUpsample", 48),
+            ("World3DVoxelDemosaic", 84),
+            ("World3DVoxelUpsample", 88),
         ];
         foreach ((string module, uint rootBytes) in kernels)
             Assert.That(compiler.Compile(module, ShaderPipelineKind.Compute).Reflection.Root?.SizeBytes, Is.EqualTo(rootBytes), module);
@@ -444,11 +444,13 @@ public sealed partial class TestWorld3DPhase3
     }
 
     /// <summary>Tracks a GI pulse across a moving foreground surface, a newly revealed background, and motion-history resets.</summary>
-    [Test]
+    /// <param name="halfResolution">Whether to trace one receiver per 2×2 pixel block.</param>
+    [TestCase(false)]
+    [TestCase(true)]
     [NonParallelizable]
     [Category("AlcoGpu")]
     [Category("VulkanCompact")]
-    public void VulkanCompactVoxelGiHistoryFollowsTheMovingOccluderButNotTheRevealedWall()
+    public void VulkanCompactVoxelGiHistoryFollowsTheMovingOccluderButNotTheRevealedWall(bool halfResolution)
     {
         const int size = 96, oldX = 24, newX = 72, staticX = 41;
         using SceneHarness harness = new(GraphicsBackend.VulkanCompact);
@@ -461,6 +463,7 @@ public sealed partial class TestWorld3DPhase3
         scene.VoxelGi.Resolution = 32;
         scene.VoxelGi.StaticBrickPoolCapacity = 256;
         scene.VoxelGi.DynamicLevelCount = 0;
+        scene.VoxelGi.HalfResolutionTrace = halfResolution;
         scene.VoxelGi.TemporalBlendSpeed = 0.25f;
         scene.VoxelGi.IndirectDiffuseIntensity = 16f;
         scene.Lighting = new World3DLighting
@@ -513,7 +516,7 @@ public sealed partial class TestWorld3DPhase3
         scene.ResetMotionVectorHistory();
         Assert.That(Probe(Capture(), staticX), Is.LessThanOrEqualTo(2), "A camera-history reset must discard even geometrically matching GI.");
 
-        // Both 95 and 96 map to a 48x48 trace history. Its allocation size alone cannot validate reprojection.
+        // Both viewports trace at 48x48, but the 95x95 history cannot be reprojected into a 96x96 viewport.
         using Texture oddOutput = harness.CreateOutput(size - 1, size - 1);
         scene.VoxelGi.HalfResolutionTrace = true;
         scene.Lighting = scene.Lighting with { AmbientFloor = 0.0625f };

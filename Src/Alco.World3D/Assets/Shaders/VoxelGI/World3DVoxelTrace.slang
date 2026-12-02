@@ -25,16 +25,6 @@ public struct VoxelTraceRoot
     public GPUTextureId OutSpecularTex;
 };
 
-float3 decodeGeometryNormal(float2 encoded)
-{
-    float2 f = encoded * 2.0 - 1.0;
-    float3 gn = float3(f.x, f.y, 1.0 - abs(f.x) - abs(f.y));
-    float t = saturate(-gn.z);
-    gn.xy += float2(gn.x >= 0.0 ? -t : t, gn.y >= 0.0 ? -t : t);
-    float lenSq = dot(gn, gn);
-    return lenSq > 0.0 && isfinite(lenSq) ? gn * rsqrt(lenSq) : float3(0.0, 0.0, 1.0);
-}
-
 float3 evaluateSkyFallback(float3 dir, float3 horizon, float3 zenith, float ambientFloor)
 {
     float skyWeight = smoothstep(-0.12, 0.08, dir.z);
@@ -420,8 +410,6 @@ public void csMain(uint3 id : SV_DispatchThreadID)
     diffAccum += evaluateRsmNearBounce(frame, view, shadowFrame, anchorRelPos, shadingNormal, bn, voxelSize0);
 
     float3 rawReflDir = reflect(-viewDir, shadingNormal);
-    float horizonOcc = saturate(1.0 + 1.3 * dot(rawReflDir, geomNormal));
-    horizonOcc *= horizonOcc;
     float3 reflDir = rawReflDir;
     if (dot(reflDir, geomNormal) < 0.0)
         reflDir = normalize(reflDir - geomNormal * dot(reflDir, geomNormal) + geomNormal * 0.05);
@@ -431,7 +419,10 @@ public void csMain(uint3 id : SV_DispatchThreadID)
     float4 specCone = traceSpecularCone(frame, root.Vol0, root.Vol1, root.Vol2, root.Vol3,
         diffuseOrigin + extraOriginBias, extraOriginBias, reflDir, roughness, specTan, localVoxelSize, maxTraceDist, diffuseSkyVis, 14u);
 
-    float3 specRadiance = lerp(specCone.rgb, diffAccum, smoothstep(0.35, 0.90, roughness) * 0.85) * horizonOcc;
+    float3 specRadiance = lerp(specCone.rgb, diffAccum, smoothstep(0.35, 0.90, roughness) * 0.85);
+    // Half-rate reconstruction applies the horizon at the actual receiver, not on the sparse trace lattice.
+    if (frame.HalfResMode == 0u)
+        specRadiance *= voxel_specular_horizon(rawReflDir, geomNormal);
     outDiff[id.xy] = float4(diffAccum, diffuseSkyVis);
     outSpec[id.xy] = float4(specRadiance, 1.0);
 }

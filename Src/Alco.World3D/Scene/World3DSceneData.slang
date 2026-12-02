@@ -84,18 +84,11 @@ public uint2 voxel_trace_coord_to_full_pixel(uint2 traceCoord, uint frameIndex, 
     return min(traceCoord * 2u + offset, fullSize - 1u);
 }
 
-/// Brackets a full-resolution pixel position (integer centers) on the specified frame's trace lattice.
+/// Brackets a full-resolution pixel center on the specified frame's half-rate trace lattice.
 [ForceInline]
-public void voxel_trace_footprint(float2 pixel, uint frameIndex, uint halfRes, uint2 fullSize, int2 maxTrace,
+public void voxel_half_trace_footprint(float2 pixel, uint frameIndex, uint2 fullSize, int2 maxTrace,
     out int2 base, out float2 fraction)
 {
-    if (halfRes == 0u)
-    {
-        base = int2(floor(pixel));
-        fraction = frac(pixel);
-        return;
-    }
-
     // XOR phase alternates one- and three-pixel gaps; the final sample may be clamped on an odd viewport.
     int2 block = min(int2((pixel + 0.5) * 0.5), maxTrace);
     float2 samplePixel = float2(voxel_trace_coord_to_full_pixel(uint2(block), frameIndex, 1u, fullSize));
@@ -103,6 +96,49 @@ public void voxel_trace_footprint(float2 pixel, uint frameIndex, uint halfRes, u
     float2 lo = float2(voxel_trace_coord_to_full_pixel(uint2(base), frameIndex, 1u, fullSize));
     float2 hi = float2(voxel_trace_coord_to_full_pixel(uint2(min(base + 1, maxTrace)), frameIndex, 1u, fullSize));
     fraction = saturate((pixel - lo) / max(hi - lo, 1.0));
+}
+
+// GBuffer Normal.a and Emissive.a contain the octahedral normal before normal mapping.
+public float2 encodeGeometryNormal(float3 normal)
+{
+    normal /= max(abs(normal.x) + abs(normal.y) + abs(normal.z), 0.0001);
+    float2 encoded = normal.xy;
+    if (normal.z < 0.0)
+    {
+        encoded = (1.0 - abs(encoded.yx))
+            * float2(encoded.x >= 0.0 ? 1.0 : -1.0, encoded.y >= 0.0 ? 1.0 : -1.0);
+    }
+    return encoded * 0.5 + 0.5;
+}
+
+public float3 decodeGeometryNormal(float2 encoded)
+{
+    float2 f = encoded * 2.0 - 1.0;
+    float3 gn = float3(f.x, f.y, 1.0 - abs(f.x) - abs(f.y));
+    float t = saturate(-gn.z);
+    gn.xy += float2(gn.x >= 0.0 ? -t : t, gn.y >= 0.0 ? -t : t);
+    float lenSq = dot(gn, gn);
+    return lenSq > 0.0 && isfinite(lenSq) ? gn * rsqrt(lenSq) : float3(0.0, 0.0, 1.0);
+}
+
+// A unit normal has two local degrees of freedom. Drop its largest component to avoid a singular chart.
+[ForceInline]
+public uint voxel_normal_axis(float3 normal)
+{
+    float3 a = abs(normal);
+    return a.x >= max(a.y, a.z) ? 0u : (a.y >= a.z ? 1u : 2u);
+}
+
+[ForceInline]
+public float2 voxel_normal_coords(float3 value, uint axis)
+{
+    return axis == 0u ? value.yz : (axis == 1u ? value.xz : value.xy);
+}
+
+[ForceInline]
+public float2 voxel_normal_gain(float4 response, float2 delta)
+{
+    return clamp(1.0 + float2(dot(response.xy, delta), dot(response.zw, delta)), 0.5, 2.0);
 }
 
 public struct World3DCullViewGpu

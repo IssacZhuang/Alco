@@ -8,106 +8,126 @@ namespace Alco.World3D.Test;
 
 public sealed partial class TestWorld3DPhase3
 {
-    private const int TraceSize = 4;
     private const float Unit = 1f / 8192f;
     private const float Alpha = 0.25f;
+    private static readonly Half4 UntouchedGeometry = new(-7, 2, 3, 4);
 
-    /// <summary>Checks both resolve channels against the same spatial fallback or reprojected pulse, including the previous half-resolution phase.</summary>
-    [TestCase(false)]
-    [TestCase(true)]
-    [NonParallelizable]
-    [Category("AlcoGpu")]
-    [Category("VulkanCompact")]
-    public void VulkanCompactVoxelGiResolveBlendsOnlyMatchingPreviousSurfaceTaps(bool halfResolution)
+    /// <summary>Checks full-rate demosaic history and its spatial fallback against known previous surface taps.</summary>
+    [Test, NonParallelizable, Category("AlcoGpu"), Category("VulkanCompact")]
+    public void VulkanCompactVoxelGiResolveBlendsOnlyMatchingPreviousSurfaceTaps()
     {
-        int full = halfResolution ? TraceSize * 2 : TraceSize;
+        const int size = 4;
         Vector4 minusZ = new(0, 0, -1, -3); // Normal and log2(1/8 reverse-Z).
         Vector4 plusY = new(0, 1, 0, -3);
         Vector4 currentDiffuse = DiffusePulse(1), currentSpecular = SpecularPulse(1);
-        Vector4[] historyDiffuse = new Vector4[TraceSize * TraceSize], historySpecular = new Vector4[TraceSize * TraceSize];
+        Vector4[] historyDiffuse = new Vector4[size * size], historySpecular = new Vector4[size * size];
         Vector4[] previousGeometry = new Vector4[historyDiffuse.Length];
-        for (int y = 0; y < TraceSize; ++y)
-        for (int x = 0; x < TraceSize; ++x)
+        for (int y = 0; y < size; ++y)
+        for (int x = 0; x < size; ++x)
         {
-            int i = y * TraceSize + x;
+            int i = y * size + x;
             int label = 4 + x * 4 + y * 20;
             historyDiffuse[i] = DiffusePulse(label);
             historySpecular[i] = SpecularPulse(label);
             previousGeometry[i] = minusZ;
         }
         // At y=2 the left half held a foreground occluder; the right half had a different normal at the same depth.
-        previousGeometry[2 * TraceSize] = previousGeometry[2 * TraceSize + 1] = minusZ with { W = -1 };
-        previousGeometry[2 * TraceSize + 2] = previousGeometry[2 * TraceSize + 3] = plusY;
-        previousGeometry[0] = plusY;
+        previousGeometry[2 * size] = previousGeometry[2 * size + 1] = minusZ with { W = -1 };
+        previousGeometry[2 * size + 2] = previousGeometry[2 * size + 3] = plusY;
+        // The full RGBA16F path keeps its original depth/normal gates, not the packed receiver's tighter guards.
+        // Straddle the cutoff by one FP16 ULP; the GPU's log2(depth) need not be exactly -3.
+        previousGeometry[0] = minusZ with { W = -3f - 15f / 512 };
+        previousGeometry[1] = minusZ with { W = -3f - 17f / 512 };
+        previousGeometry[2] = Tilted(0.90625f);
+        previousGeometry[3] = Tilted(0.8984375f);
+        historyDiffuse[size + 1].W = 0.9921875f;
+        historySpecular[size + 1].W = 1;
 
-        // A phase-1 receiver at trace (2,1) is full pixel (5,3); in phase 0, taps (1,1) and
-        // (2,1) sit at (3,3) and (4,3). Half a full pixel of error is observable in the history labels.
-        float[] depth = new float[full * full]; // Nonrepresentative GBuffer pixels are sky and have invalid motion.
+        float[] depth = new float[size * size];
         Half4[] normals = new Half4[depth.Length];
         Half2[] motion = new Half2[depth.Length];
         Color32[] material = new Color32[depth.Length];
-        SetReceiver(2, 1, -1, 0);                            // Moves in screen space and from 1/8 to 1/16 depth.
-        SetReceiver(1, 2, 0, 0, 0.125f, 128);               // Occluder revealed a deeper surface with the same normal.
-        SetReceiver(2, 2, 0, 0, 0.125f, 128);               // Equal depth alone does not make a history valid.
-        SetReceiver(1, 1, 0, 0, 0.125f, 128);               // Valid zero motion.
-        SetReceiver(0, 1, 0, 0, 0.125f, 0);                 // Invalid zero motion (e.g. explicit instance reset).
-        SetReceiver(3, 1, halfResolution ? 1.75f : 1, 0);   // Offscreen; clamping to the matching border tap is wrong.
-        if (halfResolution)
-        {
-            SetReceiver(0, 0, -1, 1.5f);                    // Equal weights on (0,0) rejected and (0,1) valid.
-            SetReceiver(1, 0, 1.5f, 0);                     // Equal weights on two valid taps in a one-pixel interval.
-            SetReceiver(2, 0, 0.5f, 0);                     // Equal weights on two valid taps in a three-pixel interval.
-            SetReceiver(3, 0, -6, 0.375f);                  // Only 1/8 of the footprint is valid; fall back to current.
-        }
+        SetReceiver(2, 1, -1, 0.0625f, 192); // Moves in screen space and from 1/8 to 1/16 reverse-Z.
+        SetReceiver(1, 2, 0, 0.125f, 128);   // Occluder revealed a deeper surface with the same normal.
+        SetReceiver(2, 2, 0, 0.125f, 128);   // Equal depth alone does not make a history valid.
+        SetReceiver(1, 1, 0, 0.125f, 128);   // Valid zero motion.
+        SetReceiver(0, 1, 0, 0.125f, 0);     // Invalid zero motion (e.g. explicit instance reset).
+        SetReceiver(3, 1, 1, 0.0625f, 192);  // Offscreen; clamping to the matching border tap is wrong.
+        for (int x = 0; x < size; x++) SetReceiver(x, 0, 0, 0.125f, 128);
 
-        var (diffuse, specular, geometry) = ResolveHistory(full, full, halfResolution, depth, normals, motion, material,
+        var (diffuse, specular, geometry) = ResolveHistory(size, size, false, depth, normals, motion, material,
             Enumerable.Repeat(currentDiffuse, historyDiffuse.Length).ToArray(), Enumerable.Repeat(currentSpecular, historySpecular.Length).ToArray(),
             historyDiffuse, historySpecular, previousGeometry);
-        Expect(2, 1, (halfResolution ? 2 : 1, 1));
-        Expect(1, 2); // Same normal, rejected depth.
-        Expect(2, 2); // Same depth, rejected normal.
-        Expect(1, 1, (1, 1), (0, 1), halfResolution ? 1f / 3f : 0f);
+        Expect(2, 1, (1, 1));
+        Expect(1, 2);
+        Expect(2, 2);
+        Expect(1, 1, (1, 1));
         Expect(0, 1);
         Expect(3, 1);
-        if (halfResolution)
-        {
-            Expect(0, 0, (0, 1));             // The surviving half of the footprint must be renormalized, not darkened.
-            Expect(1, 0, (1, 0), (2, 0), 0.5f);
-            Expect(2, 0, (2, 0), (3, 0), 0.5f);
-            Expect(3, 0);
-        }
-        Vector4 savedGeometry = geometry[TraceSize + 2];
+        Expect(0, 0, (0, 0)); Expect(1, 0);
+        Expect(2, 0, (2, 0)); Expect(3, 0);
+        Vector4 savedGeometry = geometry[size + 2];
         AssertVector(savedGeometry with { W = 0 }, minusZ with { W = 0 }, "Geometry stores the current surface normal");
         const float expectedLogDepth = -4f;
         float logDepthUlp = (float)Half.BitIncrement((Half)expectedLogDepth) - expectedLogDepth;
         Assert.That(savedGeometry.W, Is.EqualTo(expectedLogDepth).Within(logDepthUlp), "Geometry stores current log depth, not expected previous depth.");
-        AssertVector(geometry[3 * TraceSize + 3], Vector4.Zero, "Sky must not write valid geometry");
+        AssertVector(geometry[3 * size + 3], Vector4.Zero, "Sky must not write valid geometry");
 
-        void SetReceiver(int x, int y, float dx, float dy, float reverseDepth = 0.0625f, byte depthCode = 192)
+        static Vector4 Tilted(float cosine) => new(MathF.Sqrt(1 - cosine * cosine), 0, -cosine, -3);
+
+        void SetReceiver(int x, int y, float dx, float reverseDepth, byte depthCode)
         {
-            // These are representatives for current phase 1, not coordinates in the history textures.
-            int px = halfResolution ? 2 * x + (1 - x % 2) : x;
-            int py = halfResolution ? 2 * y + y % 2 : y;
-            int i = py * full + px;
+            int i = y * size + x;
             depth[i] = reverseDepth;
-            normals[i] = (Half4)new Vector4(0.5f, 0.5f, 0, 1);
-            motion[i] = new Half2((Half)(dx / full), (Half)(dy / full));
+            normals[i] = new Half4(0.5f, 0.5f, 0, 1);
+            motion[i] = new Half2(dx / size, 0f);
             material[i] = new Color32(0, 255, 0, depthCode);
         }
 
-        void Expect(int x, int y, (int X, int Y)? first = null, (int X, int Y)? second = null, float t = 0f)
+        void Expect(int x, int y, (int X, int Y)? tap = null)
         {
             Vector4 d = currentDiffuse, s = currentSpecular;
-            if (first is { } tap)
+            if (tap is { } previous)
             {
-                (int bx, int by) = second ?? tap;
-                int a = tap.Y * TraceSize + tap.X, b = by * TraceSize + bx;
-                d = Vector4.Lerp(Vector4.Lerp(historyDiffuse[a], historyDiffuse[b], t), currentDiffuse, Alpha);
-                s = Vector4.Lerp(Vector4.Lerp(historySpecular[a], historySpecular[b], t), currentSpecular, Alpha);
+                int i = previous.Y * size + previous.X;
+                d = Vector4.Lerp(historyDiffuse[i], currentDiffuse, Alpha);
+                s = Vector4.Lerp(historySpecular[i], currentSpecular, Alpha) with { W = currentSpecular.W };
             }
-            AssertVector(diffuse[y * TraceSize + x], d, $"Diffuse ({x},{y})");
-            AssertVector(specular[y * TraceSize + x], s, $"Specular ({x},{y})");
+            AssertVector(diffuse[y * size + x], d, $"Diffuse ({x},{y})");
+            AssertVector(specular[y * size + x], s, $"Specular ({x},{y})");
         }
+    }
+
+    /// <summary>Verifies that half-rate demosaic filters only current trace samples and leaves geometry untouched.</summary>
+    [Test, NonParallelizable, Category("AlcoGpu"), Category("VulkanCompact")]
+    public void VulkanCompactVoxelGiHalfDemosaicIsSpatialOnly()
+    {
+        // Phase 1 samples x = 1, 2, 5, 6, 9, 10, 13, 14. Valid, contrasting history is bound deliberately.
+        const int width = 16;
+        float[] depth = Enumerable.Repeat(0.125f, width).ToArray();
+        depth[5] = 0;
+        Array.Fill(depth, 0.1328125f, 10, width - 10); // Two constant planes: a 6.25% step at 9|10, with no corroborating slope.
+        Vector4 darkD = new(0, 0, 0, 0.25f), darkS = new(0, 0, 0, 0.5f);
+        Vector4 brightD = new(8, 4, 16, 0.875f), brightS = new(4, 16, 8, 0.75f);
+        Vector4[] rawD = [DiffusePulse(8), DiffusePulse(32), DiffusePulse(48), darkD, darkD, brightD, brightD, brightD];
+        Vector4[] rawS = [SpecularPulse(8), SpecularPulse(32), SpecularPulse(48), darkS, darkS, brightS, brightS, brightS];
+        var (diffuse, specular, geometry) = ResolveHistory(width, 1, true, depth,
+            Enumerable.Repeat(new Half4(0.5f, 0.5f, 0, 1), width).ToArray(), new Half2[width],
+            Enumerable.Repeat(new Color32(0, 255, 0, 128), width).ToArray(), rawD, rawS,
+            Enumerable.Repeat(DiffusePulse(64), width).ToArray(), Enumerable.Repeat(SpecularPulse(64), width).ToArray(),
+            Enumerable.Repeat(new Vector4(0, 0, -1, -3), width).ToArray());
+
+        // At x=2 the three left taps weigh 3*0.75; the center column weighs 1+2*0.75.
+        float spatialLabel = (2.25f * 8 + 2.5f * 32) / 4.75f;
+        AssertVector(diffuse[1], DiffusePulse(spatialLabel), "Half spatial diffuse");
+        AssertVector(specular[1], SpecularPulse(spatialLabel), "Half spatial specular");
+        AssertVector(diffuse[2], Vector4.UnitW, "Half sky diffuse");
+        AssertVector(specular[2], Vector4.Zero, "Half sky specular");
+        AssertVector(diffuse[4], darkD, "Diffuse on the valid black side at x=9, including visibility");
+        AssertVector(specular[4], darkS, "Specular on the valid black side at x=9, including alpha");
+        AssertVector(diffuse[5], brightD, "Diffuse on the lit side at x=10");
+        AssertVector(specular[5], brightS, "Specular on the lit side at x=10");
+        Assert.That(geometry, Is.All.EqualTo(UntouchedGeometry), "Neither surface nor sky may write geometry in half-rate demosaic.");
     }
 
     /// <summary>Checks light switches, equal-luminance color changes and lobe-specific history on stationary surfaces.</summary>
@@ -168,23 +188,31 @@ public sealed partial class TestWorld3DPhase3
         using Texture n = CreateVoxelInput(system, width, height, Format.Rgba16Float, normals);
         using Texture mv = CreateVoxelInput(system, width, height, Format.Rg16Float, motion);
         using Texture mat = CreateVoxelInput(system, width, height, Format.Rgba8Unorm, material);
-        using Texture rd = Radiance(rawD), rs = Radiance(rawS), pd = Radiance(previousD), ps = Radiance(previousS), pg = Radiance(previousGeometry);
-        using Texture resultD = CreateVoxelOutput(system, tw, th), resultS = CreateVoxelOutput(system, tw, th), resultG = CreateVoxelOutput(system, tw, th);
+        using Texture rd = Radiance(tw, th, rawD), rs = Radiance(tw, th, rawS);
+        using Texture pd = Radiance(width, height, previousD), ps = Radiance(width, height, previousS), pg = Radiance(width, height, previousGeometry);
+        using Texture resultD = CreateVoxelOutput(system, tw, th), resultS = CreateVoxelOutput(system, tw, th);
+        using Texture resultG = CreateVoxelInput(system, tw, th, Format.Rgba16Float, Enumerable.Repeat(UntouchedGeometry, tw * th).ToArray(),
+            TextureUsage.Storage | TextureUsage.TransferSource);
+        using Texture? emissive = halfResolution ? CreateVoxelInput(system, width, height, Format.Rgba16Float,
+            Enumerable.Repeat(Half4.UnitW, depth.Length).ToArray()) : null;
+        using Texture? normalResponse = halfResolution ? CreateVoxelOutput(system, tw, th) : null;
         World3DScene.VoxelDemosaicRoot root = new(GPUTextureId.FromSampled(z), GPUTextureId.FromSampled(n), GPUTextureId.FromSampled(mv), GPUTextureId.FromSampled(mat),
             GPUTextureId.FromSampled(rd), GPUTextureId.FromSampled(rs), GPUTextureId.FromSampled(pd), GPUTextureId.FromSampled(ps), GPUTextureId.FromSampled(pg),
             GPUTextureId.FromStorage(resultD), GPUTextureId.FromStorage(resultS), GPUTextureId.FromStorage(resultG),
-            (uint)tw, (uint)th, (uint)width, (uint)height, halfResolution ? 1u : 0u, 1u, Alpha);
+            (uint)tw, (uint)th, (uint)width, (uint)height, halfResolution ? 1u : 0u, 1u, Alpha,
+            GPUTextureId.FromSampled(emissive), GPUTextureId.FromStorage(normalResponse));
         DispatchVoxelTestKernel(harness, "World3DVoxelDemosaic", root, tw, th);
-        return (ReadVoxelOutput(system, resultD), ReadVoxelOutput(system, resultS), ReadVoxelOutput(system, resultG));
+        return (ReadVoxelOutput<Half4>(system, resultD), ReadVoxelOutput<Half4>(system, resultS), ReadVoxelOutput<Half4>(system, resultG));
 
-        Texture Radiance(Vector4[] pixels) => CreateVoxelInput(system, tw, th, Format.Rgba16Float, Array.ConvertAll(pixels, v => (Half4)v));
+        Texture Radiance(int w, int h, Vector4[] pixels) => CreateVoxelInput(system, w, h, Format.Rgba16Float, Array.ConvertAll(pixels, v => (Half4)v));
     }
 
-    private static Texture CreateVoxelInput<T>(RenderingSystem system, int width, int height, Format format, T[] pixels) where T : unmanaged
+    private static Texture CreateVoxelInput<T>(RenderingSystem system, int width, int height, Format format, T[] pixels,
+        TextureUsage usage = TextureUsage.Sampled) where T : unmanaged
     {
         Texture texture = system.CreateTexture(new TextureDesc
         {
-            Extent = new Extent3D((uint)width, (uint)height, 1), Format = format, Usage = TextureUsage.Sampled | TextureUsage.TransferDestination,
+            Extent = new Extent3D((uint)width, (uint)height, 1), Format = format, Usage = usage | TextureUsage.TransferDestination,
         });
         system.UploadTexture(texture, MemoryMarshal.AsBytes(pixels.AsSpan()));
         return texture;
@@ -195,17 +223,21 @@ public sealed partial class TestWorld3DPhase3
         Extent = new Extent3D((uint)width, (uint)height, 1), Format = Format.Rgba16Float, Usage = TextureUsage.Storage | TextureUsage.TransferSource,
     });
 
-    private static Half4[] ReadVoxelOutput(RenderingSystem system, Texture texture)
+    private static T[] ReadVoxelOutput<T>(RenderingSystem system, Texture texture) where T : unmanaged
     {
-        Half4[] pixels = new Half4[texture.Desc.Extent.X * texture.Desc.Extent.Y];
+        T[] pixels = new T[texture.Desc.Extent.X * texture.Desc.Extent.Y];
         system.ReadTexture(texture, MemoryMarshal.AsBytes(pixels.AsSpan()));
         return pixels;
     }
 
     private static void DispatchVoxelTestKernel<T>(SceneHarness harness, string module, in T root, int width, int height) where T : unmanaged
     {
+        var shaders = harness.System.Shaders;
+        const string common = "World3DVoxelCommon";
+        using StreamReader library = new(typeof(World3DScene).Assembly.GetManifestResourceStream(common + ".slang")!);
+        shaders.Compiler.RegisterVirtualModule(common, common + ".slang", library.ReadToEnd());
         using StreamReader source = new(typeof(World3DScene).Assembly.GetManifestResourceStream(module + ".slang")!);
-        Shader shader = harness.System.Shaders.GetShaderFromSource(module, module + ".slang", source.ReadToEnd(), ShaderKind.Compute);
+        Shader shader = shaders.GetShaderFromSource(module, module + ".slang", source.ReadToEnd(), ShaderKind.Compute);
         harness.System.FlushUploads();
         harness.Context.BeginFrame();
         harness.Context.Barrier(Stage.Transfer, Access.TransferWrite, Stage.Compute, Access.ShaderRead | Access.ShaderWrite);

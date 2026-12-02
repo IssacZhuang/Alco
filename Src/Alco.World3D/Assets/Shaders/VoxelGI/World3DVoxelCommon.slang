@@ -2,6 +2,7 @@
 module World3DVoxelCommon;
 
 import Core;
+import World3DSceneData;
 import World3DShadowSample;
 
 public static const uint WORLD3D_VOXEL_CASCADE_COUNT = 4u;
@@ -121,6 +122,154 @@ public struct World3DVoxelFrameGpu
     public uint Reserved0;
     public uint Reserved1;
 };
+
+bool voxel_depth_matches(Texture2D<float> depthTex, int2 p, int2 size, float expected, float tolerance)
+{
+    if (expected <= 0.0 || any(p < 0) || any(p >= size))
+        return false;
+    float depth = depthTex.Load(int3(p, 0));
+    return depth > 0.0 && abs(depth - expected) <= tolerance;
+}
+
+// Rasterized reverse-Z is affine on a triangle. A third pixel must corroborate a steep slope;
+// accepting a depth step here would bake foreign light into even a correctly reprojected receiver.
+public bool voxel_same_surface_depth(Texture2D<float> depthTex, int2 size, int2 center, int2 tap, float centerDepth, float tapDepth)
+{
+    float tolerance = min(centerDepth, tapDepth) * 0.01;
+    float dz = tapDepth - centerDepth;
+    if (abs(dz) <= tolerance)
+        return true;
+    int2 delta = tap - center;
+    int2 extent = abs(delta);
+    int span = max(extent.x, extent.y);
+    if (span > 1 && (extent.x == 0 || extent.y == 0 || extent.x == extent.y))
+    {
+        float t = rcp(float(span));
+        return voxel_depth_matches(depthTex, center + clamp(delta, int2(-1), int2(1)), size, centerDepth + dz * t, tolerance * t);
+    }
+    return voxel_depth_matches(depthTex, center - delta, size, centerDepth - dz, tolerance)
+        || voxel_depth_matches(depthTex, tap + delta, size, tapDepth + dz, tolerance);
+}
+
+public struct VoxelHistoryTextures
+{
+    public GPUTextureId Motion;
+    public GPUTextureId Material;
+    public GPUTextureId Diffuse;
+    public GPUTextureId Specular;
+    public GPUTextureId Geometry;
+};
+
+public struct VoxelHistorySample
+{
+    public float4 diffuse;
+    public float4 specular;
+    public float roughness;
+    public uint carriedFrames;
+};
+
+// RGBA8 receiver history: octahedral shading normal, 14-bit log depth at 1/128 stop,
+// and the number of consecutive phases carried on incomplete support. Depth code zero is never reusable.
+public float4 voxel_pack_receiver(float3 normal, float logDepth, uint carriedFrames)
+{
+    uint code = uint(round(max(0.0, -logDepth) * 128.0)) + 1u;
+    if (code > 0x3fffu)
+        return float4(0.0);
+    return float4(encodeGeometryNormal(normal), float2(code & 255u, (code >> 8u) | (carriedFrames << 6u)) / 255.0);
+}
+
+public bool voxel_try_sample_history(VoxelHistoryTextures tex, uint2 receiver, uint2 size, float logDepth,
+    float3 normal, bool packedGeometry, uint maxCarried, out VoxelHistorySample history)
+{
+    history = (VoxelHistorySample)0;
+    int3 p = int3(receiver, 0);
+    float4 material = gpu_texture<Texture2D<float4>>(tex.Material.index).Load(p);
+    history.roughness = material.g;
+    float expected;
+    if (!world3d_try_previous_log_depth(material.a, logDepth, expected))
+        return false;
+
+    float2 motion = gpu_texture<Texture2D<float2>>(tex.Motion.index).Load(p);
+    float2 pixel = float2(receiver) + motion * float2(size);
+    if (!(all(pixel >= -0.5) && all(pixel < float2(size) - 0.5)))
+        return false;
+    int2 base = int2(floor(pixel));
+    float2 fraction = frac(pixel);
+    float sum = 0.0;
+    [unroll]
+    for (int y = 0; y < 2; ++y)
+    {
+        [unroll]
+        for (int x = 0; x < 2; ++x)
+        {
+            float w = (x == 0 ? 1.0 - fraction.x : fraction.x) * (y == 0 ? 1.0 - fraction.y : fraction.y);
+            if (w <= 0.0)
+                continue;
+            int3 tap = int3(clamp(base + int2(x, y), int2(0), int2(size) - 1), 0);
+            float4 geometry = gpu_texture<Texture2D<float4>>(tex.Geometry.index).Load(tap);
+            uint age = 0u;
+            if (packedGeometry)
+            {
+                uint2 bytes = uint2(round(geometry.zw * 255.0));
+                uint code = bytes.x | ((bytes.y & 63u) << 8u);
+                age = bytes.y >> 6u;
+                if (code == 0u || age > maxCarried)
+                    continue;
+                float z = -float(code - 1u) / 128.0;
+                // Account for rounding without expanding the original depth or normal acceptance cone.
+                if (!(abs(z - expected) <= 0.03125 - 0.5 / 128.0 && dot(decodeGeometryNormal(geometry.xy), normal) >= 0.908))
+                    continue;
+            }
+            else if (!(abs(geometry.w - expected) <= 0.03125 && dot(geometry.xyz, normal) >= 0.9))
+                continue;
+            history.diffuse += gpu_texture<Texture2D<float4>>(tex.Diffuse.index).Load(tap) * w;
+            history.specular += gpu_texture<Texture2D<float4>>(tex.Specular.index).Load(tap) * w;
+            history.carriedFrames = max(history.carriedFrames, age);
+            sum += w;
+        }
+    }
+    if (sum < 0.25)
+        return false;
+    history.diffuse /= sum;
+    history.specular /= sum;
+    return true;
+}
+
+float lightingHistoryConfidence(float3 history, float3 current, float3 neighborhoodMin, float3 neighborhoodMax)
+{
+    // Only radiance outside the current surface's neighborhood is evidence of a lighting change.
+    float3 excess = abs(history - clamp(history, neighborhoodMin, neighborhoodMax));
+    float3 peak = max(current, history);
+    float relativeChange = max(excess.r, max(excess.g, excess.b)) / max(0.08, max(peak.r, max(peak.g, peak.b)));
+    return 1.0 - smoothstep(0.12, 0.60, relativeChange);
+}
+
+public float voxel_specular_horizon(float3 reflection, float3 geometryNormal)
+{
+    float h = saturate(1.0 + 1.3 * dot(reflection, geometryNormal));
+    return h * h;
+}
+
+public float voxel_specular_retention(float keep, float roughness)
+{
+    // Cubing retention gives polished reflections three times the convergence rate at any frame interval.
+    return lerp(keep * keep * keep, keep, smoothstep(0.12, 0.65, roughness));
+}
+
+public void voxel_blend_history(VoxelHistorySample h, float alpha, float4 minD, float4 maxD, float4 minS, float4 maxS,
+    inout float4 diffuse, inout float4 specular)
+{
+    float keep = 1.0 - alpha;
+    float diffuseKeep = keep * lightingHistoryConfidence(h.diffuse.rgb, diffuse.rgb, minD.rgb, maxD.rgb);
+    float specularKeep = voxel_specular_retention(keep, h.roughness)
+        * lightingHistoryConfidence(h.specular.rgb, specular.rgb, minS.rgb, maxS.rgb);
+    float4 padD = max(abs(maxD - minD) * 0.35, float4(0.015));
+    float3 padS = max(abs(maxS.rgb - minS.rgb) * 0.35, float3(0.015));
+    float4 d = clamp(h.diffuse, minD - padD, maxD + padD);
+    float3 s = clamp(h.specular.rgb, minS.rgb - padS, maxS.rgb + padS);
+    diffuse = lerp(diffuse, d, float4(float3(diffuseKeep), keep));
+    specular.rgb = lerp(specular.rgb, s, specularKeep);
+}
 
 // PoolState byte/uint layout (12 uints = 48 bytes):
 // [0] StaticFreeTop
