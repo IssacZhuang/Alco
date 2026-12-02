@@ -17,6 +17,7 @@ public sealed class EditorRegistry
         Menus = new MenuRegistry();
         Panels = new PanelRegistry();
         Windows = new WindowRegistry();
+        Modes = new EditorModeRegistry();
         AssetTemplates = new AssetTemplateRegistry();
         MetaTypes = new MetaTypeRegistry();
         AgentTools = new AgentToolRegistry();
@@ -36,6 +37,9 @@ public sealed class EditorRegistry
 
     /// <summary>The dockable windows hosted by the tabbed workspace.</summary>
     public WindowRegistry Windows { get; }
+
+    /// <summary>The top-level workspace modes shown as entry cards on the editor home screen.</summary>
+    public EditorModeRegistry Modes { get; }
 
     /// <summary>The legacy floating panels, drawn outside the workspace.</summary>
     public PanelRegistry Panels { get; }

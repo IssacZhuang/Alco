@@ -39,13 +39,14 @@ public sealed class BuiltInEditorModule : IEditorModule
         {
             Shortcut = "Ctrl+S",
             IsEnabled = () => registry.Services.Get<EditorSystem>().Documents.ActiveDocument is { IsDirty: true, IsReadOnly: false },
+            IsVisible = () => registry.Services.Get<EditorSystem>().ActiveMode?.Id == EditorSystem.AssetEditorModeId,
         });
-        registry.Menus.AddItem("File/Exit", new EditorMenuItem(() => context.Engine.Stop())
-        {
-            Shortcut = "Esc",
-        });
+        registry.Menus.AddItem("File/Exit", new EditorMenuItem(
+            () => registry.Services.Get<EditorSystem>().RequestExit()));
         registry.Menus.AddItem(EditorSystem.WindowMenuTitle + "/Reset Layout", new EditorMenuItem(
             () => registry.Services.Get<EditorSystem>().RequestResetLayout()));
+
+        registry.Modes.Register(new AssetEditorMode(() => registry.Services.Get<EditorSystem>()));
 
         registry.Windows.Register(new EditorWindow(EditorSystem.AssetDocumentWindowId, "Asset Document",
             _ => registry.Services.Get<EditorSystem>().Documents.DrawDocuments()));

@@ -10,16 +10,18 @@ public sealed class ProjectOpener
 {
     private readonly EditorContext _context;
     private readonly DocumentManager _documents;
+    private readonly Func<bool, string?>? _prepareProjectSwitch;
     private readonly List<IFileSource> _mountedSources = new();
 
     /// <summary>
     /// Creates the opener and mounts the editor's initial project onto the asset
     /// system.
     /// </summary>
-    public ProjectOpener(EditorContext context, DocumentManager documents)
+    public ProjectOpener(EditorContext context, DocumentManager documents, Func<bool, string?>? prepareProjectSwitch = null)
     {
         _context = context;
         _documents = documents;
+        _prepareProjectSwitch = prepareProjectSwitch;
         _mountedSources.AddRange(ProjectAssetMount.Mount(context.Project, context.AssetSystem));
     }
 
@@ -48,6 +50,16 @@ public sealed class ProjectOpener
         {
             error = string.Empty;
             return true;
+        }
+
+        if (_prepareProjectSwitch != null)
+        {
+            string? modeError = _prepareProjectSwitch(discardUnsaved);
+            if (!string.IsNullOrEmpty(modeError))
+            {
+                error = modeError;
+                return false;
+            }
         }
 
         if (!_documents.CloseAll(discardUnsaved))

@@ -24,6 +24,10 @@ public sealed class EditorApiHost : BaseEngineSystem
 
         List<object> toolInstances = new() { new EditorBaseTools(engine, editorSystem) };
         toolInstances.AddRange(editorSystem.Registry.AgentTools.ToolInstances);
+        foreach (Extensibility.IEditorMode mode in editorSystem.Modes)
+        {
+            toolInstances.AddRange(mode.CreateAgentTools());
+        }
         _host = new AgentControlHost(engine, new AgentControlOptions
         {
             ToolInstances = toolInstances,

@@ -159,6 +159,56 @@ public sealed class EditorBaseTools
         return "layout reset scheduled";
     }
 
+    /// <summary>Lists all registered top-level workspace modes and which one is active.</summary>
+    [AgentFunction]
+    [Description("Lists all registered workspace modes (e.g. Asset Editor, Weapon Attachment Editor, Weapon Stat Editor), marking the active mode or '(home)' when on the card launcher.")]
+    public string ListEditorModes()
+    {
+        var builder = new StringBuilder();
+        Extensibility.IEditorMode? active = _editor.ActiveMode;
+        builder.Append("active: ").Append(active?.Id ?? "(home)").Append('\n');
+        IReadOnlyList<Extensibility.IEditorMode> modes = _editor.Modes;
+        for (int i = 0; i < modes.Count; i++)
+        {
+            Extensibility.IEditorMode mode = modes[i];
+            builder.Append(ReferenceEquals(mode, active) ? "* " : "  ")
+                .Append(mode.Id)
+                .Append(" — ")
+                .Append(mode.Title);
+            if (mode.HasUnsavedChanges)
+            {
+                builder.Append(" (dirty)");
+            }
+            builder.Append('\n');
+        }
+        return builder.ToString();
+    }
+
+    /// <summary>Switches to a registered workspace mode by ID.</summary>
+    [AgentFunction]
+    [Description("Opens a registered workspace mode by its ID (see ListEditorModes). Preserves in-memory state of other modes.")]
+    public string OpenEditorMode(
+        [Description("Mode ID to activate, e.g. 'alco.asset-editor'.")] string modeId)
+    {
+        if (string.IsNullOrWhiteSpace(modeId))
+        {
+            return "error: modeId is empty.";
+        }
+
+        return _editor.TryEnterMode(modeId, out string error)
+            ? $"opened mode: {modeId}"
+            : $"error: {error}";
+    }
+
+    /// <summary>Returns the editor shell to the card-based home hub.</summary>
+    [AgentFunction]
+    [Description("Returns the editor shell to the card-based home launcher without discarding unsaved changes.")]
+    public string ReturnToHome()
+    {
+        _editor.ReturnToHome();
+        return "returned to home";
+    }
+
     /// <summary>Switches projects when loading and unsaved-document checks succeed.</summary>
     [AgentFunction]
     [Description("Opens a different Alco project in the editor, replacing the currently open one: all open asset documents are closed, the project's asset roots are remounted, and ListAssets/GetProjectInfo afterwards reflect the new project.")]
