@@ -220,7 +220,7 @@ public bool voxel_try_sample_history(VoxelHistoryTextures tex, uint2 receiver, u
                 if (!(abs(z - expected) <= 0.03125 - 0.5 / 128.0 && dot(decodeGeometryNormal(geometry.xy), normal) >= 0.908))
                     continue;
             }
-            else if (!(abs(geometry.w - expected) <= 0.03125 && dot(geometry.xyz, normal) >= 0.9))
+            else if (!world3d_history_geometry_matches(geometry.w, expected, geometry.xyz, normal))
                 continue;
             history.diffuse += gpu_texture<Texture2D<float4>>(tex.Diffuse.index).Load(tap) * w;
             history.specular += gpu_texture<Texture2D<float4>>(tex.Specular.index).Load(tap) * w;

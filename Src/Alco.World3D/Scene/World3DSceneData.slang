@@ -74,6 +74,29 @@ public bool world3d_try_previous_log_depth(float encoded, float currentLogDepth,
     return code > 0.0;
 }
 
+public bool world3d_history_geometry_matches(float logDepth, float expectedLogDepth, float3 normal, float3 expectedNormal)
+{
+    return abs(logDepth - expectedLogDepth) <= 0.03125 && dot(normal, expectedNormal) >= 0.9;
+}
+
+// SSR samples one actual G-buffer pixel per trace texel. The last pixel is represented on odd and even viewports.
+public struct SsrTraceGrid
+{
+    public int2 stride;
+    public int2 origin;
+
+    public int2 receiver(int2 tracePixel) { return origin + tracePixel * stride; }
+    public float2 tracePosition(float2 fullPixel) { return (fullPixel - float2(origin)) / float2(stride); }
+};
+
+public SsrTraceGrid ssr_trace_grid(int2 fullSize, int2 traceSize)
+{
+    SsrTraceGrid grid;
+    grid.stride = int2(fullSize.x == traceSize.x ? 1 : 2, fullSize.y == traceSize.y ? 1 : 2);
+    grid.origin = fullSize - 1 - (traceSize - 1) * grid.stride;
+    return grid;
+}
+
 /// Returns the full-resolution pixel represented by a voxel GI trace texel in the given frame.
 [ForceInline]
 public uint2 voxel_trace_coord_to_full_pixel(uint2 traceCoord, uint frameIndex, uint halfRes, uint2 fullSize)

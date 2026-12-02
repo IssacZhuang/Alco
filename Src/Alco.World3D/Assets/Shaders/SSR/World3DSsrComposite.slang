@@ -62,16 +62,16 @@ float4 sampleBilateralSsr(
     World3DView view,
     uint2 traceDims,
     int2 fullDims,
-    float2 uv,
+    int2 fullPixel,
     float3 centerNormal,
     float centerDepth,
     float roughness)
 {
     float centerLinearZ = view.EyeLocalNear.w / max(centerDepth, 1e-6);
-    float2 tracePos = uv * float2(traceDims) - float2(0.5);
+    SsrTraceGrid grid = ssr_trace_grid(fullDims, int2(traceDims));
+    float2 tracePos = grid.tracePosition(float2(fullPixel));
     int2 baseCoord = int2(floor(tracePos));
     int2 maxTrace = int2(traceDims) - int2(1, 1);
-    int2 maxFull = fullDims - int2(1, 1);
     float normExp = lerp(8.0, 2.0, saturate(roughness * 1.8));
     float depthTol = max(centerLinearZ * 0.1, 0.25);
 
@@ -87,8 +87,7 @@ float4 sampleBilateralSsr(
         for (int dx = 0; dx <= 1; ++dx)
         {
             int2 tc = clamp(baseCoord + int2(dx, dy), int2(0, 0), maxTrace);
-            float2 tcUv = (float2(tc) + 0.5) / float2(traceDims);
-            int2 fullCoord = clamp(int2(tcUv * float2(fullDims)), int2(0, 0), maxFull);
+            int2 fullCoord = grid.receiver(tc);
             float td = depthTex.Load(int3(fullCoord, 0));
             if (td <= 0.0)
                 continue;
@@ -115,7 +114,7 @@ float4 sampleBilateralSsr(
 
     float conf = confWeight > 1e-5
         ? confAccum / confWeight
-        : ssrTex.SampleLevel(shared_sampler_linear_clamp(), uv, 0.0).a;
+        : ssrTex.SampleLevel(shared_sampler_linear_clamp(), (tracePos + 0.5) / float2(traceDims), 0.0).a;
     float3 rgb = rgbWeight > 1e-5 ? ssrFromTonemap(rgbTmAccum / rgbWeight) : float3(0.0);
     return float4(rgb, saturate(conf));
 }
@@ -155,7 +154,7 @@ public void csMain(uint3 id : SV_DispatchThreadID)
     float2 uv = (float2(id.xy) + 0.5) * view.ViewportSizeInvSize.zw;
 
     float4 ssr = root.HalfResolution != 0u
-        ? sampleBilateralSsr(ssrTex, normalTex, depthTex, view, uint2(root.TraceWidth, root.TraceHeight), int2(fullDims), uv, n, depth, roughness)
+        ? sampleBilateralSsr(ssrTex, normalTex, depthTex, view, uint2(root.TraceWidth, root.TraceHeight), int2(fullDims), int2(id.xy), n, depth, roughness)
         : ssrTex.Load(int3(id.xy, 0));
 
     float roughFade = 1.0 - smoothstep(root.MaxRoughness * 0.45, root.MaxRoughness, roughness);

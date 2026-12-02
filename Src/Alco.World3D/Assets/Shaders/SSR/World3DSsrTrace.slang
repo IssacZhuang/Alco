@@ -50,8 +50,9 @@ public void csMain(uint3 id : SV_DispatchThreadID)
     uint2 fullDims = max(uint2(view.ViewportSizeInvSize.xy), uint2(1u));
     int2 maxFull = int2(fullDims) - int2(1, 1);
 
-    float2 uv = (float2(id.xy) + 0.5) / float2(float(traceW), float(traceH));
-    int2 fullCoord = clamp(int2(uv * float2(fullDims)), int2(0, 0), maxFull);
+    SsrTraceGrid grid = ssr_trace_grid(int2(fullDims), int2(traceW, traceH));
+    int2 fullCoord = grid.receiver(int2(id.xy));
+    float2 uv = (float2(fullCoord) + 0.5) * view.ViewportSizeInvSize.zw;
 
     Texture2D<float> depthTex = gpu_texture<Texture2D<float>>(root.DepthTex.index);
     float depth = depthTex.Load(int3(fullCoord, 0));

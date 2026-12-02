@@ -78,7 +78,7 @@ public sealed class ValidateShader
         ("World3DSsrBlueNoise", 20u),
         ("World3DSsrColorMip", 32u),
         ("World3DSsrTrace", 96u),
-        ("World3DSsrResolve", 52u),
+        ("World3DSsrResolve", 64u),
         ("World3DSsrComposite", 80u),
     ];
 

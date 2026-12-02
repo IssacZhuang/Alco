@@ -205,10 +205,10 @@ public sealed class World3DSsrSettings
 }
 
 /// <summary>Reports recorded Hi-Z SSR telemetry for the latest frame.</summary>
-/// <param name="Enabled">True when SSR executed in the recorded frame.</param>
+/// <param name="Enabled">True when the graph recorded the SSR resolve dispatch.</param>
 /// <param name="TraceExtent">Dimensions of the trace and resolve buffers.</param>
 /// <param name="MaxSteps">Effective maximum hierarchical Hi-Z steps per ray.</param>
-/// <param name="TemporalHistoryValid">True when the temporal SSR history buffer was valid and reprojected.</param>
+/// <param name="TemporalHistoryValid">True when resolve could use the preceding frame's submitted color and geometry histories; individual samples can still be rejected.</param>
 /// <param name="HiZActive">True when Phase 2 Hi-Z pyramid acceleration was active for tracing.</param>
 public readonly record struct World3DSsrStats(
     bool Enabled,

@@ -35,6 +35,7 @@ public sealed class TestWorld3DPhase4
     private static readonly Vector3 s_boxMax = new(1f, 1f, 1f);
     private static readonly VertexPBR[] s_boxVertices = CreateBoxVertices();
     private static readonly uint[] s_boxIndices = CreateBoxIndices();
+    private static readonly World3DCamera s_ssrStripeCamera = new(new World3DPosition(0, 0, 2), Quaternion.Identity, MathF.PI / 2, 0.125f);
 
     /// <summary>Compiles all Phase 4 compute/graphics shaders and composed forward ISurface variants across every backend target.</summary>
     [TestCase(ShaderTarget.Spirv)]
@@ -111,7 +112,7 @@ public sealed class TestWorld3DPhase4
             ("World3DSsrBlueNoise", 20),
             ("World3DSsrColorMip", 32),
             ("World3DSsrTrace", 96),
-            ("World3DSsrResolve", 52),
+            ("World3DSsrResolve", 64),
             ("World3DSsrComposite", 80),
         ];
         foreach ((string module, uint rootBytes) in kernels)
@@ -610,6 +611,253 @@ public sealed class TestWorld3DPhase4
         byte[] cutoffConfPx = ReadPixels(h.System, output, 256);
         double cutoffFloorConf = AverageRegionLuma(cutoffConfPx, 256, 70, 186, 155, 220);
         Assert.That(cutoffFloorConf, Is.LessThan(2.0), "Surfaces above custom MaxRoughness must have zero SSR confidence.");
+    }
+
+    /// <summary>Checks that stationary mirrors reproject to themselves and that a moving reflected stripe does not drag its old image.</summary>
+    /// <param name="wallTravel">Vertical travel of the striped wall in meters.</param>
+    /// <param name="cameraTravel">Vertical travel of the camera in meters.</param>
+    /// <param name="halfResolution">Whether to trace and resolve at the default half resolution.</param>
+    [TestCase(0f, 0f, false), TestCase(0.5f, 0f, false), TestCase(0f, 0.5f, false), TestCase(0f, 0.5f, true)]
+    [NonParallelizable, Category("AlcoGpu"), Category("VulkanCompact")]
+    public void VulkanCompact_SsrTemporal_MirrorImageTracksTheReflectedTarget(float wallTravel, float cameraTravel, bool halfResolution)
+    {
+        const int size = 192;
+        var spatial = Render(0f);
+        var temporal = Render(0.96f);
+        double[] old = GreenProfile(spatial.Seed), current = GreenProfile(spatial.Moved), resolved = GreenProfile(temporal.Moved);
+        Assert.That(old.Max() - old.Min(), Is.GreaterThan(90), "The mirror must resolve individual horizontal bands.");
+        bool stationary = wallTravel == 0 && cameraTravel == 0;
+        if (!stationary)
+        {
+            // The virtual wall is at X=12, so raising either the camera or the real wall moves the reflection DOWN four rows.
+            // The nearer floor has different camera parallax; the real stripe moves UP when the wall rises.
+            Assert.That(old.Zip(current, (a, b) => Math.Abs(a - b)).Average(), Is.GreaterThan(45));
+            Assert.That(old.Zip(current.Skip(4), (a, b) => Math.Abs(a - b)).Average(), Is.LessThan(7), "Check the independently predicted virtual-image displacement.");
+        }
+        double error = current.Zip(resolved, (a, b) => Math.Abs(a - b)).Max();
+        Assert.That(error, Is.LessThanOrEqualTo(stationary ? 2 : 9),
+            "Temporal resolve must not move a stripe edge away from the spatial-only reflection at the identical pose and frame.");
+        // The old red/blue tag only fits through the moment clamp on a stripe slope. Green carries no tag.
+        int[] slopes = Enumerable.Range(1, current.Length - 2).Where(i => Math.Abs(current[i + 1] - current[i - 1]) > 50).ToArray();
+        Assert.That(slopes.Length, Is.GreaterThan(8));
+        double tint = slopes.Average(i => Chroma(temporal.Moved, 126 + i) - Chroma(spatial.Moved, 126 + i));
+        TestContext.Out.WriteLine($"mirror: peak green error={error:F2}, retained R-B={tint:F2}");
+        Assert.That(tint, Is.GreaterThan(5), "A valid mirror footprint must carry history from the virtual stripe, not just reject history.");
+
+        (byte[] Seed, byte[] Moved) Render(float blend)
+        {
+            using SceneHarness h = new(GraphicsBackend.VulkanCompact);
+            using Texture output = h.CreateOutput(size, size);
+            var (floor, wall, bands) = CreateSsrStripeScene(h, 0.025f);
+            h.Scene.Ssr.HalfResolution = halfResolution;
+            // Compensate linear blue for red using Rec.709 weights so green and the resolve's luma remain unchanged.
+            Vector3 tag = new(1.2f, 1f, 1f - 0.2f * 0.2126f / 0.0722f);
+            Assert.That(h.Scene.TryUpdateMaterial(wall.Material, bands with { Emissive = bands.Emissive * tag }), Is.True);
+            AddSsrInstance(h.Scene, floor);
+            WorldInstanceHandle target = AddSsrInstance(h.Scene, wall);
+            World3DCamera camera = s_ssrStripeCamera;
+            h.SubmitFrame(output, camera);
+            h.SubmitFrame(output, camera);
+            byte[] seed = ReadPixels(h.System, output, size);
+            Assert.That(h.Scene.TryUpdateMaterial(wall.Material, bands), Is.True);
+            wall = wall with { Transform = wall.Transform with { Position = wall.Transform.Position with { Z = 4 + wallTravel } } };
+            Assert.That(h.Scene.TryUpdateInstance(target, wall), Is.True);
+            h.Scene.Ssr.TemporalBlend = blend;
+            h.SubmitFrame(output, camera with { Eye = camera.Eye with { Z = 2 + cameraTravel } });
+            Assert.That(h.Scene.LastRecordedSsr.TemporalHistoryValid, Is.True);
+            return (seed, ReadPixels(h.System, output, size));
+        }
+
+        static double[] GreenProfile(byte[] pixels) => Enumerable.Range(126, 44)
+            .Select(y => AverageRegionRgb(pixels, size, 64, 128, y, y + 1).G).ToArray();
+
+        static double Chroma(byte[] pixels, int y)
+        {
+            (double red, _, double blue) = AverageRegionRgb(pixels, size, 64, 128, y, y + 1);
+            return red - blue;
+        }
+    }
+
+    /// <summary>Checks that a rough moving receiver can retain its own radiance but an explicitly reset instance cannot.</summary>
+    [Test, NonParallelizable, Category("AlcoGpu"), Category("VulkanCompact")]
+    public void VulkanCompact_SsrTemporal_HistoryFollowsTheMovingReceiver()
+    {
+        const int size = 192;
+        byte[] spatial = Render(0f, false), moved = Render(0.96f, false), reset = Render(0.96f, true);
+        double retained = 0, resetError = 0;
+        int count = 0;
+        for (int y = 126; y < 159; ++y)
+        for (int x = 116; x < 128; ++x)
+        {
+            int i = (y * size + x) * 4;
+            if (spatial[i] < 35 || spatial[i] > 150) continue;
+            retained += moved[i] - spatial[i];
+            resetError += Math.Abs(reset[i] - spatial[i]);
+            ++count;
+        }
+        TestContext.Out.WriteLine($"receiver: n={count}, retained={retained / count:F2}, reset={resetError / count:F2}");
+        Assert.That(count, Is.GreaterThan(80), "Probe the actual resolved stripe slopes, where the neighborhood clamp admits a pulse.");
+        Assert.That(retained / count, Is.GreaterThan(4), "The moving receiver must fetch its pulse from the old screen location, not the old sky at its destination.");
+        Assert.That(resetError / count, Is.LessThanOrEqualTo(1), "A reset receiver must not sample any old pulse.");
+
+        byte[] Render(float blend, bool resetMotion)
+        {
+            using SceneHarness h = new(GraphicsBackend.VulkanCompact);
+            using Texture output = h.CreateOutput(size, size);
+            var (floor, wall, bands) = CreateSsrStripeScene(h, 0.32f);
+            floor = floor with { Transform = floor.Transform with { Position = new World3DPosition(6, -1.25, -0.125), Scale = new Vector3(5.5f, 1.1f, 0.125f) } };
+            WorldInstanceHandle mirror = AddSsrInstance(h.Scene, floor);
+            AddSsrInstance(h.Scene, wall);
+            World3DCamera camera = s_ssrStripeCamera;
+            h.SubmitFrame(output, camera);
+            h.SubmitFrame(output, camera);
+            Assert.That(h.Scene.TryUpdateMaterial(wall.Material, bands with { Emissive = bands.Emissive * 0.6f }), Is.True);
+            floor = floor with { Transform = floor.Transform with { Position = floor.Transform.Position with { Y = 1.25 } } };
+            Assert.That(h.Scene.TryUpdateInstance(mirror, floor, resetMotionHistory: resetMotion), Is.True);
+            h.Scene.Ssr.TemporalBlend = blend;
+            h.SubmitFrame(output, camera);
+            Assert.That(h.Scene.LastRecordedSsr.TemporalHistoryValid, Is.True);
+            return ReadPixels(h.System, output, size);
+        }
+    }
+
+    /// <summary>Checks history taps that straddle a departed shelf, using independently tagged glossy and matte prior frames.</summary>
+    /// <param name="normalOnly">Whether the shelf differs from the backing floor only in normal, not in depth.</param>
+    [TestCase(false), TestCase(true)]
+    [NonParallelizable, Category("AlcoGpu"), Category("VulkanCompact")]
+    public void VulkanCompact_SsrTemporal_RejectsForeignBilinearTaps(bool normalOnly)
+    {
+        const int size = 192;
+        var glossy = Render(0.32f);
+        var matte = Render(1f);
+        double seedDifference = 0, interiorLeak = 0, edgeLeak = 0;
+        for (int y = 128; y < 156; ++y)
+        {
+            seedDifference += Diff(glossy.Seed, matte.Seed, 92, y);
+            interiorLeak = Math.Max(interiorLeak, Diff(glossy.Revealed, matte.Revealed, 92, y));
+            edgeLeak = Math.Max(edgeLeak, Diff(glossy.Revealed, matte.Revealed, 96, y));
+        }
+        TestContext.Out.WriteLine($"shelf: normalOnly={normalOnly}, seed={seedDifference / 28:F2}, interior={interiorLeak:F2}, edge={edgeLeak:F2}");
+        Assert.That(seedDifference / 28, Is.GreaterThan(30), "The two previous shelves must carry distinct reflection histories.");
+        Assert.Multiple(() =>
+        {
+            Assert.That(interiorLeak, Is.LessThanOrEqualTo(2), "A newly exposed floor pixel must not inherit either foreground tag.");
+            Assert.That(edgeLeak, Is.LessThanOrEqualTo(3), "The nearest history tap belongs to the floor but its left neighbor belongs to the shelf.");
+        });
+
+        static int Diff(byte[] a, byte[] b, int x, int y) => Math.Abs(a[(y * size + x) * 4] - b[(y * size + x) * 4]);
+
+        (byte[] Seed, byte[] Revealed) Render(float shelfRoughness)
+        {
+            using SceneHarness h = new(GraphicsBackend.VulkanCompact);
+            using Texture output = h.CreateOutput(size, size);
+            World3DScene scene = h.Scene;
+            var (floor, wall, _) = CreateSsrStripeScene(h, 0.32f);
+            AddSsrInstance(scene, floor);
+            AddSsrInstance(scene, wall);
+            // Tilted authored normals redirect the coplanar shelf's rays into this side wall; the floor sees the bands ahead.
+            Assert.That(scene.TryRegisterMaterial(new World3DMaterialDesc { Roughness = 1, Emissive = new Vector3(0.7f) }, out var side), Is.True);
+            AddSsrInstance(scene, wall with { Material = side, Transform = new World3DTransform(new World3DPosition(6, 2.5, 2), Quaternion.Identity, new Vector3(5.5f, 0.125f, 2)) });
+            Assert.That(scene.TryRegisterMaterial(new World3DMaterialDesc { Roughness = shelfRoughness }, out var material), Is.True);
+            Vector3 n = normalOnly ? Vector3.Normalize(new Vector3(-0.42f, 0.78f, 0.46f)) : Vector3.UnitZ;
+            VertexPBR[] quad = [new(new Vector3(0.25f, -8, 0), n, Vector2.Zero), new(new Vector3(11, -8, 0), n, Vector2.UnitX),
+                new(new Vector3(11, 0, 0), n, Vector2.One), new(new Vector3(0.25f, 0, 0), n, Vector2.UnitY)];
+            Assert.That(scene.TryRegisterGeometry(new Vector3(0.25f, -8, 0), new Vector3(11, 0, 0), out var shelfGeometry), Is.True);
+            Assert.That(scene.TryQueueGeometryLod(shelfGeometry, 0, quad, [0, 1, 2, 0, 2, 3]), Is.True);
+            WorldInstanceHandle shelf = AddSsrInstance(scene, floor with { Geometry = shelfGeometry, Material = material, Transform = TransformAt(0, 0, normalOnly ? 0.001 : 0.75) });
+            World3DCamera camera = s_ssrStripeCamera;
+            h.SubmitFrame(output, camera);
+            h.SubmitFrame(output, camera);
+            byte[] seed = ReadPixels(h.System, output, size);
+            Assert.That(scene.TryRemoveInstance(shelf), Is.True);
+            scene.Ssr.TemporalBlend = 0.96f;
+            // The shelf ends at x=95. At current x=96 the footprint moves 0.25..0.47 pixels left: nearest is always floor.
+            h.SubmitFrame(output, camera with { Eye = camera.Eye with { Y = -1.0 / 64 } });
+            Assert.That(scene.LastRecordedSsr.TemporalHistoryValid, Is.True);
+            return (seed, ReadPixels(h.System, output, size));
+        }
+    }
+
+    /// <summary>Checks SSR only reuses the preceding submitted resolve at a matching camera history and full viewport.</summary>
+    [Test, NonParallelizable, Category("AlcoGpu"), Category("VulkanCompact")]
+    public void VulkanCompact_SsrTemporal_CutSkippedResolveAndViewportRestartHistory()
+    {
+        using SceneHarness h = new(GraphicsBackend.VulkanCompact);
+        using Texture odd = h.CreateOutput(95, 95);
+        using Texture even = h.CreateOutput(96, 96);
+        World3DScene scene = h.Scene;
+        var (floor, wall, _) = CreateSsrStripeScene(h, 0.025f);
+        AddSsrInstance(scene, floor);
+        AddSsrInstance(scene, wall);
+        scene.Ssr.TemporalBlend = 0.96f;
+        scene.Ssr.HalfResolution = true;
+        World3DCamera camera = s_ssrStripeCamera;
+        AssertColdThenWarm(odd, "first world frame");
+        scene.ResetMotionVectorHistory();
+        AssertColdThenWarm(odd, "explicit camera cut");
+        AssertColdThenWarm(even, "full viewport changed, despite identical 48×48 trace extents");
+
+        scene.LightingDebugView = World3DLightingDebugView.MotionVectors;
+        h.SubmitFrame(even, camera);
+        Assert.That(scene.LastRecordedSsr.Enabled, Is.False, "An incompatible debug view skips resolve.");
+        scene.LightingDebugView = World3DLightingDebugView.SsrReflection;
+        AssertColdThenWarm(even, "return from non-SSR debug");
+
+        h.Context.BeginFrame();
+        h.Context.SubmitWithCompletion().Wait(); // Submitted context frame, no call to record this scene.
+        AssertColdThenWarm(even, "gap in context frames");
+
+        h.Context.BeginFrame();
+        Assert.That(scene.TryRecordFrame(h.Context, camera, new Extent2D(96, 96), out _, RenderGraphTarget.FromTexture(even), RGUsage.TransferRead), Is.True);
+        h.Context.DiscardFrame();
+        AssertColdThenWarm(even, "discarded resolve");
+
+        void AssertColdThenWarm(Texture output, string transition)
+        {
+            h.SubmitFrame(output, camera);
+            Assert.That(scene.LastRecordedSsr.Enabled, Is.True, transition);
+            Assert.That(scene.LastRecordedSsr.TemporalHistoryValid, Is.False, transition);
+            h.SubmitFrame(output, camera);
+            Assert.That(scene.LastRecordedSsr.TemporalHistoryValid, Is.True, $"History recovers immediately after {transition}.");
+        }
+    }
+
+    private static (World3DInstanceDesc Floor, World3DInstanceDesc Wall, World3DMaterialDesc Bands) CreateSsrStripeScene(SceneHarness h, float roughness)
+    {
+        Assert.That(h.System.ActiveBackend, Is.EqualTo(GraphicsBackend.VulkanCompact));
+        World3DScene scene = h.Scene;
+        scene.Occlusion.Enabled = scene.Shadows.Enabled = scene.VoxelGi.Enabled = false;
+        scene.VolumetricClouds.Enabled = scene.VolumetricLight.Enabled = scene.Forward.Enabled = false;
+        scene.AutoExposure.Enabled = false;
+        scene.LightingDebugView = World3DLightingDebugView.SsrReflection;
+        scene.Ssr.HalfResolution = false;
+        scene.Ssr.TemporalBlend = 0f;
+        scene.Ssr.MaxSteps = 128;
+        scene.Lighting = new World3DLighting { SunIntensity = 0f, SkyExposure = 0f, AmbientFloor = 0f, NightFloor = 0f, StarIntensity = 0f, SunDiscBrightness = 0f };
+        Assert.That(scene.TryAttachSector(out WorldSectorHandle sector), Is.True);
+        WorldGeometryHandle box = UploadBoxGeometry(h.System, scene);
+        Assert.That(scene.TryRegisterMaterial(new World3DMaterialDesc { Roughness = roughness, Metallic = 1f }, out var mirror), Is.True);
+        // Wider bands survive prefiltering on the rough receiver, leaving gradients inside the temporal clamp.
+        int bandHeight = roughness < 0.3f ? 2 : 4;
+        byte[] texels = new byte[16 * 4];
+        for (int i = 0; i < 16; ++i)
+        {
+            byte value = i / bandHeight % 2 == 0 ? (byte)255 : (byte)8;
+            texels[i * 4] = texels[i * 4 + 1] = texels[i * 4 + 2] = value;
+            texels[i * 4 + 3] = 255;
+        }
+        Assert.That(scene.TryCreateTexture(new TextureDesc { Extent = new Extent3D(1, 16, 1), Format = Format.Rgba8Unorm }, texels, out var map), Is.True);
+        World3DMaterialDesc bands = new() { Roughness = 1, Emissive = new Vector3(0.6f), EmissiveTexture = map, Sampler = World3DMaterialSampler.NearestClamp };
+        Assert.That(scene.TryRegisterMaterial(bands, out var stripe), Is.True);
+        // Square 90-degree view: at X=12 a one-meter vertical wall displacement is exactly eight pixels at 192².
+        return (new(sector, box, mirror, new World3DTransform(new World3DPosition(6, 0, -0.125), Quaternion.Identity, new Vector3(6, 12, 0.125f))),
+            new(sector, box, stripe, new World3DTransform(new World3DPosition(12.125, 0, 4), Quaternion.Identity, new Vector3(0.125f, 12, 4))), bands);
+    }
+
+    private static WorldInstanceHandle AddSsrInstance(World3DScene scene, in World3DInstanceDesc description)
+    {
+        Assert.That(scene.TryAddInstance(description, out WorldInstanceHandle instance), Is.True);
+        return instance;
     }
 
     /// <summary>Regression test verifying all Phase 4 features enabled together preserve opaque lighting cleanly across Forward snapshot and SSR.</summary>
