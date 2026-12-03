@@ -64,6 +64,33 @@ public sealed class World3DRasterGiSettings
 
     /// <summary>Gets or sets the maximum number of point lights injected into RasterGI, clamped to [0, 256].</summary>
     public int MaxPointLights { get; set; } = 64;
+
+    /// <summary>Gets or sets the base SSRTGI diffuse rays per receiver (2, 4, or 8).</summary>
+    public int SsrtgiRaysPerReceiver { get; set; } = 4;
+
+    /// <summary>Gets or sets whether SSRTGI reduces flat converged cells from 4 rays down to 2 rays per trace cell.</summary>
+    public bool SsrtgiAdaptiveRayBudget { get; set; } = true;
+
+    /// <summary>Gets or sets whether SVGF variance-guided temporal accumulation and edge-avoiding À-Trous filtering are enabled.</summary>
+    public bool SsrtgiSvgfEnabled { get; set; } = true;
+
+    /// <summary>Gets or sets the number of À-Trous spatial filtering iterations applied to GI diffuse output, clamped to [0, 4].</summary>
+    public int SsrtgiAtrousIterations { get; set; } = 3;
+
+    /// <summary>Gets or sets whether SSRTGI samples prefiltered mips of the previous BounceSource on eligible distant hits.</summary>
+    public bool SsrtgiBounceMipEnabled { get; set; } = true;
+
+    /// <summary>Gets or sets whether screen-space bent cones are computed for specular occlusion.</summary>
+    public bool BentConesEnabled { get; set; } = true;
+
+    /// <summary>Gets or sets the world-space sampling radius in meters for screen-space bent cones.</summary>
+    public float BentConeRadiusMeters { get; set; } = 1.0f;
+
+    /// <summary>Gets or sets the specular occlusion strength applied from screen-space bent cones, clamped to [0, 1].</summary>
+    public float BentConeSpecularOcclusion { get; set; } = 1.0f;
+
+    /// <summary>Gets or sets the number of frame slices for steady-state static voxel lighting updates, clamped to [1, 16].</summary>
+    public int StaticVoxelLightingSliceCount { get; set; } = 8;
 }
 
 /// <summary>Counts diffuse screen-space traversal and voxel cone work for one RasterGI trace dispatch.</summary>

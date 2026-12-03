@@ -13,7 +13,7 @@ namespace Alco.World3D.Test;
 [TestFixture]
 public sealed class ValidateShader
 {
-    private const int ExpectedEmbeddedShaderCount = 59;
+    private const int ExpectedEmbeddedShaderCount = 65;
 
     private static readonly string[] s_libraryModules =
     [
@@ -35,7 +35,7 @@ public sealed class ValidateShader
         // Deferred & Geometry
         ("World3DCullSelect", 100u),
         ("World3DBuildArgs", 72u),
-        ("World3DDeferredLighting", 200u),
+        ("World3DDeferredLighting", 208u),
         // Clustered Local Lights
         ("World3DLightClusterClear", 24u),
         ("World3DLightClusterBin", 88u),
@@ -56,13 +56,19 @@ public sealed class ValidateShader
         ("World3DVoxelPrepareArgs", 96u),
         ("World3DVoxelExpandChunks", 32u),
         ("World3DVoxelClear", 44u),
-        ("World3DVoxelInject", 48u),
+        ("World3DVoxelInject", 72u),
         ("World3DVoxelMip", 24u),
         ("World3DVoxelMipChain", 32u),
-        ("World3DVoxelPropagate", 88u),
-        ("World3DRasterGiTrace", 100u),
-        ("World3DRasterGiDemosaic", 92u),
-        ("World3DRasterGiUpsample", 96u),
+        ("World3DVoxelPropagate", 96u),
+        ("World3DRasterGiBounceMip", 32u),
+        ("World3DRasterGiTrace", 104u),
+        ("World3DRasterGiBinRays", 64u),
+        ("World3DRasterGiVoxelFallback", 136u),
+        ("World3DRasterGiResolve", 88u),
+        ("World3DRasterGiDemosaic", 100u),
+        ("World3DRasterGiUpsample", 104u),
+        ("World3DRasterGiAtrous", 52u),
+        ("World3DBentCones", 56u),
         // Volumetric Clouds & Light
         ("World3DCloudNoise", 20u),
         ("World3DCloudShadow", 36u),
@@ -81,7 +87,7 @@ public sealed class ValidateShader
         ("World3DSsrColorMip", 32u),
         ("World3DSsrTrace", 96u),
         ("World3DSsrResolve", 64u),
-        ("World3DSsrComposite", 80u),
+        ("World3DSsrComposite", 88u),
     ];
 
     /// <summary>Verifies that every embedded shader is in the validation inventory without duplicates.</summary>
@@ -144,7 +150,7 @@ public sealed class ValidateShader
 
         foreach ((string kernel, uint rootBytes) in s_computeKernels)
         {
-            if (kernel == "World3DRasterGiTrace")
+            if (kernel is "World3DRasterGiTrace" or "World3DRasterGiVoxelFallback")
             {
                 ValidateKernel(kernel, rootBytes, "false");
                 ValidateKernel(kernel, rootBytes, "true");
@@ -172,17 +178,31 @@ public sealed class ValidateShader
                 AssertTextureId("PreviousGiGeometry", 188);
                 AssertTextureId("ReceiverOffsets", 192);
                 AssertScalar("TraceFrameIndex", 196, ShaderScalarType.UInt32);
+                AssertTextureId("BentCones", 200);
+                AssertScalar("BentConeSpecOccScale", 204, ShaderScalarType.Float32);
             }
             else if (kernel == "World3DRasterGiTrace")
             {
-                AssertTextureId("BounceSource", 64);
-                AssertTextureId("HiZ", 68);
-                AssertTextureId("OutCoverage", 72);
-                AssertScalar("SsrtgiFlags", 76, ShaderScalarType.UInt32);
-                AssertScalar("SsrtgiMaxDistance", 80, ShaderScalarType.Float32);
-                AssertScalar("HiZMipCount", 84, ShaderScalarType.UInt32);
-                AssertBufferView("WorkCounters", 88);
-                AssertTextureId("ReceiverOffsets", 96);
+                AssertBufferView("WorkCounters", 16);
+                AssertBufferView("MissRequests", 24);
+                AssertBufferView("MissResults", 32);
+                AssertTextureId("BounceSource", 52);
+                AssertTextureId("HiZ", 56);
+                AssertTextureId("ReceiverOffsets", 60);
+                AssertTextureId("PrevMomentsTex", 64);
+                AssertTextureId("OutCoverage", 76);
+                AssertTextureId("OutCellFlags", 80);
+                AssertScalar("SsrtgiFlags", 84, ShaderScalarType.UInt32);
+                AssertScalar("SsrtgiMaxDistance", 88, ShaderScalarType.Float32);
+                AssertScalar("HiZMipCount", 92, ShaderScalarType.UInt32);
+                AssertScalar("BounceMipCount", 96, ShaderScalarType.UInt32);
+                AssertScalar("MaxRaysPerCell", 100, ShaderScalarType.UInt32);
+                if (target is ShaderTarget.Spirv or ShaderTarget.SpirvCompact)
+                    Assert.That(HasSpirvAtomicAdd(compiled.GetStage(ShaderStageKind.Compute).Code.Span), Is.EqualTo(collectWork == "true"),
+                        $"{kernel} ({target}, collectWork={collectWork}): only the instrumented kernel may contain OpAtomicIAdd.");
+            }
+            else if (kernel == "World3DRasterGiVoxelFallback")
+            {
                 if (target is ShaderTarget.Spirv or ShaderTarget.SpirvCompact)
                     Assert.That(HasSpirvAtomicAdd(compiled.GetStage(ShaderStageKind.Compute).Code.Span), Is.EqualTo(collectWork == "true"),
                         $"{kernel} ({target}, collectWork={collectWork}): only the instrumented kernel may contain OpAtomicIAdd.");
@@ -195,6 +215,8 @@ public sealed class ValidateShader
                 AssertTextureId(nameof(RasterGiDemosaicRoot.OutNormalResponseTex), 80);
                 AssertScalar(nameof(RasterGiDemosaicRoot.InterleavedDiffuse), 84, ShaderScalarType.UInt32);
                 AssertTextureId(nameof(RasterGiDemosaicRoot.ReceiverOffsets), 88);
+                AssertTextureId(nameof(RasterGiDemosaicRoot.PrevMomentsTex), 92);
+                AssertTextureId(nameof(RasterGiDemosaicRoot.OutMomentsTex), 96);
             }
             else if (kernel == "World3DRasterGiUpsample")
             {
@@ -210,6 +232,8 @@ public sealed class ValidateShader
                 AssertBufferView(nameof(RasterGiUpsampleRoot.Views), 80);
                 AssertScalar(nameof(RasterGiUpsampleRoot.InterleavedDiffuse), 88, ShaderScalarType.UInt32);
                 AssertTextureId(nameof(RasterGiUpsampleRoot.ReceiverOffsets), 92);
+                AssertTextureId(nameof(RasterGiUpsampleRoot.PrevMomentsTex), 96);
+                AssertTextureId(nameof(RasterGiUpsampleRoot.OutMomentsTex), 100);
             }
 
             void AssertScalar(string name, uint offset, ShaderScalarType type)

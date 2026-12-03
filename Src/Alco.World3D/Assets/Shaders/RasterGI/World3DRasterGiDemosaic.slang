@@ -31,6 +31,8 @@ public struct RasterGiDemosaicRoot
     public GPUTextureId OutNormalResponseTex;
     public uint InterleavedDiffuse;
     public GPUTextureId ReceiverOffsets;
+    public GPUTextureId PrevMomentsTex;
+    public GPUTextureId OutMomentsTex;
 };
 
 struct NormalFit
@@ -40,14 +42,16 @@ struct NormalFit
     float4 lightMoment;
 };
 
+groupshared float4 sFullDiff[12 * 12];
+groupshared float4 sFullSpec[12 * 12];
+groupshared float4 sFullGeo[12 * 12];
+
 float2 lobeLuminance(float3 diffuse, float3 specular)
 {
     const float3 luma = float3(0.2126, 0.7152, 0.0722);
     return float2(dot(diffuse, luma), dot(specular, luma));
 }
 
-// Fit relative diffuse and specular irradiance to the two local normal coordinates.
-// Ridge regularization gives unsupported directions zero slope, including a completely flat normal map.
 float4 normalResponse(NormalFit fit, float invWeight, float2 meanOffset, float2 meanLight)
 {
     const float ridge = 0.0001;
@@ -59,8 +63,6 @@ float4 normalResponse(NormalFit fit, float invWeight, float2 meanOffset, float2 
     return clamp(slope / max(meanLight.xxyy, 0.001), -16.0, 16.0);
 }
 
-// In half-rate screen GI the four-ray estimates two trace cells away sample different directions.
-// Reuse their diffuse light only on the same plane; specular and the normal-gradient fit stay local.
 float4 reuseScreenDiffuse(RasterGiDemosaicRoot root, int2 coord, int2 pixel, float depth, float3 normal,
     Texture2D<float> depthTex, Texture2D<float4> normalTex, Texture2D<float4> raw, float4 sum, float weight)
 {
@@ -89,26 +91,46 @@ float4 reuseScreenDiffuse(RasterGiDemosaicRoot root, int2 coord, int2 pixel, flo
 
 [shader("compute")]
 [numthreads(8, 8, 1)]
-public void csMain(uint3 id : SV_DispatchThreadID)
+public void csMain(uint3 id : SV_DispatchThreadID, uint3 groupId : SV_GroupID, uint3 localId : SV_GroupThreadID, uint lane : SV_GroupIndex)
 {
     RasterGiDemosaicRoot root = gpu_load_root<RasterGiDemosaicRoot>();
     uint2 traceSize = uint2(root.TraceWidth, root.TraceHeight);
     uint2 fullSize = uint2(root.FullWidth, root.FullHeight);
-    if (any(id.xy >= traceSize))
-        return;
-
-    uint2 centerFull = voxel_trace_receiver(id.xy, root.FrameIndex, root.HalfResMode, fullSize, root.ReceiverOffsets);
-    int3 centerFullInt = int3(int2(centerFull), 0);
 
     Texture2D<float> depthTex = gpu_texture<Texture2D<float>>(root.DepthTex.index);
     Texture2D<float4> normalTex = gpu_texture<Texture2D<float4>>(root.NormalTex.index);
     Texture2D<float4> rawDiffTex = gpu_texture<Texture2D<float4>>(root.RawDiffuseTex.index);
     Texture2D<float4> rawSpecTex = gpu_texture<Texture2D<float4>>(root.RawSpecularTex.index);
 
+    if (root.HalfResMode == 0u)
+    {
+        int2 tileOrigin = int2(groupId.xy) * 8 - 2;
+        int2 maxT = max(int2(traceSize) - 1, int2(0));
+        for (uint i = lane; i < 144u; i += 64u)
+        {
+            int2 p = clamp(tileOrigin + int2(i % 12u, i / 12u), int2(0), maxT);
+            float d = depthTex.Load(int3(p, 0));
+            sFullDiff[i] = rawDiffTex.Load(int3(p, 0));
+            sFullSpec[i] = rawSpecTex.Load(int3(p, 0));
+            float3 n = d > 0.0 ? normalize(normalTex.Load(int3(p, 0)).xyz * 2.0 - 1.0) : float3(0.0);
+            sFullGeo[i] = float4(n, d);
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+
+    if (any(id.xy >= traceSize))
+        return;
+
+    uint2 centerFull = voxel_trace_receiver(id.xy, root.FrameIndex, root.HalfResMode, fullSize, root.ReceiverOffsets);
+    int3 centerFullInt = int3(int2(centerFull), 0);
+
     RWTexture2D<float4> outDiff = gpu_texture<RWTexture2D<float4>>(root.OutDiffuseTex.index);
     RWTexture2D<float4> outSpec = gpu_texture<RWTexture2D<float4>>(root.OutSpecularTex.index);
+    bool hasOutMoments = root.HalfResMode == 0u
+        && root.OutMomentsTex.index != WORLD3D_VOXEL_INVALID_INDEX && root.OutMomentsTex.index != 0u;
 
-    float centerDepth = depthTex.Load(centerFullInt);
+    uint centerLds = (localId.y + 2u) * 12u + (localId.x + 2u);
+    float centerDepth = root.HalfResMode == 0u ? sFullGeo[centerLds].w : depthTex.Load(centerFullInt);
     if (centerDepth == 0.0)
     {
         outDiff[id.xy] = float4(0.0, 0.0, 0.0, 1.0);
@@ -116,17 +138,23 @@ public void csMain(uint3 id : SV_DispatchThreadID)
         if (root.HalfResMode != 0u)
             gpu_texture<RWTexture2D<float4>>(root.OutNormalResponseTex.index)[id.xy] = float4(0.0);
         else
+        {
             gpu_texture<RWTexture2D<float4>>(root.OutGeometryTex.index)[id.xy] = float4(0.0);
+            if (hasOutMoments)
+                gpu_texture<RWTexture2D<float4>>(root.OutMomentsTex.index)[id.xy] = float4(0.0);
+        }
         return;
     }
 
     float4 normalSample = normalTex.Load(centerFullInt);
-    float3 centerN = normalize(normalSample.xyz * 2.0 - 1.0);
+    float3 centerN = root.HalfResMode == 0u ? sFullGeo[centerLds].xyz : normalize(normalSample.xyz * 2.0 - 1.0);
     uint axis = voxel_normal_axis(centerN);
     NormalFit fit = (NormalFit)0;
     float4 sumDiff = float4(0.0);
     float4 sumSpec = float4(0.0);
     float sumW = 0.0;
+    float sumLum = 0.0;
+    float sumLumSq = 0.0;
 
     float4 minDiff = float4(1e9);
     float4 maxDiff = float4(-1e9);
@@ -138,21 +166,41 @@ public void csMain(uint3 id : SV_DispatchThreadID)
     {
         for (int dx = -1; dx <= 1; ++dx)
         {
-            uint2 nCoord = uint2(clamp(int2(id.xy) + int2(dx, dy), int2(0), maxTrace));
-            uint2 nFull = voxel_trace_receiver(nCoord, root.FrameIndex, root.HalfResMode, fullSize, root.ReceiverOffsets);
-            int3 nFullInt = int3(int2(nFull), 0);
+            float nDepth;
+            float3 nNormal;
+            float4 rD;
+            float4 rS;
+            if (root.HalfResMode == 0u)
+            {
+                int ldsIdx = (int(localId.y) + 2 + dy) * 12 + (int(localId.x) + 2 + dx);
+                float4 g = sFullGeo[ldsIdx];
+                nDepth = g.w;
+                if (nDepth == 0.0)
+                    continue;
+                nNormal = g.xyz;
+                rD = sFullDiff[ldsIdx];
+                rS = sFullSpec[ldsIdx];
+            }
+            else
+            {
+                uint2 nCoord = uint2(clamp(int2(id.xy) + int2(dx, dy), int2(0), maxTrace));
+                uint2 nFull = voxel_trace_receiver(nCoord, root.FrameIndex, root.HalfResMode, fullSize, root.ReceiverOffsets);
+                int3 nFullInt = int3(int2(nFull), 0);
 
-            float nDepth = depthTex.Load(nFullInt);
-            if (nDepth == 0.0)
-                continue;
+                nDepth = depthTex.Load(nFullInt);
+                if (nDepth == 0.0)
+                    continue;
 
-            float3 nNormal = normalize(normalTex.Load(nFullInt).xyz * 2.0 - 1.0);
+                nNormal = normalize(normalTex.Load(nFullInt).xyz * 2.0 - 1.0);
+                float cosineCheck = dot(centerN, nNormal);
+                if (!(cosineCheck >= 0.8)
+                    || !voxel_same_surface_depth(depthTex, int2(fullSize), int2(centerFull), int2(nFull), centerDepth, nDepth))
+                    continue;
+                rD = rawDiffTex.Load(int3(int2(nCoord), 0));
+                rS = rawSpecTex.Load(int3(int2(nCoord), 0));
+            }
+
             float cosine = dot(centerN, nNormal);
-            if (root.HalfResMode != 0u && (!(cosine >= 0.8)
-                || !voxel_same_surface_depth(depthTex, int2(fullSize), int2(centerFull), int2(nFull), centerDepth, nDepth)))
-                continue;
-            float4 rD = rawDiffTex.Load(int3(int2(nCoord), 0));
-            float4 rS = rawSpecTex.Load(int3(int2(nCoord), 0));
             float relDepth = abs(centerDepth - nDepth) / max(centerDepth, 1e-4);
             float wDepth = exp(-relDepth * 40.0);
             float wNormal = pow(saturate(cosine), 12.0);
@@ -160,13 +208,20 @@ public void csMain(uint3 id : SV_DispatchThreadID)
             float w = wDepth * wNormal * wSpatial;
             if (root.HalfResMode != 0u)
             {
-                // One- and three-pixel phase gaps must not shift the filter centroid to the nearer or farther side.
+                uint2 nCoord = uint2(clamp(int2(id.xy) + int2(dx, dy), int2(0), maxTrace));
+                uint2 nFull = voxel_trace_receiver(nCoord, root.FrameIndex, root.HalfResMode, fullSize, root.ReceiverOffsets);
                 float2 gap = max(abs(float2(nFull) - float2(centerFull)), 1.0);
                 w /= gap.x * gap.y;
                 float2 q = voxel_normal_coords(nNormal - centerN, axis);
                 fit.offset += w * q;
                 fit.secondMoment += (w * q.xxy) * q.xyy;
                 fit.lightMoment += (w * q.xyxy) * lobeLuminance(rD.rgb, rS.rgb).xxyy;
+            }
+            else
+            {
+                float lum = voxel_tonemap_luma(voxel_luma(rD.rgb));
+                sumLum += lum * w;
+                sumLumSq += lum * lum * w;
             }
 
             sumDiff += rD * w;
@@ -183,8 +238,8 @@ public void csMain(uint3 id : SV_DispatchThreadID)
         }
     }
 
-    float4 spatialDiff = sumW > 1e-5 ? sumDiff / sumW : rawDiffTex.Load(int3(int2(id.xy), 0));
-    float4 spatialSpec = sumW > 1e-5 ? sumSpec / sumW : rawSpecTex.Load(int3(int2(id.xy), 0));
+    float4 spatialDiff = sumW > 1e-5 ? sumDiff / sumW : (root.HalfResMode == 0u ? sFullDiff[centerLds] : rawDiffTex.Load(int3(int2(id.xy), 0)));
+    float4 spatialSpec = sumW > 1e-5 ? sumSpec / sumW : (root.HalfResMode == 0u ? sFullSpec[centerLds] : rawSpecTex.Load(int3(int2(id.xy), 0)));
     if (sumW <= 1e-5)
     {
         minDiff = maxDiff = spatialDiff;
@@ -199,8 +254,6 @@ public void csMain(uint3 id : SV_DispatchThreadID)
         if (root.InterleavedDiffuse != 0u)
             spatialDiff = reuseScreenDiffuse(root, int2(id.xy), int2(centerFull), centerDepth, centerN,
                 depthTex, normalTex, rawDiffTex, sumDiff, sumW);
-        // The half-rate spatial estimate is anchored at the geometry normal; only the final
-        // receiver-normal radiance enters temporal history, never this phase's local fit.
         float geomY = gpu_texture<Texture2D<float4>>(root.EmissiveTex.index).Load(centerFullInt).a;
         float3 geomNormal = decodeGeometryNormal(float2(normalSample.a, geomY));
         float2 toGeometry = voxel_normal_coords(geomNormal - centerN, axis) - meanOffset;
@@ -216,10 +269,35 @@ public void csMain(uint3 id : SV_DispatchThreadID)
         float noise = root.InterleavedDiffuse != 0u ? voxel_unpack_diffuse_noise(spatialSpec) : 0.0;
         float logDepth = log2(centerDepth);
         gpu_texture<RWTexture2D<float4>>(root.OutGeometryTex.index)[id.xy] = float4(centerN, logDepth);
-        VoxelHistoryTextures prev = { root.MotionTex, root.MaterialTex, root.PrevHistoryDiffuseTex, root.PrevHistorySpecularTex, root.PrevGeometryTex };
-        VoxelHistorySample h;
-        if (root.TemporalBlendAlpha < 0.999 && voxel_try_sample_history(prev, centerFull, fullSize, logDepth, centerN, false, 0u, h))
-            voxel_blend_history(h, root.TemporalBlendAlpha, root.InterleavedDiffuse != 0u, noise, minDiff, maxDiff, minSpec, maxSpec, spatialDiff, spatialSpec);
+
+        float meanLum = sumW > 1e-5 ? (sumLum / sumW) : voxel_tonemap_luma(voxel_luma(spatialDiff.rgb));
+        float spatialVar = sumW > 1e-5 ? max(0.0, (sumLumSq / sumW) - meanLum * meanLum) : 0.0;
+        float spatialLum = voxel_tonemap_luma(voxel_luma(spatialDiff.rgb));
+        float outM1 = spatialLum;
+        float outM2 = spatialLum * spatialLum;
+        float outHistLen = 1.0;
+        float outVar = spatialVar;
+
+        if (root.TemporalBlendAlpha < 0.999)
+        {
+            VoxelHistoryTextures prev = { root.MotionTex, root.MaterialTex, root.PrevHistoryDiffuseTex, root.PrevHistorySpecularTex, root.PrevGeometryTex };
+            VoxelHistorySample h;
+            VoxelHistoryMomentsSample prevMom;
+            if (voxel_try_sample_history_with_moments(prev, root.PrevMomentsTex, centerFull, fullSize, logDepth, centerN, false, 0u, h, prevMom))
+            {
+                float histLen = min(prevMom.histLen + 1.0, 32.0);
+                float alpha = hasOutMoments ? max(root.TemporalBlendAlpha, rcp(histLen)) : root.TemporalBlendAlpha;
+                voxel_blend_history(h, alpha, root.InterleavedDiffuse != 0u, noise, minDiff, maxDiff, minSpec, maxSpec, spatialDiff, spatialSpec);
+                float momAlpha = max(0.2, rcp(histLen));
+                outM1 = lerp(prevMom.moments.x, spatialLum, momAlpha);
+                outM2 = lerp(prevMom.moments.y, spatialLum * spatialLum, momAlpha);
+                float tempVar = max(0.0, outM2 - outM1 * outM1);
+                outHistLen = histLen;
+                outVar = histLen < 4.0 ? lerp(spatialVar, tempVar, saturate((histLen - 1.0) / 3.0)) : tempVar;
+            }
+        }
+        if (hasOutMoments)
+            gpu_texture<RWTexture2D<float4>>(root.OutMomentsTex.index)[id.xy] = float4(outM1, outM2, outHistLen, outVar);
     }
 
     outDiff[id.xy] = spatialDiff;

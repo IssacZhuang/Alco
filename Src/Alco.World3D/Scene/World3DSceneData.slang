@@ -118,7 +118,7 @@ public uint world3d_receiver_offset(uint2 pixel)
 [ForceInline]
 public uint2 world3d_receiver_pixel(uint2 block, uint code)
 {
-    return block * 2u + uint2(code & 1u, code >> 1u);
+    return block * 2u + uint2(code & 1u, (code >> 1u) & 1u);
 }
 
 /// Resolves the current trace cell's actual receiver, including at a clipped viewport edge.
@@ -607,4 +607,19 @@ public float3 world3d_eye_relative_pivot(World3DInstanceSpatialGpu spatial, Worl
 public float3 world3d_eye_relative_position(World3DInstanceSpatialGpu spatial, World3DView view, float3 localPosition)
 {
     return mul(float4(localPosition, 0.0), spatial.ObjectToCell).xyz + world3d_eye_relative_pivot(spatial, view);
+}
+
+/// Computes physical cone-to-cone specular occlusion from view/world bent normal and scalar AO.
+[ForceInline]
+public float world3d_bent_specular_occlusion(float3 reflDir, float3 bentNormal, float ao, float roughness, float strength)
+{
+    if (strength <= 0.0)
+        return 1.0;
+    float aoClamped = saturate(ao);
+    float visAngle = asin(min(sqrt(aoClamped), 0.9999));
+    float specAngle = clamp(roughness * 1.25, 0.08, 1.35);
+    float dirAngle = acos(clamp(dot(normalize(reflDir), normalize(bentNormal)), -1.0, 1.0));
+    float overlap = smoothstep(0.0, 1.0, (visAngle + specAngle - dirAngle) / max(2.0 * specAngle, 1e-4));
+    float coneOcc = lerp(overlap, 1.0, smoothstep(0.95, 1.0, aoClamped));
+    return lerp(1.0, coneOcc, saturate(strength));
 }

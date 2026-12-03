@@ -129,6 +129,8 @@ public enum World3DLightingDebugView
     MotionVectors = 14,
     /// <summary>Displays the diffuse direction weight resolved by screen geometry or visible sky, excluding unknown far fields.</summary>
     SsrtgiCoverage = 15,
+    /// <summary>Displays view-space bent cone direction and scalar ambient visibility.</summary>
+    BentCones = 16,
 }
 
 /// <summary>Summarizes the recorded occlusion state and latest async GPU culling readback counts.</summary>

@@ -289,10 +289,12 @@ public sealed partial class World3DScene
     }
 
     private void PrepareRasterGiPointLights(RenderContext context, in World3DView view,
-        in World3DVoxelClipmap.FramePlan plan, int maxPointLights, out BufferSlice pointLights, out int pointLightCount)
+        in World3DVoxelClipmap.FramePlan plan, int maxPointLights, out BufferSlice pointLights, out int pointLightCount,
+        out ulong pointLightHash)
     {
         pointLights = default;
         pointLightCount = 0;
+        pointLightHash = 14695981039346656037UL;
         int budget = Math.Clamp(maxPointLights, 0, 256);
         if (budget == 0 || _localLights.Count == 0)
             return;
@@ -327,11 +329,15 @@ public sealed partial class World3DScene
         if (pointLightCount == 0)
             return;
         Span<PointLightGpu> rows = context.AllocateTransient<PointLightGpu>(pointLightCount, out pointLights);
+        ulong hash = 14695981039346656037UL;
         for (int i = rows.Length - 1; i >= 0; --i)
         {
             World3DLocalLightGpu row = _localLights.GetLive(_regularLightRanks.Dequeue().Slot).Gpu;
             rows[i] = new PointLightGpu(row.Cell, row.LocalPositionAndRadius, row.ColorAndIntensity);
+            foreach (byte b in MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref rows[i], 1)))
+                hash = (hash ^ b) * 1099511628211UL;
         }
+        pointLightHash = hash;
     }
 
     private static double GetPointLightEnergy(in World3DPointLight light) =>

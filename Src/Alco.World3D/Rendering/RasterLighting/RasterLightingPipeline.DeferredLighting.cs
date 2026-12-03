@@ -14,7 +14,7 @@ public sealed partial class World3DScene
         private World3DLighting? _cachedDeferredLighting;
         private DeferredLightingRoot _cachedDeferredEnvironment;
 
-        [StructLayout(LayoutKind.Sequential, Size = 200)]
+        [StructLayout(LayoutKind.Sequential, Size = 208)]
         private struct DeferredLightingRoot
         {
             public GPUBufferView Views;
@@ -46,6 +46,8 @@ public sealed partial class World3DScene
             public GPUTextureId PreviousGiGeometry;
             public GPUTextureId ReceiverOffsets;
             public uint TraceFrameIndex;
+            public GPUTextureId BentCones;
+            public float BentConeSpecOccScale;
         }
 
         private DeferredLightingRoot GetDeferredEnvironment()
@@ -128,9 +130,12 @@ public sealed partial class World3DScene
                 if (directStage)
                 {
                     pipeline._frameDirectBaseRG = _hdr;
+                    uint bounceMips = (pipeline._recordedSsrtgi.Enabled && pipeline._recordedSsrtgi.BounceMipEnabled)
+                        ? Math.Min(5u, ComputeMipCount(new Extent2D(extent.X, extent.Y))) : 1u;
+                    pipeline._recordedBounceMipCount = bounceMips;
                     pipeline._frameBounceSourceRG = builder.CreateTexture(new RGTextureDesc
                     {
-                        Name = "World3D.BounceSource", Extent = extent, Format = Format.Rgba16Float,
+                        Name = "World3D.BounceSource", Extent = extent, Format = Format.Rgba16Float, MipLevels = bounceMips,
                     });
                     pass.Write(pipeline._frameBounceSourceRG, RGUsage.ComputeWrite);
                     if (pipeline._recordedVoxelHalfRes)
@@ -164,6 +169,8 @@ public sealed partial class World3DScene
                     pass.Read(pipeline._frameGiRawDiffuseRG, RGUsage.ComputeRead);
                 if (pipeline._frameSsrtgiCoverageRG.IsValid)
                     pass.Read(pipeline._frameSsrtgiCoverageRG, RGUsage.ComputeRead);
+                if (pipeline._frameBentConesRG.IsValid)
+                    pass.Read(pipeline._frameBentConesRG, RGUsage.ComputeRead);
                 if (scene.LightingDebugView == World3DLightingDebugView.MotionVectors)
                     pass.Read(gbuffer.MotionVectors, RGUsage.ComputeRead);
             }
@@ -192,7 +199,7 @@ public sealed partial class World3DScene
 
                 if (directStage)
                 {
-                    root.BounceSource = context.GetTexture(pipeline._frameBounceSourceRG).StorageId;
+                    root.BounceSource = context.GetTexture(pipeline._frameBounceSourceRG).GetStorageId(0);
                     root.EmissiveBoost = MathF.Max(0f, pipeline.RasterGi.EmissiveBoost);
                     root.TraceFrameIndex = pipeline.VoxelFrameIndex;
                     if (pipeline._recordedGiHistoryCompatible)
@@ -211,6 +218,11 @@ public sealed partial class World3DScene
                         root.MotionVectors = context.GetTexture(gbuffer.MotionVectors).SampledId;
                     if (pipeline._frameSsrtgiCoverageRG.IsValid)
                         root.SsrtgiCoverage = context.GetTexture(pipeline._frameSsrtgiCoverageRG).SampledId;
+                    if (pipeline._frameBentConesRG.IsValid)
+                    {
+                        root.BentCones = context.GetTexture(pipeline._frameBentConesRG).SampledId;
+                        root.BentConeSpecOccScale = Math.Clamp(pipeline.RasterGi.BentConeSpecularOcclusion, 0f, 1f);
+                    }
                     if (pipeline._recordedRasterGiEnabled && pipeline._frameGiOutputDiffuseRG.IsValid)
                     {
                         root.GiFlags = 1u;

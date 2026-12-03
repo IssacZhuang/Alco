@@ -114,7 +114,7 @@ public sealed class TestWorld3DPhase4
             ("World3DSsrColorMip", 32),
             ("World3DSsrTrace", 96),
             ("World3DSsrResolve", 64),
-            ("World3DSsrComposite", 80),
+            ("World3DSsrComposite", 88),
         ];
         foreach ((string module, uint rootBytes) in kernels)
             Assert.That(compiler.Compile(module, ShaderPipelineKind.Compute).Reflection.Root?.SizeBytes, Is.EqualTo(rootBytes), module);

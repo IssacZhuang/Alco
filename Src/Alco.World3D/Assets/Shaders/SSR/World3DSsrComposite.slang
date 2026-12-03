@@ -27,6 +27,8 @@ public struct SsrCompositeRoot
     public float GiSpecularScale;
     public uint GiSpecularValid;
     public uint DisableGiFallback;
+    public GPUTextureId BentConesTex;
+    public float BentConeSpecOccScale;
 };
 
 float ssrLuma(float3 c)
@@ -196,7 +198,14 @@ public void csMain(uint3 id : SV_DispatchThreadID)
     if (root.DisableGiFallback == 0u && root.GiSpecularValid != 0u && root.GiSpecularTex.index != 0u)
     {
         float3 giSpec = gpu_texture<Texture2D<float4>>(root.GiSpecularTex.index).Load(int3(id.xy, 0)).rgb;
-        replaceGi = giSpec * root.GiSpecularScale * envBrdf * mat.z * conf;
+        float specOcc = 1.0;
+        if (root.BentConeSpecOccScale > 0.0 && root.BentConesTex.index != 0u && root.BentConesTex.index != 0xffffffffu)
+        {
+            float4 bc = gpu_texture<Texture2D<float4>>(root.BentConesTex.index).Load(int3(id.xy, 0));
+            float3 bentNormal = normalize(bc.rgb * 2.0 - 1.0);
+            specOcc = world3d_bent_specular_occlusion(reflect(-v, n), bentNormal, bc.a, roughness, root.BentConeSpecOccScale);
+        }
+        replaceGi = giSpec * root.GiSpecularScale * envBrdf * mat.z * conf * specOcc;
     }
 
     hdrOut[id.xy] = float4(max(baseHdr.rgb - replaceGi, 0.0) + ssrContrib, 1.0);

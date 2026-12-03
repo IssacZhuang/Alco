@@ -41,6 +41,8 @@ public struct DeferredLightingRoot
     public GPUTextureId PreviousGiGeometry; // Nonzero only for compatible submitted diffuse history.
     public GPUTextureId ReceiverOffsets; // UAV only in half-rate DeferredDirect; otherwise 0xffffffff.
     public uint TraceFrameIndex;
+    public GPUTextureId BentCones;
+    public float BentConeSpecOccScale;
 };
 
 // The RGBA8 UNORM albedo attachment is manually sRGB-encoded by the GBuffer pass.
@@ -253,6 +255,17 @@ void MainCS(uint3 id : SV_DispatchThreadID)
         hdr[id.xy] = float4(weight.xxx, 1.0);
         return;
     }
+    if (debugView == 16u)
+    {
+        float3 col = float3(0.0);
+        if (depth > 0.0 && root.BentCones.index != 0u && root.BentCones.index != 0xffffffffu)
+        {
+            float4 bc = loadGBuffer(root.BentCones, pixel);
+            col = bc.rgb * bc.a;
+        }
+        hdr[id.xy] = float4(col, 1.0);
+        return;
+    }
 
     float2 uv = (float2(id.xy) + 0.5) * view.ViewportSizeInvSize.zw;
     if (debugView == 5u && (shadowFrame.Flags & WORLD3D_SHADOW_FLAG_HIZ_ACTIVE) != 0u && shadowFrame.HiZTex.index != 0u)
@@ -383,7 +396,14 @@ void MainCS(uint3 id : SV_DispatchThreadID)
         float3 envBrdf = envSpecularBrdfApprox(f0, roughness, ndotV);
         float3 kD = (1.0 - saturate(envBrdf)) * (1.0 - material.x);
         float3 giDiffuseTerm = giDiff.rgb * root.GiDiffuseScale * albedo * kD * material.z;
-        float3 giSpecularTerm = giSpec.rgb * root.GiSpecularScale * envBrdf * material.z;
+        float specOcc = 1.0;
+        if (root.BentConeSpecOccScale > 0.0 && root.BentCones.index != 0u && root.BentCones.index != 0xffffffffu)
+        {
+            float4 bc = loadGBuffer(root.BentCones, pixel);
+            float3 bentNormal = normalize(bc.rgb * 2.0 - 1.0);
+            specOcc = world3d_bent_specular_occlusion(reflect(-v, n), bentNormal, bc.a, roughness, root.BentConeSpecOccScale);
+        }
+        float3 giSpecularTerm = giSpec.rgb * root.GiSpecularScale * envBrdf * material.z * specOcc;
         indirect = giDiffuseTerm + giSpecularTerm;
     }
     else

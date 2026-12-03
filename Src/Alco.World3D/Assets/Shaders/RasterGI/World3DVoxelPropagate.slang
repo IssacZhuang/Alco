@@ -13,18 +13,19 @@ public struct VoxelPropagateRoot
     public GPUBufferView BrickPool;
     public GPUBufferView PropBrickBuffer;
     public GPUBufferView Counters;
+    public GPUBufferView StaticRadianceBuffer;
     public GPUTextureId Vol0;
     public GPUTextureId Vol1;
     public GPUTextureId Vol2;
     public GPUTextureId Vol3;
     public float PropagationDecay;
-    public uint Mode; // 0 = Gather indirect bounce into PropBrickBuffer, 1 = Add PropBrickBuffer to Vol0..3
+    public uint Mode; // 0 = Gather indirect bounce into PropBrickBuffer, 1 = Add or overwrite Vol0..3
     public uint DynamicMode;
     public uint BricksPerAxis;
     public uint PoolCapacity;
-    public uint Reserved0;
-    public uint Reserved1;
-    public uint Reserved2;
+    public uint SliceOffset;
+    public uint SliceCount;
+    public uint OverwriteDirectMode;
 };
 
 float4 sampleCascade(VoxelPropagateRoot root, uint c, float3 uvw, float mip)
@@ -97,7 +98,8 @@ float3 gatherBounceCone(VoxelPropagateRoot root, uint startCascade, float3 origi
 public void csMain(uint3 groupId : SV_GroupID, uint3 localId : SV_GroupThreadID)
 {
     VoxelPropagateRoot root = gpu_load_root<VoxelPropagateRoot>();
-    uint poolIdx = groupId.x;
+    uint sliceCount = root.DynamicMode == 0u ? max(root.SliceCount, 1u) : 1u;
+    uint poolIdx = root.DynamicMode == 0u ? (groupId.x * sliceCount + root.SliceOffset) : groupId.x;
     if (poolIdx >= root.PoolCapacity)
         return;
 
@@ -124,6 +126,26 @@ public void csMain(uint3 groupId : SV_GroupID, uint3 localId : SV_GroupThreadID)
 
     if (root.Mode == 1u)
     {
+        if (root.DynamicMode == 0u && root.OverwriteDirectMode != 0u)
+        {
+            for (uint k = 0u; k < 8u; ++k)
+            {
+                uint v = localId.x * 8u + k;
+                uint4 packed = gpu_load<uint4>(root.BrickPool, baseVoxel + v);
+                uint rawCount = packed.w & 0xFFFFu;
+                if (rawCount == 0u)
+                    continue;
+                float invN = rcp(float(min(rawCount, 31u)));
+                float opacity = saturate(float(packed.w >> 16) * (invN / 15.0));
+                float3 directRgb = voxel_rgb9e5_decode(gpu_load<uint>(root.StaticRadianceBuffer, baseVoxel + v));
+                float3 bounceRgb = voxel_rgb9e5_decode(gpu_load<uint>(root.PropBrickBuffer, baseVoxel + v));
+                uint3 subVoxel = uint3(v & 7u, (v >> 3) & 7u, v >> 6);
+                uint3 texelCoord = toroidalBrick * WORLD3D_VOXEL_BRICK_SIZE + subVoxel;
+                writeVolume(root, cascade, texelCoord, float4(directRgb + bounceRgb, opacity));
+            }
+            return;
+        }
+
         for (uint k = 0u; k < 8u; ++k)
         {
             uint v = localId.x * 8u + k;

@@ -2,6 +2,7 @@
 module World3DScreenTrace;
 
 import Core;
+import SharedSampler;
 import World3DSceneData;
 
 public struct World3DScreenRay
@@ -584,7 +585,7 @@ uint traceDiffuseSpan<let collectWork : bool>(float3 a, float3 b, DiffuseScreenG
 public World3DDiffuseScreenSample world3d_trace_diffuse_screen_ray<let collectWork : bool>(float4 clipOrigin,
     float3 dir, float3 geomNormal, float maxDistance, uint2 fullDims, World3DScreenMarch march, World3DView view,
     Texture2D<float> depthTex, GPUTextureId hiZ, GPUTextureId normalTex, GPUTextureId emissiveTex,
-    GPUTextureId bounceSource, int2 receiverPixel, inout World3DDiffuseScreenWork work)
+    GPUTextureId bounceSource, int2 receiverPixel, inout World3DDiffuseScreenWork work, uint bounceMipCount = 1u)
 {
     World3DDiffuseScreenSample sample = (World3DDiffuseScreenSample)0;
     sample.direction = dir;
@@ -670,12 +671,37 @@ public World3DDiffuseScreenSample world3d_trace_diffuse_screen_ray<let collectWo
         }
         if (result == WORLD3D_SCREEN_SURFACE)
         {
-            float4 source = gpu_texture<Texture2D<float4>>(bounceSource.index).Load(int3(candidate.pixel, 0));
+            Texture2D<float4> bounceTex = gpu_texture<Texture2D<float4>>(bounceSource.index);
+            float4 source = bounceTex.Load(int3(candidate.pixel, 0));
             sample.reason = WORLD3D_SCREEN_END_INELIGIBLE;
             if (source.a >= 0.5)
             {
+                float3 radiance = source.rgb;
+                float travelPx = length((candidate.uv - a.xy) * float2(g.dims));
+                if (bounceMipCount > 1u && travelPx >= 6.0 && candidate.confidence >= 0.99)
+                {
+                    uint mip = min(uint(max(1, int(floor(log2(travelPx * 0.25))))), min(bounceMipCount - 1u, 3u));
+                    int hizLevel = int(min(mip, uint(march.hiZMipCount)));
+                    if (hizLevel > 0)
+                    {
+                        int2 hizCell = min(candidate.pixel >> uint(hizLevel), screenLevelDims(g.dims, hizLevel) - 1);
+                        float2 cellZ = hizTex.Load(int3(hizCell, hizLevel - 1));
+                        if (cellZ.x > 0.0 && cellZ.y > 0.0)
+                        {
+                            float cellNear = linearViewZ(march.nearPlane, cellZ.y);
+                            float cellFar = linearViewZ(march.nearPlane, cellZ.x);
+                            if ((cellFar - cellNear) / max(cellNear, 1e-4) < 0.08)
+                            {
+                                float2 sampleUv = (float2(candidate.pixel) + 0.5) * g.invDims;
+                                float4 mipSource = bounceTex.SampleLevel(shared_sampler_linear_clamp(), sampleUv, float(mip));
+                                if (mipSource.a >= 0.98)
+                                    radiance = mipSource.rgb;
+                            }
+                        }
+                    }
+                }
                 sample.reason = WORLD3D_SCREEN_END_HIT;
-                sample.radiance = source.rgb;
+                sample.radiance = radiance;
                 sample.resolved = candidate.confidence;
             }
             break;

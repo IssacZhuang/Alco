@@ -327,6 +327,8 @@ public sealed partial class World3DScene
                 compPass.Read(gb.Depth, RGUsage.ComputeRead);
                 if (UseGiSpecularFallback)
                     compPass.Read(_pipeline._frameGiOutputSpecularRG, RGUsage.ComputeRead);
+                if (UseGiSpecularFallback && _pipeline._frameBentConesRG.IsValid)
+                    compPass.Read(_pipeline._frameBentConesRG, RGUsage.ComputeRead);
                 compPass.Write(_hdrOutRG, RGUsage.ComputeWrite);
 
                 _chain.Advance(_hdrOutRG);
@@ -428,6 +430,7 @@ public sealed partial class World3DScene
 
                 Extent3D full = context.GetExtent(_hdrOutRG);
                 bool giSpecValid = UseGiSpecularFallback;
+                bool useBentCones = giSpecValid && _pipeline._frameBentConesRG.IsValid;
                 SsrCompositeRoot compRoot = new(
                     scene._frameViews.View,
                     _pipeline._frameShadowData.View,
@@ -446,7 +449,9 @@ public sealed partial class World3DScene
                     Math.Clamp(settings.MaxRoughness, 0.05f, 1f),
                     MathF.Max(0f, _pipeline.RasterGi.IndirectSpecularIntensity),
                     giSpecValid ? 1u : 0u,
-                    settings.DisableRasterGiSpecularFallback ? 1u : 0u);
+                    settings.DisableRasterGiSpecularFallback ? 1u : 0u,
+                    useBentCones ? GPUTextureId.FromSampled(context.GetTexture(_pipeline._frameBentConesRG)) : GPUTextureId.Invalid,
+                    useBentCones ? Math.Clamp(_pipeline.RasterGi.BentConeSpecularOcclusion, 0f, 1f) : 0f);
                 compute.Dispatch(_pipeline._ssrCompositeShader!, in compRoot, new Extent3D((full.X + 7u) / 8u, (full.Y + 7u) / 8u, 1u));
             }
         }
@@ -508,7 +513,7 @@ public sealed partial class World3DScene
             float TemporalBlend,
             uint HistoryValid);
 
-        [StructLayout(LayoutKind.Sequential, Size = 80)]
+        [StructLayout(LayoutKind.Sequential, Size = 88)]
         private readonly record struct SsrCompositeRoot(
             GPUBufferView Views,
             GPUBufferView ShadowFrame,
@@ -527,6 +532,8 @@ public sealed partial class World3DScene
             float MaxRoughness,
             float GiSpecularScale,
             uint GiSpecularValid,
-            uint DisableGiFallback);
+            uint DisableGiFallback,
+            GPUTextureId BentConesTex,
+            float BentConeSpecOccScale);
     }
 }

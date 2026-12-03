@@ -2,6 +2,7 @@
 module World3DVoxelCommon;
 
 import Core;
+import SharedSampler;
 import World3DSceneData;
 import World3DShadowSample;
 
@@ -189,6 +190,99 @@ public bool voxel_try_sample_history(VoxelHistoryTextures tex, uint2 receiver, u
     history.diffuse /= sum;
     history.specular /= sum;
     return true;
+}
+
+public struct VoxelHistoryMomentsSample
+{
+    public float2 moments;
+    public float histLen;
+};
+
+/// Reprojects previous GI diffuse/specular alongside SVGF moments (m1, m2, histLen).
+public bool voxel_try_sample_history_with_moments(VoxelHistoryTextures tex, GPUTextureId prevMomentsTex,
+    uint2 receiver, uint2 size, float logDepth, float3 normal, bool packedGeometry, uint maxCarried,
+    out VoxelHistorySample history, out VoxelHistoryMomentsSample momentsSample)
+{
+    history = (VoxelHistorySample)0;
+    momentsSample = (VoxelHistoryMomentsSample)0;
+    int3 p = int3(receiver, 0);
+    float4 material = gpu_texture<Texture2D<float4>>(tex.Material.index).Load(p);
+    history.roughness = material.g;
+    float2 pixel;
+    float expected;
+    if (!world3d_try_gi_history_position(tex.Motion, receiver, size, material.a, logDepth, pixel, expected))
+        return false;
+    bool hasMoments = prevMomentsTex.index != WORLD3D_VOXEL_INVALID_INDEX && prevMomentsTex.index != 0u;
+    int2 base = int2(floor(pixel));
+    float2 fraction = frac(pixel);
+    float sum = 0.0;
+    float momentsSumWeight = 0.0;
+    [unroll]
+    for (int y = 0; y < 2; ++y)
+    {
+        [unroll]
+        for (int x = 0; x < 2; ++x)
+        {
+            float w = (x == 0 ? 1.0 - fraction.x : fraction.x) * (y == 0 ? 1.0 - fraction.y : fraction.y);
+            if (w <= 0.0)
+                continue;
+            int3 tap = int3(clamp(base + int2(x, y), int2(0), int2(size) - 1), 0);
+            float4 geometry = gpu_texture<Texture2D<float4>>(tex.Geometry.index).Load(tap);
+            uint age;
+            if (!world3d_gi_history_geometry_matches(geometry, packedGeometry, expected, normal, maxCarried, age))
+                continue;
+            history.diffuse += gpu_texture<Texture2D<float4>>(tex.Diffuse.index).Load(tap) * w;
+            history.specular += gpu_texture<Texture2D<float4>>(tex.Specular.index).Load(tap) * w;
+            history.carriedFrames = max(history.carriedFrames, age);
+            if (hasMoments)
+            {
+                float4 momTap = gpu_texture<Texture2D<float4>>(prevMomentsTex.index).Load(tap);
+                momentsSample.moments += momTap.xy * w;
+                momentsSample.histLen += momTap.z * w;
+                momentsSumWeight += w;
+            }
+            sum += w;
+        }
+    }
+    if (sum < 0.25)
+        return false;
+    history.diffuse /= sum;
+    history.specular /= sum;
+    if (momentsSumWeight > 0.0)
+    {
+        momentsSample.moments /= momentsSumWeight;
+        momentsSample.histLen /= momentsSumWeight;
+    }
+    return true;
+}
+
+[ForceInline]
+public float voxel_luma(float3 rgb)
+{
+    return dot(max(rgb, float3(0.0)), float3(0.2126, 0.7152, 0.0722));
+}
+
+[ForceInline]
+public float voxel_tonemap_luma(float lum)
+{
+    float x = max(lum, 0.0);
+    return x * rcp(1.0 + x);
+}
+
+[ForceInline]
+public float3 voxel_tonemap_rgb(float3 rgb)
+{
+    float3 c = max(rgb, float3(0.0));
+    float lum = voxel_luma(c);
+    return c * rcp(1.0 + lum);
+}
+
+[ForceInline]
+public float3 voxel_untonemap_rgb(float3 tm)
+{
+    float3 c = max(tm, float3(0.0));
+    float lum = voxel_luma(c);
+    return c * rcp(max(1e-3, 1.0 - lum));
 }
 
 float lightingHistoryConfidence(float3 history, float3 current, float3 neighborhoodMin, float3 neighborhoodMax)
@@ -414,4 +508,384 @@ public uint3 voxel_texel_coord(uint3 toroidalBrick, uint localVoxelLinear)
     uint vy = (localVoxelLinear >> 3) & 7u;
     uint vz = localVoxelLinear >> 6;
     return toroidalBrick * WORLD3D_VOXEL_BRICK_SIZE + uint3(vx, vy, vz);
+}
+
+public static const uint WORLD3D_GI_CELL_OFFSET_MASK = 3u;
+public static const uint WORLD3D_GI_CELL_SKY = 4u;
+public static const uint WORLD3D_GI_CELL_LEGACY_VOXEL = 8u;
+public static const uint WORLD3D_GI_CELL_LOBE_SHIFT = 4u;
+
+[ForceInline]
+public uint voxel_encode_lobe_bits(uint lobeCount)
+{
+    if (lobeCount <= 2u) return 1u << WORLD3D_GI_CELL_LOBE_SHIFT;
+    if (lobeCount <= 4u) return 2u << WORLD3D_GI_CELL_LOBE_SHIFT;
+    return 3u << WORLD3D_GI_CELL_LOBE_SHIFT;
+}
+
+[ForceInline]
+public uint voxel_decode_lobe_count(uint cellCode, uint defaultLobes)
+{
+    uint code = (cellCode >> WORLD3D_GI_CELL_LOBE_SHIFT) & 3u;
+    if (code == 1u) return 2u;
+    if (code == 2u) return 4u;
+    if (code == 3u) return 8u;
+    return defaultLobes;
+}
+
+[ForceInline]
+public uint voxel_oct_pack_u16(float3 dir)
+{
+    float2 oct = encodeGeometryNormal(normalize(dir));
+    uint x = uint(round(saturate(oct.x) * 65535.0));
+    uint y = uint(round(saturate(oct.y) * 65535.0));
+    return x | (y << 16u);
+}
+
+[ForceInline]
+public float3 voxel_oct_unpack_u16(uint packed)
+{
+    float2 oct = float2(packed & 0xFFFFu, packed >> 16u) / 65535.0;
+    return decodeGeometryNormal(oct);
+}
+
+[ForceInline]
+public uint voxel_octant_bin(float3 dir)
+{
+    return (dir.x >= 0.0 ? 1u : 0u) | (dir.y >= 0.0 ? 2u : 0u) | (dir.z >= 0.0 ? 4u : 0u);
+}
+
+/// Returns the rotation and equal-area radial offset for a trace cell on the submitted frame.
+public float2 voxel_diffuse_screen_phase(uint2 cell, uint frameIndex, float2 noise)
+{
+    uint folded = frameIndex ^ (frameIndex >> 4u) ^ (frameIndex >> 8u);
+    uint angle = folded ^ (folded >> 2u);
+    uint ring = angle ^ (folded >> 1u);
+
+    uint lane = ((cell.x & 1u) << 1u) | (cell.y & 1u);
+    uint2 tile = cell >> 1u;
+    uint seed = tile.x * 0x9e3779b9u + tile.y * 0x85ebca6bu;
+    uint2 strata = (uint2(lane + angle, lane * 3u + ring) + uint2(seed >> 24u, seed >> 28u)) & 3u;
+    float2 jitter = frac(noise + float(frameIndex) * float2(0.7548776662, 0.5698402909));
+    return (float2(strata) + clamp(jitter, 0.00001, 0.99999)) * 0.25;
+}
+
+/// Samples opposite azimuths together in equal-area annuli on the projected cosine disk.
+public float3 voxel_sample_diffuse_pair(uint i, uint count, float2 phase, float3 normal, float3 tangent, float3 bitangent)
+{
+    uint pair = i >> 1u;
+    float offset = (pair & 1u) == 0u ? phase.y : 1.0 - phase.y;
+    float radiusSq = (float(pair) + offset) * (2.0 / float(count));
+    float phi = (phase.x + float(pair) * 0.5 + float(pair >> 1u) * 0.25) * 3.14159265;
+    float2 disk = float2(cos(phi), sin(phi)) * sqrt(radiusSq);
+    disk = (i & 1u) == 0u ? disk : -disk;
+    return tangent * disk.x + bitangent * disk.y + normal * sqrt(1.0 - radiusSq);
+}
+
+[ForceInline]
+public uint voxel_pack_clear_residual(float minDistNorm, float residualWeight)
+{
+    uint m16 = uint(round(saturate(minDistNorm) * 65535.0));
+    uint w16 = residualWeight > 0.0 ? max(1u, uint(round(saturate(residualWeight) * 65535.0))) : 0u;
+    return m16 | (w16 << 16u);
+}
+
+[ForceInline]
+public void voxel_unpack_clear_residual(uint packed, out float minDistNorm, out float residualWeight)
+{
+    minDistNorm = float(packed & 0xFFFFu) / 65535.0;
+    residualWeight = float(packed >> 16u) / 65535.0;
+}
+
+// Word indices in the optional World3DSsrtgiWork readback.
+public enum SsrtgiCounter : uint
+{
+    Receivers, ScreenReceivers, HemisphereRejected, MarchedRays, FullSurfaceHits, PartialSurfaceHits,
+    IneligibleSurfaceHits, FrustumExits, BudgetExits, SkyProofs, SkyHits, HiZLoads, DepthLoads, PlaneTests,
+    ScreenFallbackCones, DirectVoxelCones, ClearRays, InvalidRays, OccludedRays, CellAdvances
+};
+
+[ForceInline]
+public void voxel_count_work(GPUBufferView counters, SsrtgiCounter counter, uint count)
+{
+    if (count != 0u)
+        gpu_atomic_add_u32(gpu_offset_bytes(counters, uint(counter) * 4u), count);
+}
+
+public float3 voxel_evaluate_sky_fallback(float3 dir, float3 horizon, float3 zenith, float ambientFloor)
+{
+    float skyWeight = smoothstep(-0.12, 0.08, dir.z);
+    float3 skyDir = lerp(horizon, zenith, pow(saturate(dir.z), 0.65)) * skyWeight;
+    float3 groundBounce = lerp(float3(0.05, 0.045, 0.04), float3(0.10, 0.12, 0.15), saturate(dir.z * 0.5 + 0.5));
+    return skyDir + ambientFloor * groundBounce;
+}
+
+public float4 voxel_sample_cascade_volume(GPUTextureId vol0, GPUTextureId vol1, GPUTextureId vol2, GPUTextureId vol3, uint c, float3 uvw, float mip)
+{
+    SamplerState s = shared_sampler_linear_repeat();
+    if (c == 0u) return gpu_texture<Texture3D<float4>>(vol0.index).SampleLevel(s, uvw, mip);
+    if (c == 1u) return gpu_texture<Texture3D<float4>>(vol1.index).SampleLevel(s, uvw, mip);
+    if (c == 2u) return gpu_texture<Texture3D<float4>>(vol2.index).SampleLevel(s, uvw, mip);
+    return gpu_texture<Texture3D<float4>>(vol3.index).SampleLevel(s, uvw, mip);
+}
+
+public float voxel_compute_local_voxel_size(World3DVoxelFrameGpu frame, float3 posAnchorRel)
+{
+    for (uint c = 0u; c < WORLD3D_VOXEL_CASCADE_COUNT; ++c)
+    {
+        World3DVoxelCascadeGpu cGpu = gpu_load<World3DVoxelCascadeGpu>(frame.Cascades, c);
+        float res = float(cGpu.BricksPerAxis * WORLD3D_VOXEL_BRICK_SIZE);
+        float3 localV = (posAnchorRel - cGpu.OriginVoxelSize.xyz) / cGpu.OriginVoxelSize.w;
+        float margin = 1.5;
+        if (any(localV < margin || localV > (res - margin)))
+            continue;
+
+        float vSize = cGpu.OriginVoxelSize.w;
+        if (c + 1u < WORLD3D_VOXEL_CASCADE_COUNT)
+        {
+            float3 normD = abs((localV / res) * 2.0 - 1.0);
+            float edge = max(normD.x, max(normD.y, normD.z));
+            float blend = smoothstep(0.82, 0.97, edge);
+            if (blend > 0.001)
+            {
+                World3DVoxelCascadeGpu nGpu = gpu_load<World3DVoxelCascadeGpu>(frame.Cascades, c + 1u);
+                float nRes = float(nGpu.BricksPerAxis * WORLD3D_VOXEL_BRICK_SIZE);
+                float3 nLocalV = (posAnchorRel - nGpu.OriginVoxelSize.xyz) / nGpu.OriginVoxelSize.w;
+                if (all(nLocalV >= margin && nLocalV <= (nRes - margin)))
+                    vSize = lerp(vSize, nGpu.OriginVoxelSize.w, blend);
+            }
+        }
+        return vSize;
+    }
+
+    World3DVoxelCascadeGpu cLast = gpu_load<World3DVoxelCascadeGpu>(frame.Cascades, WORLD3D_VOXEL_CASCADE_COUNT - 1u);
+    return cLast.OriginVoxelSize.w;
+}
+
+public bool voxel_try_sample_clipmap(
+    World3DVoxelFrameGpu frame,
+    GPUTextureId vol0,
+    GPUTextureId vol1,
+    GPUTextureId vol2,
+    GPUTextureId vol3,
+    float3 posAnchorRel,
+    float coneDiam,
+    out float4 result,
+    out float sampledVoxelSize)
+{
+    for (uint c = 0u; c < WORLD3D_VOXEL_CASCADE_COUNT; ++c)
+    {
+        World3DVoxelCascadeGpu cGpu = gpu_load<World3DVoxelCascadeGpu>(frame.Cascades, c);
+        float res = float(cGpu.BricksPerAxis * WORLD3D_VOXEL_BRICK_SIZE);
+        float3 localV = (posAnchorRel - cGpu.OriginVoxelSize.xyz) / cGpu.OriginVoxelSize.w;
+        float margin = 1.5;
+        if (any(localV < margin || localV > (res - margin)))
+            continue;
+
+        float vSize = cGpu.OriginVoxelSize.w;
+        float mip = clamp(log2(max(coneDiam / vSize, 1.0)), 0.0, 5.0);
+        float3 toroidalV = localV + float3(cGpu.ToroidalOriginX, cGpu.ToroidalOriginY, cGpu.ToroidalOriginZ) * float(WORLD3D_VOXEL_BRICK_SIZE);
+        float4 tap = voxel_sample_cascade_volume(vol0, vol1, vol2, vol3, c, toroidalV / res, mip);
+
+        if (c + 1u < WORLD3D_VOXEL_CASCADE_COUNT)
+        {
+            float3 normD = abs((localV / res) * 2.0 - 1.0);
+            float edge = max(normD.x, max(normD.y, normD.z));
+            float blend = smoothstep(0.82, 0.97, edge);
+            if (blend > 0.001)
+            {
+                World3DVoxelCascadeGpu nGpu = gpu_load<World3DVoxelCascadeGpu>(frame.Cascades, c + 1u);
+                float nRes = float(nGpu.BricksPerAxis * WORLD3D_VOXEL_BRICK_SIZE);
+                float3 nLocalV = (posAnchorRel - nGpu.OriginVoxelSize.xyz) / nGpu.OriginVoxelSize.w;
+                if (all(nLocalV >= margin && nLocalV <= (nRes - margin)))
+                {
+                    float nMip = clamp(log2(max(coneDiam / nGpu.OriginVoxelSize.w, 1.0)), 0.0, 5.0);
+                    float3 nTor = nLocalV + float3(nGpu.ToroidalOriginX, nGpu.ToroidalOriginY, nGpu.ToroidalOriginZ) * float(WORLD3D_VOXEL_BRICK_SIZE);
+                    float4 nTap = voxel_sample_cascade_volume(vol0, vol1, vol2, vol3, c + 1u, nTor / nRes, nMip);
+                    tap = lerp(tap, nTap, blend);
+                    vSize = lerp(vSize, nGpu.OriginVoxelSize.w, blend);
+                }
+            }
+        }
+
+        result = tap;
+        sampledVoxelSize = vSize;
+        return true;
+    }
+
+    result = float4(0.0);
+    sampledVoxelSize = 0.0;
+    return false;
+}
+
+public float4 voxel_trace_cone(
+    World3DVoxelFrameGpu frame,
+    GPUTextureId vol0,
+    GPUTextureId vol1,
+    GPUTextureId vol2,
+    GPUTextureId vol3,
+    float3 originAnchorRel,
+    float3 dir,
+    float tanHalfAngle,
+    float voxelSize0,
+    float minDistance,
+    float maxDistance,
+    uint maxSteps)
+{
+    float3 accumRgb = float3(0.0);
+    float accumA = 0.0;
+    float t = voxelSize0 * 1.25;
+
+    for (uint i = 0u; i < maxSteps && t < maxDistance && accumA < 0.96; ++i)
+    {
+        float diam = max(voxelSize0, 2.0 * tanHalfAngle * t);
+        float stepDist = max(diam * 0.68, voxelSize0 * 0.90);
+        float clearanceWeight = saturate((t + stepDist - minDistance) / stepDist);
+        if (clearanceWeight > 0.0)
+        {
+            float4 tap;
+            float sampledVoxelSize;
+            float3 samplePos = originAnchorRel + dir * t;
+            if (!voxel_try_sample_clipmap(frame, vol0, vol1, vol2, vol3, samplePos, diam, tap, sampledVoxelSize))
+                break;
+
+            float stepCoverage = stepDist / max(stepDist, sampledVoxelSize * 0.90);
+            float w = (1.0 - accumA) * clearanceWeight * stepCoverage;
+            accumRgb += tap.rgb * w;
+            accumA += tap.a * w;
+        }
+        t += stepDist;
+    }
+
+    return float4(accumRgb, saturate(1.0 - accumA));
+}
+
+public float4 voxel_trace_specular_cone(
+    World3DVoxelFrameGpu frame,
+    GPUTextureId vol0,
+    GPUTextureId vol1,
+    GPUTextureId vol2,
+    GPUTextureId vol3,
+    float3 originAnchorRel,
+    float3 extraOriginBias,
+    float3 dir,
+    float roughness,
+    float tanHalfAngle,
+    float localVoxelSize,
+    float maxDistance,
+    float diffuseSkyVis,
+    uint maxSteps)
+{
+    float3 accumRgb = float3(0.0);
+    float accumA = 0.0;
+    float coneOffset = max(0.0, dot(extraOriginBias, dir));
+    float t = localVoxelSize * 1.15;
+
+    for (uint i = 0u; i < maxSteps && t < maxDistance && accumA < 0.96; ++i)
+    {
+        float diam = max(localVoxelSize, 2.0 * tanHalfAngle * (t + coneOffset));
+        float3 samplePos = originAnchorRel + dir * t;
+
+        float4 tap;
+        float stepVoxel;
+        if (!voxel_try_sample_clipmap(frame, vol0, vol1, vol2, vol3, samplePos, diam, tap, stepVoxel))
+            break;
+
+        float stepDist = max(max(diam, stepVoxel) * 0.65, max(stepVoxel * 0.85, t * 0.35));
+        float tapA = saturate(tap.a);
+        float3 surfaceRad = tapA > 1e-4 ? (tap.rgb / tapA) : float3(0.0);
+        float stepAlpha = saturate(tapA * clamp(stepDist / max(stepVoxel, 1e-3), 1.0, 2.0));
+        float w = 1.0 - accumA;
+        accumRgb += surfaceRad * (stepAlpha * w);
+        accumA += stepAlpha * w;
+        t += stepDist;
+    }
+
+    float visibility = saturate(1.0 - accumA);
+    if (visibility > 0.001)
+    {
+        float skyHorizonW = smoothstep(-0.08 - roughness * 0.25, 0.18 + roughness * 0.65, dir.z);
+        float3 skyCol = lerp(
+            frame.SkyHorizonAndAmbientFloor.rgb * 0.65,
+            frame.SkyZenithAndFrameIndex.rgb,
+            pow(saturate(dir.z), 0.55)) * skyHorizonW;
+        float3 groundBounce = lerp(float3(0.04, 0.036, 0.032), float3(0.08, 0.095, 0.12), saturate(dir.z * 0.5 + 0.5));
+        float skyOcc = saturate(diffuseSkyVis * 1.15);
+        skyOcc *= skyOcc;
+        float roughSkyAtten = lerp(0.55, 0.18, saturate(roughness));
+        accumRgb += (skyCol * (skyOcc * roughSkyAtten) + frame.SkyHorizonAndAmbientFloor.a * groundBounce * diffuseSkyVis) * visibility;
+    }
+
+    return float4(accumRgb, visibility);
+}
+
+public float3 voxel_evaluate_rsm_near_bounce(
+    World3DVoxelFrameGpu frame,
+    World3DView view,
+    World3DShadowFrameGpu shadowFrame,
+    float3 receiverAnchorRel,
+    float3 receiverNormal,
+    float2 samplePhase,
+    float voxelSize0)
+{
+    float rsmExtent = max(shadowFrame.RsmParams.x, 1.0);
+    float maxRadiusMeters = clamp(voxelSize0 * 10.0, 1.75, 3.5);
+    float searchUvRadius = maxRadiusMeters / rsmExtent;
+
+    float3 originToRsm = float3(view.OriginAnchorCell.xyz - frame.RsmCascade.CascadeCell.xyz) * WORLD3D_CELL_SIZE
+        - frame.RsmCascade.CascadeLocal.xyz;
+    float3 relRsm = originToRsm + receiverAnchorRel;
+    float4 clip = mul(float4(relRsm, 1.0), frame.RsmCascade.LightViewProj);
+    float invW = rcp(max(abs(clip.w), 1e-6));
+    float2 centerUv = clip.xy * invW * float2(0.5, -0.5) + float2(0.5, 0.5);
+    if (any(centerUv <= 0.01 || centerUv >= 0.99))
+        return float3(0.0);
+
+    Texture2D<float4> fluxTex = gpu_texture<Texture2D<float4>>(shadowFrame.RsmFluxTex.index);
+    Texture2D<float4> normTex = gpu_texture<Texture2D<float4>>(shadowFrame.RsmNormalTex.index);
+    Texture2D<float> depthTex = gpu_texture<Texture2D<float>>(frame.RsmDepthTex.index);
+    SamplerState s = shared_sampler_linear_clamp();
+    SamplerState sDepth = shared_sampler_nearest_clamp();
+
+    float baseAngle = samplePhase.x * 6.2831853;
+    float3 accum = float3(0.0);
+    [unroll]
+    for (uint ti = 0u; ti < 4u; ++ti)
+    {
+        float u = (float(ti) + samplePhase.y) * 0.25;
+        float radiusFraction = u * u;
+        float r = radiusFraction * searchUvRadius;
+        float ang = baseAngle + float(ti) * 2.3999632;
+        float2 uv = centerUv + float2(cos(ang), sin(ang)) * r;
+        if (any(uv <= 0.005 || uv >= 0.995))
+            continue;
+
+        float d = depthTex.SampleLevel(sDepth, uv, 0.0).r;
+        if (d <= 0.0 || d >= 0.9999)
+            continue;
+
+        float2 sampleNdc = uv * float2(2.0, -2.0) + float2(-1.0, 1.0);
+        float4 rsmRelH = mul(float4(sampleNdc, d, 1.0), frame.InvRsmLightViewProj);
+        float3 sampleAnchorRel = rsmRelH.xyz / max(abs(rsmRelH.w), 1e-6) - originToRsm;
+
+        float3 delta = sampleAnchorRel - receiverAnchorRel;
+        float distSq = dot(delta, delta);
+        if (distSq < 1e-4 || distSq > maxRadiusMeters * maxRadiusMeters)
+            continue;
+
+        float dist = sqrt(distSq);
+        float3 dir = delta / dist;
+        float recCos = saturate(dot(receiverNormal, dir));
+        if (recCos <= 0.0)
+            continue;
+
+        float3 emitterN = normalize(normTex.SampleLevel(s, uv, 0.0).xyz * 2.0 - 1.0);
+        float emCos = saturate(dot(emitterN, -dir));
+        float nearWindow = 1.0 - smoothstep(0.6, maxRadiusMeters, dist);
+        float3 flux = fluxTex.SampleLevel(s, uv, 0.0).rgb;
+        float weight = recCos * emCos * nearWindow / (distSq + 0.35);
+        float areaWeight = (maxRadiusMeters * maxRadiusMeters) * (radiusFraction * u);
+        accum += flux * (weight * areaWeight);
+    }
+    return accum;
 }

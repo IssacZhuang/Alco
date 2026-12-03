@@ -212,7 +212,8 @@ public sealed partial class TestWorld3DPhase3
             GPUTextureId.FromSampled(rd), GPUTextureId.FromSampled(rs), GPUTextureId.FromSampled(pd), GPUTextureId.FromSampled(ps), GPUTextureId.FromSampled(pg),
             GPUTextureId.FromStorage(resultD), GPUTextureId.FromStorage(resultS), GPUTextureId.FromStorage(resultG),
             (uint)tw, (uint)th, (uint)width, (uint)height, halfResolution ? 1u : 0u, frameIndex, Alpha,
-            GPUTextureId.FromSampled(emissive), GPUTextureId.FromStorage(normalResponse), interleavedDiffuse ? 1u : 0u, GPUTextureId.FromSampled(offsets));
+            GPUTextureId.FromSampled(emissive), GPUTextureId.FromStorage(normalResponse), interleavedDiffuse ? 1u : 0u, GPUTextureId.FromSampled(offsets),
+            GPUTextureId.Invalid, GPUTextureId.Invalid);
         DispatchVoxelTestKernel(harness, "World3DRasterGiDemosaic", root, tw, th);
         return (ReadVoxelOutput<Half4>(system, resultD), ReadVoxelOutput<Half4>(system, resultS), ReadVoxelOutput<Half4>(system, resultG));
 

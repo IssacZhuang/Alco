@@ -13,12 +13,16 @@ public struct VoxelInjectRoot
     public GPUBufferView Frame;
     public GPUBufferView Views;
     public GPUBufferView ShadowFrame;
+    public GPUBufferView StaticRadianceBuffer;
+    public GPUBufferView StaticPropBuffer;
     public GPUTextureId Vol0;
     public GPUTextureId Vol1;
     public GPUTextureId Vol2;
     public GPUTextureId Vol3;
     public uint DynamicMode;
-    public uint Reserved0;
+    public uint SliceOffset;
+    public uint SliceCount;
+    public uint BlitMode;
 };
 
 float4 readVolume(GPUTextureId vol0, GPUTextureId vol1, GPUTextureId vol2, GPUTextureId vol3, uint c, uint3 coord)
@@ -45,7 +49,10 @@ public void csMain(uint3 groupId : SV_GroupID, uint3 localId : SV_GroupThreadID)
     World3DVoxelFrameGpu frame = gpu_load<World3DVoxelFrameGpu>(root.Frame, 0u);
 
     uint poolCapacity = root.DynamicMode != 0u ? frame.DynamicCapacity : frame.StaticCapacity;
-    uint poolIdx = groupId.x;
+    uint sliceCount = root.DynamicMode == 0u ? max(root.SliceCount, 1u) : 1u;
+    uint poolIdx = (root.DynamicMode == 0u && root.BlitMode == 0u)
+        ? (groupId.x * sliceCount + root.SliceOffset)
+        : groupId.x;
     if (poolIdx >= poolCapacity)
         return;
 
@@ -68,16 +75,34 @@ public void csMain(uint3 groupId : SV_GroupID, uint3 localId : SV_GroupThreadID)
     if (cascade >= WORLD3D_VOXEL_CASCADE_COUNT)
         return;
 
+    uint baseVoxel = poolIdx * WORLD3D_VOXEL_BRICK_UINT4_STRIDE;
+    if (root.DynamicMode == 0u && root.BlitMode != 0u && (poolIdx % sliceCount) != root.SliceOffset)
+    {
+        for (uint k = 0u; k < 8u; ++k)
+        {
+            uint v = localId.x * 8u + k;
+            uint4 packed = gpu_load<uint4>(brickPool, baseVoxel + v);
+            uint rawCount = packed.w & 0xFFFFu;
+            if (rawCount == 0u)
+                continue;
+            float invN = rcp(float(min(rawCount, 31u)));
+            float opacity = saturate(float(packed.w >> 16) * (invN / 15.0));
+            float3 cachedDirect = voxel_rgb9e5_decode(gpu_load<uint>(root.StaticRadianceBuffer, baseVoxel + v));
+            uint3 subVoxel = uint3(v & 7u, (v >> 3) & 7u, v >> 6);
+            uint3 texelCoord = toroidalBrick * WORLD3D_VOXEL_BRICK_SIZE + subVoxel;
+            writeVolume(root.Vol0, root.Vol1, root.Vol2, root.Vol3, cascade, texelCoord, float4(cachedDirect, opacity));
+        }
+        return;
+    }
+
     World3DView view = gpu_load<World3DView>(root.Views, 0u);
     World3DShadowFrameGpu shadowFrame = gpu_load<World3DShadowFrameGpu>(root.ShadowFrame, 0u);
     World3DVoxelCascadeGpu cGpu = gpu_load<World3DVoxelCascadeGpu>(frame.Cascades, cascade);
     uint3 localBrick = voxel_toroidal_to_local(toroidalBrick, cGpu);
     float voxelSize = cGpu.OriginVoxelSize.w;
     float3 anchorToEye = float3(view.OriginAnchorCell.xyz - view.EyeCell.xyz) * WORLD3D_CELL_SIZE - view.EyeLocalNear.xyz;
-    // Radiance mips average volumes; normalize surface emission to the finest layer's cell depth.
     float emissiveScale = frame.EmissiveBoost / float(1u << cascade);
 
-    uint baseVoxel = poolIdx * WORLD3D_VOXEL_BRICK_UINT4_STRIDE;
     for (uint k = 0u; k < 8u; ++k)
     {
         uint v = localId.x * 8u + k;
@@ -88,7 +113,11 @@ public void csMain(uint3 groupId : SV_GroupID, uint3 localId : SV_GroupThreadID)
         float3 premultipliedEmissive;
         float opacity;
         if (!voxel_decode_accum(packed, albedo, normalWS, premultipliedEmissive, opacity))
+        {
+            if (root.DynamicMode == 0u)
+                gpu_store<uint>(root.StaticRadianceBuffer, baseVoxel + v, 0u);
             continue;
+        }
 
         uint3 subVoxel = uint3(v & 7u, (v >> 3) & 7u, v >> 6);
         uint3 texelCoord = toroidalBrick * WORLD3D_VOXEL_BRICK_SIZE + subVoxel;
@@ -158,6 +187,12 @@ public void csMain(uint3 groupId : SV_GroupID, uint3 localId : SV_GroupThreadID)
             float4 prev = readVolume(root.Vol0, root.Vol1, root.Vol2, root.Vol3, cascade, texelCoord);
             totalRadiance += prev.rgb * (1.0 - opacity);
             opacity += prev.a * (1.0 - opacity);
+        }
+        else
+        {
+            gpu_store<uint>(root.StaticRadianceBuffer, baseVoxel + v, voxel_rgb9e5_encode(totalRadiance));
+            if (root.BlitMode == 0u && sliceCount > 1u)
+                totalRadiance += voxel_rgb9e5_decode(gpu_load<uint>(root.StaticPropBuffer, baseVoxel + v));
         }
         writeVolume(root.Vol0, root.Vol1, root.Vol2, root.Vol3, cascade, texelCoord, float4(totalRadiance, opacity));
     }

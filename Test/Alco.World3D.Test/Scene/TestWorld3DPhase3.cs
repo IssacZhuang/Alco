@@ -79,9 +79,15 @@ public sealed partial class TestWorld3DPhase3
             "World3DVoxelMip",
             "World3DVoxelMipChain",
             "World3DVoxelPropagate",
+            "World3DRasterGiBounceMip",
             "World3DRasterGiTrace",
+            "World3DRasterGiBinRays",
+            "World3DRasterGiVoxelFallback",
+            "World3DRasterGiResolve",
             "World3DRasterGiDemosaic",
             "World3DRasterGiUpsample",
+            "World3DRasterGiAtrous",
+            "World3DBentCones",
         ];
         foreach (string module in modules)
         {
@@ -111,12 +117,17 @@ public sealed partial class TestWorld3DPhase3
             ("World3DVoxelPrepareArgs", 96),
             ("World3DVoxelExpandChunks", 32),
             ("World3DVoxelClear", 44),
-            ("World3DVoxelInject", 48),
+            ("World3DVoxelInject", 72),
             ("World3DVoxelMip", 24),
             ("World3DVoxelMipChain", 32),
-            ("World3DVoxelPropagate", 88),
-            ("World3DRasterGiDemosaic", 92),
-            ("World3DRasterGiUpsample", 96),
+            ("World3DVoxelPropagate", 96),
+            ("World3DRasterGiBounceMip", 32),
+            ("World3DRasterGiBinRays", 64),
+            ("World3DRasterGiResolve", 88),
+            ("World3DRasterGiDemosaic", 100),
+            ("World3DRasterGiUpsample", 104),
+            ("World3DRasterGiAtrous", 52),
+            ("World3DBentCones", 56),
         ];
         foreach ((string module, uint rootBytes) in kernels)
             Assert.That(compiler.Compile(module, ShaderPipelineKind.Compute).Reflection.Root?.SizeBytes, Is.EqualTo(rootBytes), module);
@@ -126,7 +137,10 @@ public sealed partial class TestWorld3DPhase3
         {
             CompiledShader trace = compiler.Compile("World3DRasterGiTrace", ShaderPipelineKind.Compute,
                 new ShaderCompileOptions { SpecializationArgs = [collectWork] });
-            Assert.That(trace.Reflection.Root?.SizeBytes, Is.EqualTo(100u), $"World3DRasterGiTrace ({target}, collectWork={collectWork})");
+            Assert.That(trace.Reflection.Root?.SizeBytes, Is.EqualTo(104u), $"World3DRasterGiTrace ({target}, collectWork={collectWork})");
+            CompiledShader fallback = compiler.Compile("World3DRasterGiVoxelFallback", ShaderPipelineKind.Compute,
+                new ShaderCompileOptions { SpecializationArgs = [collectWork] });
+            Assert.That(fallback.Reflection.Root?.SizeBytes, Is.EqualTo(136u), $"World3DRasterGiVoxelFallback ({target}, collectWork={collectWork})");
         }
 
         ReadOnlySpan<string> surfaces = ["World3DPbrStandard", CustomSurfaceModule];

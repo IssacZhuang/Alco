@@ -32,6 +32,8 @@ public struct RasterGiUpsampleRoot
     public GPUBufferView Views;
     public uint InterleavedDiffuse;
     public GPUTextureId ReceiverOffsets;
+    public GPUTextureId PrevMomentsTex;
+    public GPUTextureId OutMomentsTex;
 };
 
 float surfaceWeight(Texture2D<float> depthTex, Texture2D<float4> normalTex, int2 fullSize,
@@ -119,6 +121,7 @@ struct SpatialEstimate
     float4 maxD;
     float4 minS;
     float4 maxS;
+    float variance;
 };
 
 SpatialEstimate singleTap(RasterGiUpsampleRoot root, int2 h, float3 normal, float3 perturbation)
@@ -127,6 +130,7 @@ SpatialEstimate singleTap(RasterGiUpsampleRoot root, int2 h, float3 normal, floa
     loadForNormal(root, h, normal, perturbation, s.diffuse, s.specular);
     s.minD = s.maxD = s.diffuse;
     s.minS = s.maxS = s.specular;
+    s.variance = 0.001;
     return s;
 }
 
@@ -210,6 +214,8 @@ bool reconstruct(RasterGiUpsampleRoot root, uint2 pixel, float depth, float3 nor
     s.minD = s.minS = float4(1e9);
     s.maxD = s.maxS = float4(-1e9);
     float weightSum = 0.0;
+    float lumSum = 0.0;
+    float lumSqSum = 0.0;
     [unroll]
     for (int i = 0; i < 4; ++i)
     {
@@ -225,6 +231,9 @@ bool reconstruct(RasterGiUpsampleRoot root, uint2 pixel, float depth, float3 nor
         }
         float4 diffuse, specular;
         loadForNormal(root, f.base + int2(i & 1, i >> 1), tapNormal, perturbation, diffuse, specular);
+        float lum = voxel_tonemap_luma(voxel_luma(diffuse.rgb));
+        lumSum += lum * w;
+        lumSqSum += lum * lum * w;
         s.diffuse += diffuse * w;
         s.specular += specular * w;
         s.minD = min(s.minD, diffuse);
@@ -239,6 +248,8 @@ bool reconstruct(RasterGiUpsampleRoot root, uint2 pixel, float depth, float3 nor
         // Diffuse alpha is visibility, not a filter weight. Reconstruct both RGBA signals on the same support.
         s.diffuse /= weightSum;
         s.specular /= weightSum;
+        float meanLum = lumSum / weightSum;
+        s.variance = max(0.0, (lumSqSum / weightSum) - meanLum * meanLum);
         return true;
     }
 
@@ -299,12 +310,15 @@ public void csMain(uint3 id : SV_DispatchThreadID)
     RWTexture2D<float4> outD = gpu_texture<RWTexture2D<float4>>(root.OutDiffuseTex.index);
     RWTexture2D<float4> outS = gpu_texture<RWTexture2D<float4>>(root.OutSpecularTex.index);
     RWTexture2D<float4> outGeometry = gpu_texture<RWTexture2D<float4>>(root.OutGeometryTex.index);
+    bool hasOutMoments = root.OutMomentsTex.index != WORLD3D_VOXEL_INVALID_INDEX && root.OutMomentsTex.index != 0u;
     float depth = depthTex.Load(p);
     if (!(depth > 0.0))
     {
         outD[pixel] = float4(0.0, 0.0, 0.0, 1.0);
         outS[pixel] = float4(0.0);
         outGeometry[pixel] = float4(0.0);
+        if (hasOutMoments)
+            gpu_texture<RWTexture2D<float4>>(root.OutMomentsTex.index)[pixel] = float4(0.0);
         return;
     }
 
@@ -321,32 +335,57 @@ public void csMain(uint3 id : SV_DispatchThreadID)
     s.specular.rgb *= receiver.w;
     s.minS.rgb *= receiver.w;
     s.maxS.rgb *= receiver.w;
+
+    float spatialLum = voxel_tonemap_luma(voxel_luma(s.diffuse.rgb));
+    float outM1 = spatialLum;
+    float outM2 = spatialLum * spatialLum;
+    float outHistLen = 1.0;
+    float outVar = supported ? s.variance : 0.002;
+
     bool partialFootprint = !supported || rejectedWeight > 0.0;
     uint age = 0u;
     if (root.TemporalBlendAlpha < 0.999)
     {
         VoxelHistoryTextures prev = { root.MotionTex, root.MaterialTex, root.PrevHistoryDiffuseTex, root.PrevHistorySpecularTex, root.PrevGeometryTex };
         VoxelHistorySample h;
-        if (voxel_try_sample_history(prev, pixel, size, logDepth, normal, true, partialFootprint ? 2u : 3u, h))
+        VoxelHistoryMomentsSample prevMom;
+        if (voxel_try_sample_history_with_moments(prev, root.PrevMomentsTex, pixel, size, logDepth, normal, true, partialFootprint ? 2u : 3u, h, prevMom))
         {
             if (partialFootprint)
             {
-                // Renormalizing a one-sided footprint to 100% mistakes extrapolation for a lighting
-                // change. Only its covered fraction supplies new evidence; a hole carries history alone.
                 float coverage = supported ? saturate(1.0 - rejectedWeight) : 0.0;
-                float alphaS = 1.0 - voxel_specular_retention(1.0 - root.TemporalBlendAlpha, h.roughness);
-                s.diffuse = lerp(h.diffuse, s.diffuse, coverage * root.TemporalBlendAlpha);
+                float histLen = coverage > 0.0 ? min(prevMom.histLen + coverage, 32.0) : max(1.0, prevMom.histLen);
+                float alphaD = hasOutMoments ? max(root.TemporalBlendAlpha, rcp(histLen)) : root.TemporalBlendAlpha;
+                float alphaS = 1.0 - voxel_specular_retention(1.0 - alphaD, h.roughness);
+                s.diffuse = lerp(h.diffuse, s.diffuse, coverage * alphaD);
                 s.specular.rgb = lerp(h.specular.rgb, s.specular.rgb, coverage * alphaS);
                 s.specular.a = coverage > 0.0 ? s.specular.a : h.specular.a;
                 age = h.carriedFrames + 1u;
                 supported = true;
+
+                float momAlpha = coverage * max(0.2, rcp(histLen));
+                outM1 = lerp(prevMom.moments.x, spatialLum, momAlpha);
+                outM2 = lerp(prevMom.moments.y, spatialLum * spatialLum, momAlpha);
+                float tempVar = max(0.0, outM2 - outM1 * outM1);
+                outHistLen = histLen;
+                outVar = histLen < 4.0 ? lerp(s.variance, tempVar, saturate((histLen - 1.0) / 3.0)) : tempVar;
             }
             else
             {
-                voxel_blend_history(h, root.TemporalBlendAlpha, root.InterleavedDiffuse != 0u, noise, s.minD, s.maxD, s.minS, s.maxS, s.diffuse, s.specular);
+                float histLen = min(prevMom.histLen + 1.0, 32.0);
+                float alphaD = hasOutMoments ? max(root.TemporalBlendAlpha, rcp(histLen)) : root.TemporalBlendAlpha;
+                voxel_blend_history(h, alphaD, root.InterleavedDiffuse != 0u, noise, s.minD, s.maxD, s.minS, s.maxS, s.diffuse, s.specular);
+                float momAlpha = max(0.2, rcp(histLen));
+                outM1 = lerp(prevMom.moments.x, spatialLum, momAlpha);
+                outM2 = lerp(prevMom.moments.y, spatialLum * spatialLum, momAlpha);
+                float tempVar = max(0.0, outM2 - outM1 * outM1);
+                outHistLen = histLen;
+                outVar = histLen < 4.0 ? lerp(s.variance, tempVar, saturate((histLen - 1.0) / 3.0)) : tempVar;
             }
         }
     }
+    if (hasOutMoments)
+        gpu_texture<RWTexture2D<float4>>(root.OutMomentsTex.index)[pixel] = float4(outM1, outM2, outHistLen, outVar);
     outGeometry[pixel] = supported ? voxel_pack_receiver(normal, logDepth, age) : float4(0.0);
     outD[pixel] = s.diffuse;
     outS[pixel] = s.specular;

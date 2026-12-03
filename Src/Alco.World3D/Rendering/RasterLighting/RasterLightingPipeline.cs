@@ -10,6 +10,7 @@ public sealed partial class World3DScene
         private readonly World3DScene _scene;
         private readonly Shader _deferredLightingShader;
         private ulong _shadowSceneRevision = 1;
+        private int _dynamicGiInstanceCount;
 
         public RasterLightingPipeline(World3DScene scene)
         {
@@ -33,7 +34,7 @@ public sealed partial class World3DScene
                 ?? throw new InvalidOperationException($"{lightingModule} did not reflect a root layout."));
         }
 
-        public bool RequiresHiZ => Ssr.Enabled || (RasterGi.Enabled && RasterGi.SsrtgiEnabled);
+        public bool RequiresHiZ => Ssr.Enabled || (RasterGi.Enabled && (RasterGi.SsrtgiEnabled || RasterGi.BentConesEnabled));
         public BufferSlice ShadowFrameData => _frameShadowData;
         public float IndirectDiffuseIntensity => MathF.Max(0f, RasterGi.IndirectDiffuseIntensity);
 
@@ -102,13 +103,26 @@ public sealed partial class World3DScene
         {
             AddPointShadowCaster(slot, instance);
             MarkShadowSceneDirty();
-            if (!instance.Description.Dynamic && instance.Description.AffectsGlobalIllumination
-                && instance.Material.Route.AlphaMode != World3DAlphaMode.Blend)
-                MarkRasterGiSpatialDirty(instance.Spatial);
+            if (instance.Description.AffectsGlobalIllumination && instance.Material.Route.AlphaMode != World3DAlphaMode.Blend)
+            {
+                if (instance.Description.Dynamic)
+                    ++_dynamicGiInstanceCount;
+                else
+                    MarkRasterGiSpatialDirty(instance.Spatial);
+            }
         }
 
         public void OnInstanceUpdated(int slot, InstanceEntry previous, InstanceEntry current)
         {
+            bool prevDyn = previous.Description.Dynamic && previous.Description.AffectsGlobalIllumination
+                && previous.Material.Route.AlphaMode != World3DAlphaMode.Blend;
+            bool currDyn = current.Description.Dynamic && current.Description.AffectsGlobalIllumination
+                && current.Material.Route.AlphaMode != World3DAlphaMode.Blend;
+            if (prevDyn && !currDyn)
+                --_dynamicGiInstanceCount;
+            else if (!prevDyn && currDyn)
+                ++_dynamicGiInstanceCount;
+
             if (!previous.Description.Dynamic && previous.Description.AffectsGlobalIllumination
                 && previous.Material.Route.AlphaMode != World3DAlphaMode.Blend)
                 MarkRasterGiSpatialDirty(previous.Spatial);
@@ -121,9 +135,13 @@ public sealed partial class World3DScene
 
         public void OnInstanceRemoved(int slot, InstanceEntry instance)
         {
-            if (!instance.Description.Dynamic && instance.Description.AffectsGlobalIllumination
-                && instance.Material.Route.AlphaMode != World3DAlphaMode.Blend)
-                MarkRasterGiSpatialDirty(instance.Spatial);
+            if (instance.Description.AffectsGlobalIllumination && instance.Material.Route.AlphaMode != World3DAlphaMode.Blend)
+            {
+                if (instance.Description.Dynamic)
+                    --_dynamicGiInstanceCount;
+                else
+                    MarkRasterGiSpatialDirty(instance.Spatial);
+            }
             RemovePointShadowCaster(slot, instance);
             MarkShadowSceneDirty();
         }
