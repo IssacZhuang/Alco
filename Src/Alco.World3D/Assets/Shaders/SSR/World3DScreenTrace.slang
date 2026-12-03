@@ -133,7 +133,7 @@ public bool world3d_trace_screen_ray(World3DScreenRay ray, World3DScreenMarch ma
             if (curPx.x < 0.0 || curPx.x >= float(fullDims.x) || curPx.y < 0.0 || curPx.y >= float(fullDims.y))
                 break;
 
-            int2 levelDims = screenLevelDims(int2(fullDims), level);
+            int2 levelDims = level == 0 ? int2(fullDims) : max(int2(1, 1), int2(mip0Dims >> uint(level - 1)));
             float cellSize = float(1u << uint(level));
             int2 cell = clamp(int2(floor(curPx / cellSize)), int2(0, 0), levelDims - int2(1, 1));
             float nextEdgeX = pDelta.x >= 0.0
@@ -188,9 +188,11 @@ public bool world3d_trace_screen_ray(World3DScreenRay ray, World3DScreenMarch ma
                 {
                     float rayLinZ = linearViewZ(march.nearPlane, rayZ);
                     float sceneLinZ = linearViewZ(march.nearPlane, sceneDepth);
+                    float thickness = march.thickness * (1.0 + sampleT * 0.5);
+                    float error = rayLinZ - sceneLinZ;
                     float zSpan = abs(linearViewZ(march.nearPlane, nextZ) - linearViewZ(march.nearPlane, curZ));
-                    float thickness = max(march.thickness * (1.0 + sampleT * 0.5), min(zSpan * 1.5, march.thickness * 2.5));
-                    if (rayLinZ - sceneLinZ <= thickness)
+                    thickness = max(thickness, min(zSpan * 1.5, march.thickness * 2.5));
+                    if (error <= thickness)
                     {
                         hitFound = true;
                         prevT = curT;
