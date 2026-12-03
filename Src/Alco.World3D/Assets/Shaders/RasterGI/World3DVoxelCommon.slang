@@ -212,27 +212,39 @@ public float voxel_specular_retention(float keep, float roughness)
     return lerp(keep * keep * keep, keep, smoothstep(0.12, 0.65, roughness));
 }
 
-public void voxel_blend_history(VoxelHistorySample h, float alpha, bool interleavedDiffuse, float4 minD, float4 maxD, float4 minS, float4 maxS,
-    inout float4 diffuse, inout float4 specular)
+// The spatial specular alpha is 0 for Only and 1 for Hybrid on every solid tap of a frame.
+// Its signed excess carries diffuse sampling noise on exactly the same footprint, never into history.
+public float voxel_unpack_diffuse_noise(inout float4 specular)
+{
+    float alpha = saturate(specular.a);
+    float noise = saturate(abs(specular.a - alpha));
+    specular.a = alpha;
+    return noise;
+}
+
+public void voxel_blend_history(VoxelHistorySample h, float alpha, bool interleavedDiffuse, float noise,
+    float4 minD, float4 maxD, float4 minS, float4 maxS, inout float4 diffuse, inout float4 specular)
 {
     float keep = 1.0 - alpha;
     float4 padD = max(abs(maxD - minD) * 0.35, float4(0.015));
+    float stableKeep = keep;
     if (interleavedDiffuse)
     {
-        // Even a single rotating-lobe estimate needs amplitude headroom on a validated surface.
-        // Scale each channel's bounds for both confidence and clipping; an unlit channel stays black.
-        const float amplitudeRatio = 1.6;
+        // Disagreement among lobes is not a light switch. Scale per channel: an extinguished channel stays black.
+        float amplitudeRatio = 1.6 * (1.0 + noise);
         minD.rgb /= amplitudeRatio;
         maxD.rgb *= amplitudeRatio;
         padD.rgb = min(padD.rgb, maxD.rgb);
+        padD.a += 0.5 * noise;
+        stableKeep = lerp(keep, sqrt(sqrt(keep)), noise);
     }
-    float diffuseKeep = keep * lightingHistoryConfidence(h.diffuse.rgb, diffuse.rgb, minD.rgb, maxD.rgb);
+    float diffuseKeep = stableKeep * lightingHistoryConfidence(h.diffuse.rgb, diffuse.rgb, minD.rgb, maxD.rgb);
     float specularKeep = voxel_specular_retention(keep, h.roughness)
         * lightingHistoryConfidence(h.specular.rgb, specular.rgb, minS.rgb, maxS.rgb);
     float3 padS = max(abs(maxS.rgb - minS.rgb) * 0.35, float3(0.015));
     float4 d = clamp(h.diffuse, minD - padD, maxD + padD);
     float3 s = clamp(h.specular.rgb, minS.rgb - padS, maxS.rgb + padS);
-    diffuse = lerp(diffuse, d, float4(float3(diffuseKeep), keep));
+    diffuse = lerp(diffuse, d, float4(float3(diffuseKeep), stableKeep));
     specular.rgb = lerp(specular.rgb, s, specularKeep);
 }
 

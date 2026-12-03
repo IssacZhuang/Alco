@@ -358,6 +358,8 @@ void MainCS(uint3 id : SV_DispatchThreadID)
                 bounce += reflectedDiffuseHistory(root, id.xy, fullSize, depth, n, albedo, material);
                 source = float4(bounce + emissive * root.EmissiveBoost, 1.0);
             }
+            source.a = world3d_diffuse_source_alpha(depthTexture, shared_sampler_nearest_clamp(), pixel.xy,
+                int2(fullSize), view.ViewportSizeInvSize.zw, depth, source.a);
             gpu_texture<RWTexture2D<float4>>(root.BounceSource.index)[id.xy] = source;
             // Only the display base can carry a shadow diagnostic; the trace source above stays physical.
             hdr[id.xy] = float4(shadowDebug ? shadowDebugColor(shadowFrame.DebugView, shadow) : direct + emissive, 1.0);

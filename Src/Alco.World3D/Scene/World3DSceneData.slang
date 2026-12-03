@@ -159,6 +159,53 @@ public bool voxel_same_surface_depth(Texture2D<float> depthTex, int2 size, int2 
         || voxel_depth_matches(depthTex, tap + delta, size, tapDepth + dz, tolerance);
 }
 
+/// Encodes an observed backing behind a one- or two-pixel foreground in the RGBA16F diffuse source alpha.
+public float world3d_diffuse_source_alpha(Texture2D<float> depthTex, SamplerState samplerState, int2 pixel,
+    int2 size, float2 invSize, float depth, float eligibility)
+{
+    // Two corner gathers supply left/up and right/down. A continuous plane usually fails this single gate.
+    float2 neg = depthTex.GatherRed(samplerState, float2(pixel) * invSize).xz;
+    float2 pos = depthTex.GatherRed(samplerState, (float2(pixel) + 1.0) * invSize).zx;
+    float farLimit = 0.75 * depth;
+    if (all(min(neg, pos) >= farLimit)) return eligibility;
+
+    float backing = -1.0;
+    [unroll]
+    for (int axis = 0; axis < 2; ++axis)
+    {
+        // A clamped/offscreen texel must never supply a witness, even if the other side really is sky.
+        if (pixel[axis] == 0 || pixel[axis] + 1 >= size[axis]) continue;
+        bool farNeg = neg[axis] < farLimit, farPos = pos[axis] < farLimit;
+        if (!farNeg && !farPos) continue;
+        float pairMax = max(neg[axis], pos[axis]);
+        if (farNeg != farPos)
+        {
+            // Cross at most one more foreground texel, and only if it agrees in depth. Never accept a 2+2 bracket.
+            if (abs(pairMax - depth) > 0.125 * depth) continue;
+            int2 other = pixel;
+            other[axis] += farNeg ? 2 : -2;
+            if (other[axis] < 0 || other[axis] >= size[axis]) continue;
+            float farDepth = depthTex.Load(int3(other, 0));
+            if (!(farDepth < farLimit)) continue;
+            pairMax = max(farNeg ? neg[axis] : pos[axis], farDepth);
+        }
+        // Reverse-Z is affine on a projected plane: the larger endpoint bounds a sloped backing, unlike its average.
+        backing = max(backing, pairMax);
+    }
+    if (backing < 0.0) return eligibility;
+    // Regular alpha stays 0/1. Supported geometry stores signed front/back; only two sky witnesses encode pure sky.
+    float tag = backing == 0.0 ? 65504.0 : min(depth / backing, 32768.0);
+    return eligibility >= 0.5 ? tag : -tag;
+}
+
+/// Returns a conservative backing/foreground reverse-Z ratio, zero for observed sky, or -1 for ordinary 0/1 alpha.
+public float world3d_diffuse_backing_ratio(float alpha)
+{
+    float tag = abs(alpha);
+    if (!(tag > 1.0)) return -1.0;
+    return tag == 65504.0 ? 0.0 : min(1.0, (1.0 + 1.0 / 1024.0) / tag); // Allow for an upward FP16 rounding of front/back.
+}
+
 float4 diffuseBlockDepths(Texture2D<float> depthTex, SamplerState clampSampler, uint2 block, float2 invSize)
 {
     // Gather returns (-x,+y), (+x,+y), (+x,-y), (-x,-y). Keep x + 2*y indexing throughout.

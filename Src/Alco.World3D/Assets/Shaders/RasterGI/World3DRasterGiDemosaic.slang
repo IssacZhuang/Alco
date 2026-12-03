@@ -213,12 +213,13 @@ public void csMain(uint3 id : SV_DispatchThreadID)
     }
     else
     {
+        float noise = root.InterleavedDiffuse != 0u ? voxel_unpack_diffuse_noise(spatialSpec) : 0.0;
         float logDepth = log2(centerDepth);
         gpu_texture<RWTexture2D<float4>>(root.OutGeometryTex.index)[id.xy] = float4(centerN, logDepth);
         VoxelHistoryTextures prev = { root.MotionTex, root.MaterialTex, root.PrevHistoryDiffuseTex, root.PrevHistorySpecularTex, root.PrevGeometryTex };
         VoxelHistorySample h;
         if (root.TemporalBlendAlpha < 0.999 && voxel_try_sample_history(prev, centerFull, fullSize, logDepth, centerN, false, 0u, h))
-            voxel_blend_history(h, root.TemporalBlendAlpha, root.InterleavedDiffuse != 0u, minDiff, maxDiff, minSpec, maxSpec, spatialDiff, spatialSpec);
+            voxel_blend_history(h, root.TemporalBlendAlpha, root.InterleavedDiffuse != 0u, noise, minDiff, maxDiff, minSpec, maxSpec, spatialDiff, spatialSpec);
     }
 
     outDiff[id.xy] = spatialDiff;

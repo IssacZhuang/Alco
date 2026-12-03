@@ -407,6 +407,33 @@ public sealed partial class TestWorld3DPhase3
         }
     }
 
+    /// <summary>Checks that lobe disagreement affects retention only on a compatible receiver with unchanged lighting.</summary>
+    [Test, NonParallelizable, Category("AlcoGpu"), Category("VulkanCompact")]
+    public void VulkanCompactRasterGiUpsampleUsesLobeVarianceOnlyOnValidHistory()
+    {
+        const int width = 32, height = 4, count = width * height;
+        Vector4 current = new(0.25f, 0, 0, 0.5f), previous = new(0.375f, 0, 0, 0.5f);
+        UpsampleHistory history = new(count, PackedReceiver(128, 128, 385));
+        Array.Fill(history.Diffuse, (Half4)previous);
+        history.Material[width + 12].A = 0;
+        history.Diffuse[width + 13] = new Half4(0, 0.5f, 0, 0.5f);
+        float[] tags = [0, -1, 1, 2]; // Quiet/noisy Only, then quiet/noisy Hybrid.
+        Half4[] spec = new Half4[count / 4];
+        for (int i = 0; i < spec.Length; i++) spec[i] = new Half4(0, 0, 0, tags[i % (width / 2) / 4]);
+        var (d, s, _) = RunVoxelUpsample(width, height, 0, Enumerable.Repeat(0.125f, count).ToArray(),
+            Enumerable.Repeat(new Half4(0.5f, 0.5f, 1, 0.5f), count).ToArray(), Enumerable.Repeat(new Half4(0, 0, 0, 0.5f), count).ToArray(),
+            Enumerable.Repeat((Half4)current, spec.Length).ToArray(), spec, new Half4[spec.Length], history, interleavedDiffuse: true);
+        for (int patch = 0; patch < tags.Length; patch++)
+        {
+            int i = width + 3 + patch * 8;
+            float keep = (patch & 1) == 0 ? 1 - Alpha : MathF.Pow(1 - Alpha, 0.25f);
+            Assert.That((float)d[i].X, Is.EqualTo(Vector4.Lerp(current, previous, keep).X).Within(0.0005));
+            Assert.That((float)s[i].W, Is.EqualTo(patch < 2 ? 0f : 1f), "Noise metadata must never reach the resolved specular channel.");
+        }
+        AssertVector(d[width + 12], current, "No retention on a newly visible noisy receiver");
+        AssertVector(d[width + 13], current, "High variance must not keep the old light color");
+    }
+
     /// <summary>Checks mapped surface gating, edge rescue and coverage-weighted history at the full-resolution destination.</summary>
     [Test, NonParallelizable, Category("AlcoGpu"), Category("VulkanCompact")]
     public void VulkanCompactRasterGiUpsampleUsesMappedSupportForRescueAndHistory()

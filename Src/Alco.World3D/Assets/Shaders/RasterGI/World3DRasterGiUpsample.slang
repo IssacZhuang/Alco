@@ -317,6 +317,7 @@ public void csMain(uint3 id : SV_DispatchThreadID)
     SpatialEstimate s;
     float rejectedWeight;
     bool supported = reconstruct(root, pixel, depth, normal, receiver.xyz - geomNormal, s, rejectedWeight);
+    float noise = root.InterleavedDiffuse != 0u ? voxel_unpack_diffuse_noise(s.specular) : 0.0;
     s.specular.rgb *= receiver.w;
     s.minS.rgb *= receiver.w;
     s.maxS.rgb *= receiver.w;
@@ -342,7 +343,7 @@ public void csMain(uint3 id : SV_DispatchThreadID)
             }
             else
             {
-                voxel_blend_history(h, root.TemporalBlendAlpha, root.InterleavedDiffuse != 0u, s.minD, s.maxD, s.minS, s.maxS, s.diffuse, s.specular);
+                voxel_blend_history(h, root.TemporalBlendAlpha, root.InterleavedDiffuse != 0u, noise, s.minD, s.maxD, s.minS, s.maxS, s.diffuse, s.specular);
             }
         }
     }

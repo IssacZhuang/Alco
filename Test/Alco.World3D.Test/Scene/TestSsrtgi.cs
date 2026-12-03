@@ -385,13 +385,14 @@ public sealed partial class TestWorld3DPhase3
             Check("moving", subpixel);
         });
 
-        static void Check(string camera, (double MinTint, double MaxRms) stats)
+        static void Check(string camera, (double MinTint, double MeanDelta, double MaxRms) stats)
         {
             Assert.That(stats.MinTint, Is.GreaterThan(20), $"A dark or neutral shelf cannot demonstrate stable {camera} color transfer.");
+            Assert.That(stats.MeanDelta, Is.LessThan(1), $"Mean per-pixel frame change on the {camera} lit shelf must stay below one sRGB code.");
             Assert.That(stats.MaxRms, Is.LessThan(2 + 0.15 * stats.MinTint), $"{camera} red RMS flicker relative to lit signal: {stats}.");
         }
 
-        (double MinTint, double MaxRms) Measure(bool moving)
+        (double MinTint, double MeanDelta, double MaxRms) Measure(bool moving)
         {
             const int frames = 16; // Four complete cycles of the 2x2 half-rate sampling lattice.
             var (x0, x1, y0, y1) = s_ssrtgiShelfPatch;
@@ -422,12 +423,12 @@ public sealed partial class TestWorld3DPhase3
                 previous = current;
             }
             Array.Sort(changes);
-            double meanTint = totalTint / frames;
+            double meanTint = totalTint / frames, meanDelta = changes.Average();
             string relative = meanTint >= 1 ? $"{maxRms / meanTint:P1}" : "n/a (dark)";
             TestContext.WriteLine($"{(emissiveControl ? "emissive" : "sky-lit paint")}, {(moving ? "subpixel" : "static")}: " +
-                $"shelf tint min/mean={minTint:F2}/{meanTint:F2}, per-pixel |delta R| mean/p95={changes.Average():F2}/{changes[(changes.Length - 1) * 95 / 100]}, " +
+                $"shelf tint min/mean={minTint:F2}/{meanTint:F2}, per-pixel |delta R| mean/p95={meanDelta:F2}/{changes[(changes.Length - 1) * 95 / 100]}, " +
                 $"worst frame RMS={maxRms:F2} sRGB codes ({relative} of mean tint).");
-            return (minTint, maxRms);
+            return (minTint, meanDelta, maxRms);
         }
     }
 

@@ -6,6 +6,53 @@ namespace Alco.World3D.Test;
 
 public sealed partial class TestWorld3DPhase3
 {
+    /// <summary>Checks the light on the backing surface, not on the silhouette of a suspended foreground wire.</summary>
+    [Test, NonParallelizable, Category("AlcoGpu"), Category("VulkanCompact")]
+    public void VulkanCompactSsrtgi_ProjectedWireDoesNotCutOffTheFloorBehindIt()
+    {
+        using SceneHarness harness = new(GraphicsBackend.VulkanCompact);
+        using Texture output = harness.CreateOutput(SsrtgiSize, SsrtgiSize);
+        ConfigureSsrtgi(harness, half: true, reference: false);
+        World3DScene scene = harness.Scene;
+        scene.RasterGi.SsrtgiOnly = true;
+        scene.RasterGi.SsrtgiMaxDistanceMeters = 32;
+        scene.Lighting = scene.Lighting with { DirectionToSun = -Vector3.UnitZ, SunRadianceScale = 0, NightFloor = 0.5f, SkyExposure = 1, AmbientSaturation = 0 };
+        World3DInstanceDesc floor = AddSsrtgiFloor(scene, new World3DMaterialDesc());
+        Assert.That(scene.TryRegisterMaterial(new World3DMaterialDesc { BaseColor = new(0, 0, 0, 1) }, out var black), Is.True);
+        World3DInstanceDesc blocker = floor with { Material = black, Dynamic = true, AffectsGlobalIllumination = true };
+        World3DCamera camera = LookAt(new(0, 0, 3), Vector3.Zero) with { Fov = MathF.PI / 2 };
+        var open = Measure();
+        // At 1 m from the eye this is exactly one raster column (64). Both probes are floor pixels, not wire pixels.
+        WorldInstanceHandle wire = AddSsrtgiBox(scene, blocker, new(0.5 / 64, 0, 2 - 1.0 / 2048), new(0.49f / 64, 1.05f, 1f / 2048));
+        var thin = Measure();
+        Assert.That(scene.TryRemoveInstance(wire), Is.True);
+        AddSsrtgiBox(scene, blocker, new(0.5 / 64, 0, 2 - 1.0 / 2048), new(6f / 64, 1.05f, 1f / 2048));
+        var solid = Measure();
+        double thinLoss = open.Near - thin.Near, solidLoss = open.Near - solid.Near;
+        TestContext.WriteLine($"Foreground over the same floor (near, control) open={open}, wire={thin}, panel={solid}; losses {thinLoss:F2}/{solidLoss:F2} sRGB.");
+        Assert.Multiple(() =>
+        {
+            Assert.That(open.Near, Is.GreaterThan(75));
+            Assert.That(solidLoss, Is.GreaterThan(4), "A broad opaque foreground is not evidence of open space.");
+            Assert.That(thinLoss, Is.LessThan(0.60 * solidLoss), "A wire must not cast the screen-space shadow of a solid panel across the backing floor.");
+            Assert.That(thin.Control, Is.EqualTo(open.Control).Within(4), "Do not brighten the whole floor to compensate for the wire.");
+        });
+
+        (double Near, double Control) Measure()
+        {
+            scene.ResetMotionVectorHistory();
+            CaptureSsrtgi(harness, output, camera, World3DLightingDebugView.GiDiffuse, 16);
+            double near = 0, control = 0;
+            for (int phase = 0; phase < 16; phase++)
+            {
+                byte[] pixels = CaptureSsrtgi(harness, output, camera, World3DLightingDebugView.GiDiffuse);
+                near += AverageRegionLuma(pixels, SsrtgiSize, 51, 55, 40, 88) + AverageRegionLuma(pixels, SsrtgiSize, 74, 78, 40, 88);
+                control += AverageRegionLuma(pixels, SsrtgiSize, 8, 16, 40, 88) + AverageRegionLuma(pixels, SsrtgiSize, 112, 120, 40, 88);
+            }
+            return (near / 32, control / 32);
+        }
+    }
+
     /// <summary>Checks four-direction half-rate GI on newly visible one-pixel receivers, their exposed backing, and a floor contact.</summary>
     [Test, NonParallelizable, Category("AlcoGpu"), Category("VulkanCompact")]
     public void VulkanCompactSsrtgi_HalfRateRepresentsNewThinReceiversWithoutBleeding()

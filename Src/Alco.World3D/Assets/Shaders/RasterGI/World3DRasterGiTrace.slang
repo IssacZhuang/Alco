@@ -215,12 +215,31 @@ bool prepareDiffuseScreen(RasterGiTraceRoot root, World3DView view, float depth,
     return screen.clipOrigin.w >= nearPlane;
 }
 
-// Equal-area annuli on the projected cosine disk. Opposite azimuths are sampled together so that
-// a vertical receiver does not randomly alternate between an all-sky and an all-ground hemisphere.
-float3 sampleDiffusePair(uint i, uint count, float2 phase, float3 normal, float3 tangent, float3 bitangent)
+/// Returns the rotation and equal-area radial offset for a trace cell on the submitted frame.
+public float2 diffuseScreenPhase(uint2 cell, uint frameIndex, float2 noise)
+{
+    // Fold the 10-bit frame index into a nibble. Each aligned block of 16 frames or 16 stride-four
+    // revisits varies all four bits; shifting by the receiver phase alone would lose that property.
+    uint folded = frameIndex ^ (frameIndex >> 4u) ^ (frameIndex >> 8u);
+    uint angle = folded ^ (folded >> 2u);
+    uint ring = angle ^ (folded >> 1u); // Low two bits of (angle, ring) permute all 16 joint strata.
+
+    // Each 2x2 tile still spans all four quarters in each dimension on every frame.
+    uint lane = ((cell.x & 1u) << 1u) | (cell.y & 1u);
+    uint2 tile = cell >> 1u;
+    uint seed = tile.x * 0x9e3779b9u + tile.y * 0x85ebca6bu;
+    uint2 strata = (uint2(lane + angle, lane * 3u + ring) + uint2(seed >> 24u, seed >> 28u)) & 3u;
+    float2 jitter = frac(noise + float(frameIndex) * float2(0.7548776662, 0.5698402909));
+    return (float2(strata) + clamp(jitter, 0.00001, 0.99999)) * 0.25; // Exclude the disk center and rim.
+}
+
+/// Samples opposite azimuths together in equal-area annuli on the projected cosine disk.
+public float3 sampleDiffusePair(uint i, uint count, float2 phase, float3 normal, float3 tangent, float3 bitangent)
 {
     uint pair = i >> 1u;
-    float radiusSq = (float(pair) + phase.y) * (2.0 / float(count));
+    // Mirrored offsets keep mean radius squared at 1/2 on every frame without biasing either annulus.
+    float offset = (pair & 1u) == 0u ? phase.y : 1.0 - phase.y;
+    float radiusSq = (float(pair) + offset) * (2.0 / float(count));
     float phi = (phase.x + float(pair) * 0.5 + float(pair >> 1u) * 0.25) * 3.14159265;
     float2 disk = float2(cos(phi), sin(phi)) * sqrt(radiusSq);
     disk = (i & 1u) == 0u ? disk : -disk;
@@ -526,17 +545,11 @@ public void csMain<let collectWork : bool>(uint3 id : SV_DispatchThreadID, uint 
     }
 
     float angleJitter = frac(bn.x + 0.61803399 * float(frameIdx & 63u)) * 6.2831853;
-    // Every 2x2 set covers all azimuth and radial strata. Permute adjacent sets independently so that
-    // a small bright emitter does not imprint the same four-pixel pattern across an entire wall.
-    uint stratum = ((id.x & 1u) << 1u) | (id.y & 1u);
-    uint2 tile = id.xy >> 1u;
-    uint permutation = tile.x * 0x9e3779b9u + tile.y * 0x85ebca6bu;
-    uint2 strata = (uint2(stratum, stratum * 3u) + uint2(permutation >> 24u, permutation >> 28u)) & 3u;
-    uint visit = frame.HalfResMode != 0u ? frameIdx >> 2u : frameIdx;
-    float2 screenPhase = (float2(strata) + frac(bn + float(visit) * float2(0.61803399, 0.75487767))) * 0.25;
+    float2 screenPhase = float2(0.0);
     float3 tangent;
     if (useScreen)
     {
+        screenPhase = diffuseScreenPhase(id.xy, frameIdx, bn);
         float3 n = shadingNormal;
         tangent = n.z > -0.9999 ? float3(1.0 - n.x * n.x / (1.0 + n.z), -n.x * n.y / (1.0 + n.z), -n.x)
             : normalize(cross(float3(0.0, 1.0, 0.0), n));
@@ -551,6 +564,8 @@ public void csMain<let collectWork : bool>(uint3 id : SV_DispatchThreadID, uint 
     float3 diffAccum = float3(0.0);
     float3 sampledSky = 0.0;
     float3 visibleSky = 0.0;
+    float2 secondMoment = 0.0;
+    const float3 luma = float3(0.2126, 0.7152, 0.0722);
     float visAccum = 0.0;
     float coverage = 0.0;
     const float coneTilt = 0.81915204; // sin(55 deg)
@@ -578,6 +593,8 @@ public void csMain<let collectWork : bool>(uint3 id : SV_DispatchThreadID, uint 
                 tap.a = sample.resolved;
             else if (screenOnly && sample.kind == WORLD3D_SCREEN_CLEAR)
                 tap.a = smoothstep(screen.bias, screen.bias * 8.0, sample.hit.clearDistance);
+            else if (screenOnly && sample.kind == WORLD3D_SCREEN_OPEN_HINT)
+                tap.a = sample.hit.confidence;
         }
         else if (i != 0u)
         {
@@ -609,6 +626,8 @@ public void csMain<let collectWork : bool>(uint3 id : SV_DispatchThreadID, uint 
                 frame.SkyZenithAndFrameIndex.rgb, frame.SkyHorizonAndAmbientFloor.a);
             if (useScreen)
             {
+                float2 evidence = float2(dot(tap.rgb, luma), tap.a);
+                secondMoment += evidence * evidence * weight;
                 sampledSky += environment * weight;
                 visibleSky += environment * (tap.a * weight);
             }
@@ -619,13 +638,20 @@ public void csMain<let collectWork : bool>(uint3 id : SV_DispatchThreadID, uint 
         visAccum += tap.a * weight;
         coverage += sample.resolved * weight;
     }
+    float diffuseNoise = 0.0;
     if (useScreen)
     {
         // Estimate only the directional fraction of environment that survives. Fully open receivers get
         // the analytic diffuse sky, independent of quadrature phase; an opaque black hit adds no light.
         float3 sky = world3d_diffuse_environment(shadingNormal.z, frame.SkyHorizonAndAmbientFloor.rgb,
             frame.SkyZenithAndFrameIndex.rgb, frame.SkyHorizonAndAmbientFloor.a);
+        float2 meanEvidence = float2(dot(diffAccum, luma), visAccum);
+        float skyLuma = dot(sky, luma);
+        float variance = dot(max(0.0, secondMoment - meanEvidence * meanEvidence), float2(1.0, skyLuma * skyLuma));
         diffAccum += sky * saturate(visibleSky / max(sampledSky, 1e-6));
+        float mean = max(dot(diffAccum, luma), 0.005);
+        // Relative variance of the mean: identical lobes need no extra filtering, even on a bright emitter.
+        diffuseNoise = saturate(4.0 * variance / (float(lobeCount) * mean * mean));
     }
 
     if (collectWork)
@@ -646,7 +672,7 @@ public void csMain<let collectWork : bool>(uint3 id : SV_DispatchThreadID, uint 
     if (screenOnly)
     {
         outDiff[id.xy] = float4(diffAccum, saturate(visAccum));
-        outSpec[id.xy] = float4(0.0);
+        outSpec[id.xy] = float4(0.0, 0.0, 0.0, -diffuseNoise);
         return;
     }
     // Modulate the filtered RSM at this receiver, never a neighbor's coverage in the shared tile.
@@ -668,5 +694,5 @@ public void csMain<let collectWork : bool>(uint3 id : SV_DispatchThreadID, uint 
     if (frame.HalfResMode == 0u)
         specRadiance *= voxel_specular_horizon(rawReflDir, geomNormal);
     outDiff[id.xy] = float4(diffAccum, diffuseSkyVis);
-    outSpec[id.xy] = float4(specRadiance, 1.0);
+    outSpec[id.xy] = float4(specRadiance, 1.0 + diffuseNoise);
 }
