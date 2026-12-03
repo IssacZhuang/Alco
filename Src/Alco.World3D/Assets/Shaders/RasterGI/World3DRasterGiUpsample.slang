@@ -2,6 +2,7 @@
 module World3DRasterGiUpsample;
 
 import Core;
+import SharedSampler;
 import World3DSceneData;
 import World3DVoxelCommon;
 
@@ -30,6 +31,7 @@ public struct RasterGiUpsampleRoot
     public float TemporalBlendAlpha;
     public GPUBufferView Views;
     public uint InterleavedDiffuse;
+    public GPUTextureId ReceiverOffsets;
 };
 
 float surfaceWeight(Texture2D<float> depthTex, Texture2D<float4> normalTex, int2 fullSize,
@@ -128,6 +130,63 @@ SpatialEstimate singleTap(RasterGiUpsampleRoot root, int2 h, float3 normal, floa
     return s;
 }
 
+int2 receiverPixel(RasterGiUpsampleRoot root, int2 h)
+{
+    return int2(voxel_trace_receiver(uint2(h), root.FrameIndex, 1u, uint2(root.FullWidth, root.FullHeight), root.ReceiverOffsets));
+}
+
+struct ReceiverFootprint
+{
+    int2 base;
+    int2 taps[4]; // Full pixels, in trace row-major order.
+    float4 weights;
+};
+
+float segmentFraction(float p, float lo, float hi)
+{
+    // A collapsed row or column has only its first tap.
+    return hi > lo ? saturate((p - lo) / (hi - lo)) : 0.0;
+}
+
+ReceiverFootprint receiverFootprint(RasterGiUpsampleRoot root, int2 pixel, int2 block, int2 ownTap, int2 maxH)
+{
+    ReceiverFootprint f;
+    f.base = max(block - int2(pixel.x < ownTap.x ? 1 : 0, pixel.y < ownTap.y ? 1 : 0), int2(0));
+    int2 hi = min(f.base + 1, maxH);
+    float tx0, tx1, ty;
+    if (root.ReceiverOffsets.index == WORLD3D_VOXEL_INVALID_INDEX)
+    {
+        // The nominal lattice is separable; two corners determine all four receivers.
+        uint2 size = uint2(root.FullWidth, root.FullHeight);
+        f.taps[0] = int2(voxel_trace_coord_to_full_pixel(uint2(f.base), root.FrameIndex, 1u, size));
+        f.taps[3] = int2(voxel_trace_coord_to_full_pixel(uint2(hi), root.FrameIndex, 1u, size));
+        f.taps[1] = int2(f.taps[3].x, f.taps[0].y);
+        f.taps[2] = int2(f.taps[0].x, f.taps[3].y);
+        tx0 = tx1 = segmentFraction(pixel.x, f.taps[0].x, f.taps[3].x);
+        ty = segmentFraction(pixel.y, f.taps[0].y, f.taps[3].y);
+    }
+    else
+    {
+        Texture2D<uint> offsets = gpu_texture<Texture2D<uint>>(root.ReceiverOffsets.index);
+        float2 uv = (float2(f.base) + 1.0) / float2(root.HalfWidth, root.HalfHeight);
+        uint4 codes = offsets.GatherRed(shared_sampler_nearest_clamp(), uv).wzxy;
+        [unroll]
+        for (int i = 0; i < 4; ++i)
+        {
+            int2 h = min(f.base + int2(i & 1, i >> 1), hi);
+            f.taps[i] = int2(world3d_receiver_pixel(uint2(h), codes[i]));
+        }
+
+        // Each row can have different X spacing and can slope in Y. Bracket Y at the query's X.
+        tx0 = segmentFraction(pixel.x, f.taps[0].x, f.taps[1].x);
+        tx1 = segmentFraction(pixel.x, f.taps[2].x, f.taps[3].x);
+        ty = segmentFraction(pixel.y, lerp(float(f.taps[0].y), float(f.taps[1].y), tx0),
+            lerp(float(f.taps[2].y), float(f.taps[3].y), tx1));
+    }
+    f.weights = float4((1.0 - tx0) * (1.0 - ty), tx0 * (1.0 - ty), (1.0 - tx1) * ty, tx1 * ty);
+    return f;
+}
+
 bool reconstruct(RasterGiUpsampleRoot root, uint2 pixel, float depth, float3 normal, float3 perturbation,
     out SpatialEstimate s, out float rejectedWeight)
 {
@@ -136,50 +195,43 @@ bool reconstruct(RasterGiUpsampleRoot root, uint2 pixel, float depth, float3 nor
     uint2 halfSize = uint2(root.HalfWidth, root.HalfHeight);
     Texture2D<float> depthTex = gpu_texture<Texture2D<float>>(root.DepthTex.index);
     Texture2D<float4> normalTex = gpu_texture<Texture2D<float4>>(root.NormalTex.index);
-    uint2 block = pixel >> 1u;
-    if (all(voxel_trace_coord_to_full_pixel(block, root.FrameIndex, 1u, fullSize) == pixel))
+    int2 block = int2(pixel >> 1u);
+    int2 ownTap = receiverPixel(root, block);
+    if (all(ownTap == int2(pixel)))
     {
-        s = singleTap(root, int2(block), normal, perturbation);
+        s = singleTap(root, block, normal, perturbation);
         return true;
     }
 
     int2 maxH = int2(halfSize) - 1;
-    int2 base;
-    float2 fraction;
-    voxel_half_trace_footprint(float2(pixel), root.FrameIndex, fullSize, maxH, base, fraction);
+    ReceiverFootprint f = receiverFootprint(root, int2(pixel), block, ownTap, maxH);
 
     s = (SpatialEstimate)0;
     s.minD = s.minS = float4(1e9);
     s.maxD = s.maxS = float4(-1e9);
     float weightSum = 0.0;
     [unroll]
-    for (int y = 0; y < 2; ++y)
+    for (int i = 0; i < 4; ++i)
     {
-        [unroll]
-        for (int x = 0; x < 2; ++x)
+        float spatial = f.weights[i];
+        if (spatial <= 0.0)
+            continue;
+        float3 tapNormal;
+        float w = spatial * surfaceWeight(depthTex, normalTex, int2(fullSize), int2(pixel), depth, normal, f.taps[i], tapNormal);
+        if (w <= 0.0)
         {
-            float spatial = (x == 0 ? 1.0 - fraction.x : fraction.x) * (y == 0 ? 1.0 - fraction.y : fraction.y);
-            if (spatial <= 0.0)
-                continue;
-            int2 h = min(base + int2(x, y), maxH);
-            int2 tap = int2(voxel_trace_coord_to_full_pixel(uint2(h), root.FrameIndex, 1u, fullSize));
-            float3 tapNormal;
-            float w = spatial * surfaceWeight(depthTex, normalTex, int2(fullSize), int2(pixel), depth, normal, tap, tapNormal);
-            if (w <= 0.0)
-            {
-                rejectedWeight += spatial;
-                continue;
-            }
-            float4 diffuse, specular;
-            loadForNormal(root, h, tapNormal, perturbation, diffuse, specular);
-            s.diffuse += diffuse * w;
-            s.specular += specular * w;
-            s.minD = min(s.minD, diffuse);
-            s.maxD = max(s.maxD, diffuse);
-            s.minS = min(s.minS, specular);
-            s.maxS = max(s.maxS, specular);
-            weightSum += w;
+            rejectedWeight += spatial;
+            continue;
         }
+        float4 diffuse, specular;
+        loadForNormal(root, f.base + int2(i & 1, i >> 1), tapNormal, perturbation, diffuse, specular);
+        s.diffuse += diffuse * w;
+        s.specular += specular * w;
+        s.minD = min(s.minD, diffuse);
+        s.maxD = max(s.maxD, diffuse);
+        s.minS = min(s.minS, specular);
+        s.maxS = max(s.maxS, specular);
+        weightSum += w;
     }
 
     if (weightSum > 0.0)
@@ -190,22 +242,29 @@ bool reconstruct(RasterGiUpsampleRoot root, uint2 pixel, float depth, float3 nor
         return true;
     }
 
-    // A thin or oblique surface can miss the bracketing taps. Only on failure, try the four blocks
-    // sharing an edge with the receiver's block, loading radiance only for the best verified match.
+    // Rescue a thin surface from the receiver's block or an edge neighbor, loading only the winner's radiance.
     rejectedWeight = 1.0;
-    static const int2 neighbors[4] = { int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) };
-    int2 rejectedLo = min(base + int2(fraction.x == 1.0 ? 1 : 0, fraction.y == 1.0 ? 1 : 0), maxH);
-    int2 rejectedHi = min(base + int2(fraction.x > 0.0 ? 1 : 0, fraction.y > 0.0 ? 1 : 0), maxH);
+    static const int2 neighbors[5] = { int2(0), int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) };
     int2 best = int2(0);
     float3 bestNormal = normal;
     float bestScore = 0.0;
     [unroll]
-    for (int i = 0; i < 4; ++i)
+    for (int i = 0; i < 5; ++i)
     {
-        int2 h = int2(block) + neighbors[i];
-        if (any(h < 0) || any(h > maxH) || all(h >= rejectedLo && h <= rejectedHi))
+        int2 h = block + neighbors[i];
+        if (any(h < 0) || any(h > maxH))
             continue;
-        int2 tap = int2(voxel_trace_coord_to_full_pixel(uint2(h), root.FrameIndex, 1u, fullSize));
+        int2 cell = h - f.base;
+        int2 tap;
+        if (all(cell >= 0 && cell <= 1))
+        {
+            int j = cell.x + 2 * cell.y;
+            if (f.weights[j] > 0.0) // Only positive-weight cells have already failed the surface gate.
+                continue;
+            tap = f.taps[j];
+        }
+        else
+            tap = receiverPixel(root, h);
         float2 offset = float2(tap - int2(pixel));
         float3 tapNormal;
         float score = surfaceWeight(depthTex, normalTex, int2(fullSize), int2(pixel), depth, normal, tap, tapNormal)

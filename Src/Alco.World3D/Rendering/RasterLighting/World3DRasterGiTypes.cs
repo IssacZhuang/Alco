@@ -59,7 +59,7 @@ public sealed class World3DRasterGiSettings
     /// <summary>Gets or sets the base GI convergence rate (1/s) for stable lighting; glossy reflections and lighting changes converge faster.</summary>
     public float TemporalBlendSpeed { get; set; } = 8.0f;
 
-    /// <summary>Gets or sets whether GI traces one rotating sample per 2×2 pixel block and reconstructs the full-resolution result.</summary>
+    /// <summary>Gets or sets whether GI traces one receiver per 2×2 pixel block. Screen GI can select an otherwise unrepresented depth layer.</summary>
     public bool HalfResolutionTrace { get; set; } = true;
 
     /// <summary>Gets or sets the maximum number of point lights injected into RasterGI, clamped to [0, 256].</summary>

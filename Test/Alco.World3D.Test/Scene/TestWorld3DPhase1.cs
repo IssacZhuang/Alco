@@ -70,7 +70,7 @@ public sealed class TestWorld3DPhase1
         compiler.RegisterVirtualModule(SurfaceModule, SurfaceModule + ".slang", SurfaceSource);
 
         ReadOnlySpan<(string Module, uint RootBytes)> kernels =
-            [("World3DCullSelect", 100), ("World3DBuildArgs", 72), ("World3DDeferredLighting", 192)];
+            [("World3DCullSelect", 100), ("World3DBuildArgs", 72), ("World3DDeferredLighting", 200)];
         foreach ((string module, uint bytes) in kernels)
             Assert.That(compiler.Compile(module, ShaderPipelineKind.Compute).Reflection.Root?.SizeBytes, Is.EqualTo(bytes), module);
 

@@ -10,10 +10,11 @@ public sealed partial class World3DScene
     {
         private RGTexture _frameBounceSourceRG;
         private RGTexture _frameDirectBaseRG;
+        private RGTexture _frameReceiverOffsetsRG;
         private World3DLighting? _cachedDeferredLighting;
         private DeferredLightingRoot _cachedDeferredEnvironment;
 
-        [StructLayout(LayoutKind.Sequential, Size = 192)]
+        [StructLayout(LayoutKind.Sequential, Size = 200)]
         private struct DeferredLightingRoot
         {
             public GPUBufferView Views;
@@ -43,6 +44,8 @@ public sealed partial class World3DScene
             public GPUTextureId DirectBase;
             public GPUTextureId SsrtgiCoverage;
             public GPUTextureId PreviousGiGeometry;
+            public GPUTextureId ReceiverOffsets;
+            public uint TraceFrameIndex;
         }
 
         private DeferredLightingRoot GetDeferredEnvironment()
@@ -80,6 +83,7 @@ public sealed partial class World3DScene
                 {
                     pipeline._frameBounceSourceRG = default;
                     pipeline._frameDirectBaseRG = default;
+                    pipeline._frameReceiverOffsetsRG = default;
                     if (!pipeline._recordedSsrtgi.Enabled)
                         return;
                 }
@@ -129,6 +133,14 @@ public sealed partial class World3DScene
                         Name = "World3D.BounceSource", Extent = extent, Format = Format.Rgba16Float,
                     });
                     pass.Write(pipeline._frameBounceSourceRG, RGUsage.ComputeWrite);
+                    if (pipeline._recordedVoxelHalfRes)
+                    {
+                        pipeline._frameReceiverOffsetsRG = builder.CreateTexture(new RGTextureDesc
+                        {
+                            Name = "World3D.Ssrtgi.ReceiverOffsets", Extent = pipeline._giRawDiffuse!.Extent, Format = Format.R8Uint,
+                        });
+                        pass.Write(pipeline._frameReceiverOffsetsRG, RGUsage.ComputeWrite);
+                    }
                     if (pipeline._recordedGiHistoryCompatible)
                     {
                         pipeline.ImportPreviousGiDiffuse(builder, out _previousGiDiffuse, out _previousGiGeometry);
@@ -168,6 +180,8 @@ public sealed partial class World3DScene
                 root.Material = context.GetTexture(gbuffer.Material).SampledId;
                 root.Depth = context.GetTexture(gbuffer.Depth).SampledId;
                 root.Hdr = context.GetTexture(_hdr).StorageId;
+                root.ReceiverOffsets = directStage && pipeline._frameReceiverOffsetsRG.IsValid
+                    ? context.GetTexture(pipeline._frameReceiverOffsetsRG).StorageId : GPUTextureId.Invalid;
                 if (!directStage && pipeline._frameDirectBaseRG.IsValid)
                     root.DirectBase = context.GetTexture(pipeline._frameDirectBaseRG).SampledId;
                 else
@@ -180,12 +194,15 @@ public sealed partial class World3DScene
                 {
                     root.BounceSource = context.GetTexture(pipeline._frameBounceSourceRG).StorageId;
                     root.EmissiveBoost = MathF.Max(0f, pipeline.RasterGi.EmissiveBoost);
+                    root.TraceFrameIndex = pipeline.VoxelFrameIndex;
                     if (pipeline._recordedGiHistoryCompatible)
                     {
                         root.GiDiffuse = context.GetTexture(_previousGiDiffuse).SampledId;
                         root.PreviousGiGeometry = context.GetTexture(_previousGiGeometry).SampledId;
                         root.MotionVectors = context.GetTexture(gbuffer.MotionVectors).SampledId;
                         root.GiFlags = pipeline._giSubmittedHalfRes ? 2u : 0u;
+                        if (pipeline._giSubmittedHalfRes && pipeline._recordedVoxelTemporalAlpha < 0.999f)
+                            root.GiFlags |= 4u;
                     }
                 }
                 else

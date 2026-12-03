@@ -123,34 +123,6 @@ public struct World3DVoxelFrameGpu
     public uint Reserved1;
 };
 
-bool voxel_depth_matches(Texture2D<float> depthTex, int2 p, int2 size, float expected, float tolerance)
-{
-    if (expected <= 0.0 || any(p < 0) || any(p >= size))
-        return false;
-    float depth = depthTex.Load(int3(p, 0));
-    return depth > 0.0 && abs(depth - expected) <= tolerance;
-}
-
-// Rasterized reverse-Z is affine on a triangle. A third pixel must corroborate a steep slope;
-// accepting a depth step here would bake foreign light into even a correctly reprojected receiver.
-public bool voxel_same_surface_depth(Texture2D<float> depthTex, int2 size, int2 center, int2 tap, float centerDepth, float tapDepth)
-{
-    float tolerance = min(centerDepth, tapDepth) * 0.01;
-    float dz = tapDepth - centerDepth;
-    if (abs(dz) <= tolerance)
-        return true;
-    int2 delta = tap - center;
-    int2 extent = abs(delta);
-    int span = max(extent.x, extent.y);
-    if (span > 1 && (extent.x == 0 || extent.y == 0 || extent.x == extent.y))
-    {
-        float t = rcp(float(span));
-        return voxel_depth_matches(depthTex, center + clamp(delta, int2(-1), int2(1)), size, centerDepth + dz * t, tolerance * t);
-    }
-    return voxel_depth_matches(depthTex, center - delta, size, centerDepth - dz, tolerance)
-        || voxel_depth_matches(depthTex, tap + delta, size, tapDepth + dz, tolerance);
-}
-
 public struct VoxelHistoryTextures
 {
     public GPUTextureId Motion;

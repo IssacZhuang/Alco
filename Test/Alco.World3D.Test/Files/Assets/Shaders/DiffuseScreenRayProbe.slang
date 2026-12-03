@@ -21,11 +21,11 @@ struct ProbeRay
 // Read back named fields rather than depending on the common sample's internal layout.
 struct ProbeResult
 {
-    uint kind, reason; float confidence, clearDistance;
+    uint kind, reason; float confidence, axialClearDistance;
     float2 uv; int2 pixel;
     float3 eyeRelative; float linearDepth;
     float3 direction; float resolved;
-    float4 radiance;
+    float3 radiance; float residualWeight;
 };
 
 [shader("compute")]
@@ -43,7 +43,9 @@ public void csMain(uint3 id : SV_DispatchThreadID)
     World3DDiffuseScreenSample s = world3d_trace_diffuse_screen_ray<false>(clip, ray.direction, float3(0, 1, 0),
         ray.range, dims, march, view, gpu_texture<Texture2D<float>>(root.Depth.index), root.HiZ,
         root.Normal, root.Emissive, root.Source, receiver, work);
-    ProbeResult result = {s.kind, s.reason, s.hit.confidence, s.hit.clearDistance, s.hit.uv, s.hit.pixel,
-        s.hit.eyeRelative, s.hit.linearDepth, s.direction, s.resolved, float4(s.radiance, 0)};
+    float axialClearDistance;
+    float residualWeight = s.continuationWeight(axialClearDistance);
+    ProbeResult result = {s.kind, s.reason, s.hit.confidence, axialClearDistance, s.hit.uv, s.hit.pixel,
+        s.hit.eyeRelative, s.hit.linearDepth, s.direction, s.resolved, s.radiance, residualWeight};
     gpu_store(root.Results, id.x, result);
 }

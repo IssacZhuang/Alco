@@ -12,10 +12,10 @@ public sealed class TestDiffuseScreenRay
 {
     private const int Size = 20;
     private enum Kind : uint { Unresolved, Surface, Sky, Clear, Rejected }
-    private enum End : uint { Horizon = 1, Hit, Ineligible, Sky, Range, Frustum, Occluded, Budget }
+    private enum End : uint { Invalid, Horizon, Hit, Ineligible, Sky, Range, Frustum, Occluded, Budget }
     private readonly record struct Ray(Vector3 Origin, float Range, Vector3 Direction, uint Budget);
     private readonly record struct Result(Kind Kind, End Reason, float Confidence, float ClearDistance, Vector2 Uv, int2 Pixel,
-        Vector3 EyeRelative, float LinearDepth, Vector3 Direction, float Resolved, Vector4 Radiance);
+        Vector3 EyeRelative, float LinearDepth, Vector3 Direction, float Resolved, Vector3 Radiance, float ResidualWeight);
 
     /// <summary>Distinguishes finite prefixes, proven sky and eligible surface hits using a single GPU dispatch.</summary>
     [Test]
@@ -26,9 +26,11 @@ public sealed class TestDiffuseScreenRay
         Ray hidden = open with { Origin = new Vector3(8, -3.5f, 0.25f) };
         Ray surface = open with { Origin = new Vector3(4, -2.25f, 0.25f) };
         Ray subpixel = open with { Direction = Vector3.UnitY, Range = 1f / 32, Budget = 1 };
+        const float facing = 0.015f;
+        Ray grazing = new(new Vector3(6 - facing, -0.625f, 0.25f), 2, new Vector3(facing, MathF.Sqrt(1 - facing * facing), 0), 32);
         Ray[] rays = [open with { Direction = Vector3.UnitY }, open, open with { Budget = 1 }, hidden, hidden with { Range = 1 },
             surface, surface with { Origin = surface.Origin + 0.5f * Vector3.UnitY }, surface with { Origin = surface.Origin + Vector3.UnitY },
-            subpixel, subpixel with { Origin = 2 * subpixel.Origin }, subpixel with { Direction = -Vector3.UnitY }];
+            subpixel, subpixel with { Origin = 2 * subpixel.Origin }, subpixel with { Direction = -Vector3.UnitY }, grazing, open with { Range = 0 }];
         Result[] results = Trace(rays);
         Assert.Multiple(() =>
         {
@@ -41,23 +43,29 @@ public sealed class TestDiffuseScreenRay
             Expect(4, Kind.Clear, End.Range, 1, 0);       // Same corridor: the wall beyond range invalidates only the sky proof.
             Expect(5, Kind.Surface, End.Hit, 2.5f, 1);    // Eligible black in column 8.
             Expect(6, Kind.Surface, End.Ineligible, 2.5f, 0); // Bright but ineligible in column 9; still a confident geometric hit.
-            Expect(7, Kind.Surface, End.Hit, 2.5f, 1, new Vector4(4, 2, 1, 0));
+            Expect(7, Kind.Surface, End.Hit, 2.5f, 1, new Vector3(4, 2, 1));
             // The two +Y segments stay in wall texel (10,9): X=4 is in front, X=8 is hidden from the origin.
             Expect(8, Kind.Clear, End.Range, subpixel.Range, 0);
             Expect(9, Kind.Unresolved, End.Occluded, 0, 0);
             Expect(10, Kind.Rejected, End.Horizon, 0, 1); // -Y is below the receiver horizon: resolved black, no clear prefix.
+            // At one meter the grazing ray reaches column 10; smoothstep(0, 0.02, facing) gives 27/32 screen weight.
+            float confidence = results[11].Confidence;
+            Assert.That(confidence, Is.EqualTo(27f / 32).Within(0.00001f), "Grazing surface confidence");
+            Expect(11, Kind.Surface, End.Hit, 1, confidence, new Vector3(4, 2, 1));
+            Expect(12, Kind.Unresolved, End.Invalid, 0, 0); // No observed geometry, no clearance.
         });
 
-        void Expect(int i, Kind kind, End reason, float meters, float resolved, Vector4 light = default)
+        void Expect(int i, Kind kind, End reason, float meters, float resolved, Vector3 light = default)
         {
             const float tolerance = 0.0001f;
             Result s = results[i];
             Ray ray = rays[i];
             string label = $"Ray {i} ({reason})";
             Assert.That((s.Kind, s.Reason, s.Resolved, s.Radiance), Is.EqualTo((kind, reason, resolved, light)), label);
+            Assert.That(s.ResidualWeight, Is.EqualTo(1f - resolved), label + " exact world-space residual");
             Assert.That(s.Direction, Is.EqualTo(ray.Direction), label);
-            if (kind == Kind.Surface) // A contact need not certify the entire intersected texel.
-                Assert.That(s.ClearDistance, Is.InRange(0f, meters + tolerance), label + " clear prefix");
+            if (kind == Kind.Surface) // These rays first traverse free space, but may not certify the entire contact texel.
+                Assert.That(s.ClearDistance, Is.Positive.And.LessThanOrEqualTo(meters + tolerance), label + " clear prefix");
             else if (meters == 0f)
                 Assert.That(s.ClearDistance, Is.Zero, label + " no verified clear prefix");
             else
@@ -68,7 +76,7 @@ public sealed class TestDiffuseScreenRay
             Vector3 projected = kind == Kind.Sky ? ray.Direction : endpoint;
             Vector2 uv = new(0.5f + 0.5f * projected.Y / projected.X, 0.5f - 0.5f * projected.Z / projected.X);
             int2 pixel = new(Math.Min((int)(uv.X * Size), Size - 1), (int)(uv.Y * Size));
-            Assert.That(s.Confidence, Is.EqualTo(1f), label);
+            Assert.That(s.Confidence, Is.EqualTo(reason == End.Hit ? resolved : 1f), label);
             Assert.That(Vector3.Distance(s.EyeRelative, endpoint), Is.LessThan(tolerance), label + " finite endpoint");
             Assert.That(s.LinearDepth, Is.EqualTo(endpoint.X).Within(tolerance), label);
             Assert.That(Vector2.Distance(s.Uv, uv), Is.LessThan(tolerance), label + " UV");

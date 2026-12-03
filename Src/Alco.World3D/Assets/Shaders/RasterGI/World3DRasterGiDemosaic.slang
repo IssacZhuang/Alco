@@ -30,6 +30,7 @@ public struct RasterGiDemosaicRoot
     public GPUTextureId EmissiveTex;
     public GPUTextureId OutNormalResponseTex;
     public uint InterleavedDiffuse;
+    public GPUTextureId ReceiverOffsets;
 };
 
 struct NormalFit
@@ -72,7 +73,7 @@ float4 reuseScreenDiffuse(RasterGiDemosaicRoot root, int2 coord, int2 pixel, flo
         int2 cell = coord + offsets[i];
         if (any(cell < 0) || any(cell >= int2(root.TraceWidth, root.TraceHeight)))
             continue;
-        int2 p = int2(voxel_trace_coord_to_full_pixel(uint2(cell), root.FrameIndex, 1u, uint2(size)));
+        int2 p = int2(voxel_trace_receiver(uint2(cell), root.FrameIndex, 1u, uint2(size), root.ReceiverOffsets));
         float z = depthTex.Load(int3(p, 0));
         if (z <= 0.0 || !voxel_same_surface_depth(depthTex, size, pixel, p, depth, z))
             continue;
@@ -96,7 +97,7 @@ public void csMain(uint3 id : SV_DispatchThreadID)
     if (any(id.xy >= traceSize))
         return;
 
-    uint2 centerFull = voxel_trace_coord_to_full_pixel(id.xy, root.FrameIndex, root.HalfResMode, fullSize);
+    uint2 centerFull = voxel_trace_receiver(id.xy, root.FrameIndex, root.HalfResMode, fullSize, root.ReceiverOffsets);
     int3 centerFullInt = int3(int2(centerFull), 0);
 
     Texture2D<float> depthTex = gpu_texture<Texture2D<float>>(root.DepthTex.index);
@@ -138,7 +139,7 @@ public void csMain(uint3 id : SV_DispatchThreadID)
         for (int dx = -1; dx <= 1; ++dx)
         {
             uint2 nCoord = uint2(clamp(int2(id.xy) + int2(dx, dy), int2(0), maxTrace));
-            uint2 nFull = voxel_trace_coord_to_full_pixel(nCoord, root.FrameIndex, root.HalfResMode, fullSize);
+            uint2 nFull = voxel_trace_receiver(nCoord, root.FrameIndex, root.HalfResMode, fullSize, root.ReceiverOffsets);
             int3 nFullInt = int3(int2(nFull), 0);
 
             float nDepth = depthTex.Load(nFullInt);

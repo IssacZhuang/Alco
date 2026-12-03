@@ -55,6 +55,14 @@ public struct World3DDiffuseScreenSample
     public World3DScreenHit hit;
     public float3 radiance; // Unweighted incident light from an eligible SURFACE, including opaque black.
     public float resolved; // Screen contribution; the world-space tracer owns 1 - resolved.
+
+    /// Returns the residual weight, independent of radiance. The verified prefix is in meters along this
+    /// pencil ray from its biased origin; it does not certify a different origin, a cone, or the far field.
+    public float continuationWeight(out float axialClearDistance)
+    {
+        axialClearDistance = hit.clearDistance;
+        return 1.0 - resolved;
+    }
 };
 
 /// Logical texture reads and traversal work; excludes receiver preparation and world-space fallback.

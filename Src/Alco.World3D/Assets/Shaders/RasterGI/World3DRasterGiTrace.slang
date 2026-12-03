@@ -32,6 +32,7 @@ public struct RasterGiTraceRoot
     public float SsrtgiMaxDistance; // Meters.
     public uint HiZMipCount;
     public GPUBufferView WorkCounters;
+    public GPUTextureId ReceiverOffsets;
 };
 
 float3 evaluateSkyFallback(float3 dir, float3 horizon, float3 zenith, float ambientFloor)
@@ -440,12 +441,16 @@ public void csMain<let collectWork : bool>(uint3 id : SV_DispatchThreadID, uint 
 
     uint2 fullSize = uint2(frame.FullWidth, frame.FullHeight);
     uint frameIdx = uint(frame.SkyZenithAndFrameIndex.w);
-    uint2 fullPixel = voxel_trace_coord_to_full_pixel(id.xy, frameIdx, frame.HalfResMode, fullSize);
-
-    int3 fullCoord = int3(int2(fullPixel), 0);
+    uint2 fullPixel = 0u;
     Texture2D<float> depthTex = gpu_texture<Texture2D<float>>(root.DepthTex.index);
-    float depth = inBounds ? depthTex.Load(fullCoord) : 0.0;
     World3DView view = gpu_load<World3DView>(root.Views, 0u);
+    float depth = 0.0;
+    if (inBounds)
+    {
+        fullPixel = voxel_trace_receiver(id.xy, frameIdx, frame.HalfResMode, fullSize, root.ReceiverOffsets);
+        depth = depthTex.Load(int3(fullPixel, 0));
+    }
+    int3 fullCoord = int3(int2(fullPixel), 0);
     bool screenOnly = (root.SsrtgiFlags & 3u) == 3u;
     float3 eyeRelPos = float3(0.0);
     float3 anchorRelPos = float3(0.0);
@@ -581,20 +586,22 @@ public void csMain<let collectWork : bool>(uint3 id : SV_DispatchThreadID, uint 
             dir = tangent * localDir.x + bitangent * localDir.y + shadingNormal * localDir.z;
         }
 
+        float axialClearDistance;
+        float residualWeight = sample.continuationWeight(axialClearDistance);
         [branch]
-        if (!screenOnly && sample.resolved < 1.0)
+        if (!screenOnly && residualWeight > 0.0)
         {
             if (collectWork) ++diffuseCones;
             float minDist = diffuseClearance / max(0.25, dot(dir, biasNormal));
+            // Partial intervals keep the original cone start. Even a complete CLEAR needs one cone radius of overlap.
             if (sample.kind == WORLD3D_SCREEN_CLEAR)
             {
-                // A pencil ray certifies the axis, not the full voxel cone. Overlap one cone radius at the join.
-                float start = sample.hit.clearDistance * (1.0 - tanHalfDiffuse) - dot(diffuseOrigin - anchorRelPos, dir);
+                float start = axialClearDistance * (1.0 - tanHalfDiffuse) - dot(diffuseOrigin - anchorRelPos, dir);
                 minDist = max(minDist, start - voxelSize0);
             }
             float4 voxel = traceCone(frame, root.Vol0, root.Vol1, root.Vol2, root.Vol3,
                 diffuseOrigin, dir, tanHalfDiffuse, voxelSize0, minDist, maxTraceDist, i == 0u ? 14u : 12u);
-            tap += voxel * (1.0 - sample.resolved);
+            tap += voxel * residualWeight;
         }
         if (useScreen || tap.a > 0.001)
         {

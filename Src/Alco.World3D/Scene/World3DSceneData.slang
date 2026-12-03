@@ -97,7 +97,7 @@ public SsrTraceGrid ssr_trace_grid(int2 fullSize, int2 traceSize)
     return grid;
 }
 
-/// Returns the full-resolution pixel represented by a voxel GI trace texel in the given frame.
+/// Returns the nominal rotating pixel; half-rate screen GI can replace it at a depth discontinuity.
 [ForceInline]
 public uint2 voxel_trace_coord_to_full_pixel(uint2 traceCoord, uint frameIndex, uint halfRes, uint2 fullSize)
 {
@@ -107,7 +107,151 @@ public uint2 voxel_trace_coord_to_full_pixel(uint2 traceCoord, uint frameIndex, 
     return min(traceCoord * 2u + offset, fullSize - 1u);
 }
 
-/// Brackets a full-resolution pixel center on the specified frame's half-rate trace lattice.
+/// Encodes a full pixel's local offset within its 2x2 trace block.
+[ForceInline]
+public uint world3d_receiver_offset(uint2 pixel)
+{
+    return (pixel.x & 1u) | ((pixel.y & 1u) << 1u);
+}
+
+/// Decodes the local offset of an actual receiver inside its trace cell.
+[ForceInline]
+public uint2 world3d_receiver_pixel(uint2 block, uint code)
+{
+    return block * 2u + uint2(code & 1u, code >> 1u);
+}
+
+/// Resolves the current trace cell's actual receiver, including at a clipped viewport edge.
+[ForceInline]
+public uint2 voxel_trace_receiver(uint2 traceCoord, uint frameIndex, uint halfRes, uint2 fullSize, GPUTextureId offsets)
+{
+    if (offsets.index == 0xffffffffu)
+        return voxel_trace_coord_to_full_pixel(traceCoord, frameIndex, halfRes, fullSize);
+    uint code = gpu_texture<Texture2D<uint>>(offsets.index).Load(int3(traceCoord, 0));
+    return world3d_receiver_pixel(traceCoord, code);
+}
+
+bool voxel_depth_matches(Texture2D<float> depthTex, int2 p, int2 size, float expected, float tolerance)
+{
+    if (expected <= 0.0 || any(p < 0) || any(p >= size))
+        return false;
+    float depth = depthTex.Load(int3(p, 0));
+    return depth > 0.0 && abs(depth - expected) <= tolerance;
+}
+
+// Rasterized reverse-Z is affine on a triangle. A third pixel must corroborate a steep slope;
+// accepting a depth step here would bake foreign light into even a correctly reprojected receiver.
+public bool voxel_same_surface_depth(Texture2D<float> depthTex, int2 size, int2 center, int2 tap, float centerDepth, float tapDepth)
+{
+    float tolerance = min(centerDepth, tapDepth) * 0.01;
+    float dz = tapDepth - centerDepth;
+    if (abs(dz) <= tolerance)
+        return true;
+    int2 delta = tap - center;
+    int2 extent = abs(delta);
+    int span = max(extent.x, extent.y);
+    if (span > 1 && (extent.x == 0 || extent.y == 0 || extent.x == extent.y))
+    {
+        float t = rcp(float(span));
+        return voxel_depth_matches(depthTex, center + clamp(delta, int2(-1), int2(1)), size, centerDepth + dz * t, tolerance * t);
+    }
+    return voxel_depth_matches(depthTex, center - delta, size, centerDepth - dz, tolerance)
+        || voxel_depth_matches(depthTex, tap + delta, size, tapDepth + dz, tolerance);
+}
+
+float4 diffuseBlockDepths(Texture2D<float> depthTex, SamplerState clampSampler, uint2 block, float2 invSize)
+{
+    // Gather returns (-x,+y), (+x,+y), (+x,-y), (-x,-y). Keep x + 2*y indexing throughout.
+    return depthTex.GatherRed(clampSampler, (float2(block * 2u) + 1.0) * invSize).wzxy;
+}
+
+float nearestDiffuseDepth(float4 z) { return max(max(z.x, z.y), max(z.z, z.w)); }
+
+float diffuseAnchorDepth(Texture2D<float> depthTex, SamplerState clampSampler, uint2 block, uint frameIndex, uint2 size, float2 invSize)
+{
+    float4 z = diffuseBlockDepths(depthTex, clampSampler, block, invSize);
+    float anchor = z[world3d_receiver_offset(voxel_trace_coord_to_full_pixel(block, frameIndex, 1u, size))];
+    return anchor > 0.0 ? anchor : nearestDiffuseDepth(z);
+}
+
+/// Previous packed GI geometry and the current G-buffer used to reproject a candidate receiver.
+public struct World3DDiffuseReceiverHistory
+{
+    public GPUTextureId geometry, motion, material, normal;
+};
+
+bool hasDiffuseReceiverHistory(World3DDiffuseReceiverHistory history, uint2 pixel, uint2 size, float depth)
+{
+    if (history.geometry.index == 0xffffffffu)
+        return false;
+    float code = gpu_texture<Texture2D<float4>>(history.material.index).Load(int3(pixel, 0)).a;
+    float2 previousPixel;
+    float expectedLogDepth;
+    if (!world3d_try_gi_history_position(history.motion, pixel, size, code, log2(depth), previousPixel, expectedLogDepth))
+        return false;
+    // The nearest bilinear tap has at least 1/4 support. Age three cannot supply another partial footprint.
+    float4 geometry = gpu_texture<Texture2D<float4>>(history.geometry.index).Load(int3(int2(floor(previousPixel + 0.5)), 0));
+    float3 normal = normalize(gpu_texture<Texture2D<float4>>(history.normal.index).Load(int3(pixel, 0)).xyz * 2.0 - 1.0);
+    uint carried;
+    return world3d_gi_history_geometry_matches(geometry, true, expectedLogDepth, normal, 2u, carried);
+}
+
+/// Selects an unrepresented real surface without changing the half-rate block's ray budget.
+public uint2 world3d_select_diffuse_receiver(Texture2D<float> depthTex, SamplerState clampSampler, uint2 block,
+    uint frameIndex, uint2 fullSize, float2 invFullSize, World3DDiffuseReceiverHistory history, out float depth)
+{
+    uint2 nominal = voxel_trace_coord_to_full_pixel(block, frameIndex, 1u, fullSize);
+    uint phase = world3d_receiver_offset(nominal);
+    float4 z = diffuseBlockDepths(depthTex, clampSampler, block, invFullSize);
+    depth = z[phase];
+    float closest = nearestDiffuseDepth(z);
+    float target = closest;
+    if (depth > 0.0)
+    {
+        // A checkerboard of stable anchors prevents adjacent cells from simultaneously abandoning a layer.
+        if (((block.x ^ block.y ^ frameIndex ^ (frameIndex >> 1u) ^ (frameIndex >> 2u)) & 1u) == 0u)
+            return nominal;
+        float4 solid = select(z > 0.0, z, float4(closest));
+        float farthest = min(min(solid.x, solid.y), min(solid.z, solid.w));
+        if (closest - farthest <= 0.01 * farthest)
+            return nominal;
+
+        uint2 count = (fullSize + 1u) >> 1u;
+        uint2 mate = block ^ 1u;
+        mate = select(mate < count, mate, max(block, 1u) - 1u);
+        float2 anchors = float2(mate.x != block.x ? diffuseAnchorDepth(depthTex, clampSampler, uint2(mate.x, block.y), frameIndex, fullSize, invFullSize) : 0.0,
+            mate.y != block.y ? diffuseAnchorDepth(depthTex, clampSampler, uint2(block.x, mate.y), frameIndex, fullSize, invFullSize) : 0.0);
+        if (all(abs(anchors - depth) > 0.01 * depth))
+            return nominal;
+        float nearGap = any(abs(anchors - closest) <= 0.01 * closest) ? 0.0 : closest - depth;
+        float farGap = any(abs(anchors - farthest) <= 0.01 * farthest) ? 0.0 : depth - farthest;
+        if (max(nearGap, farGap) <= 0.01 * depth)
+            return nominal;
+        target = nearGap >= farGap ? closest : farthest;
+    }
+    if (target == depth)
+        return nominal;
+
+    uint code = z[phase ^ 1u] == target ? phase ^ 1u : (z[phase ^ 2u] == target ? phase ^ 2u : phase ^ 3u);
+    uint2 p = min(world3d_receiver_pixel(block, code), fullSize - 1u);
+    if (depth > 0.0)
+    {
+        int2 a = int2(nominal), b = int2(p), size = int2(fullSize);
+        if (voxel_same_surface_depth(depthTex, size, a, b, depth, target))
+            return nominal;
+        // An affine block at a viewport corner can lack a third pixel on either side of this pair.
+        int2 before = a + (a - b), after = b + (b - a);
+        if (abs((z.w - z.y) - (z.z - z.x)) <= 0.01 * min(depth, target)
+            && any(before != clamp(before, int2(0), size - 1)) && any(after != clamp(after, int2(0), size - 1)))
+            return nominal;
+        if (hasDiffuseReceiverHistory(history, p, fullSize, target))
+            return nominal;
+    }
+    depth = target;
+    return p;
+}
+
+/// Brackets a full-resolution pixel center on the nominal separable half-rate trace lattice.
 [ForceInline]
 public void voxel_half_trace_footprint(float2 pixel, uint frameIndex, uint2 fullSize, int2 maxTrace,
     out int2 base, out float2 fraction)

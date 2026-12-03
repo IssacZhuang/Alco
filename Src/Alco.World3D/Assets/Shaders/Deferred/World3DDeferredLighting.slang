@@ -31,7 +31,7 @@ public struct DeferredLightingRoot
     public GPUBufferView LocalLighting;
     public GPUTextureId GiRawDiffuse;
     public GPUTextureId MotionVectors;
-    public uint GiFlags; // bit 0: composite RasterGI; bit 1: previous GI geometry is packed RGBA8.
+    public uint GiFlags; // bit 0: composite RasterGI; bit 1: packed transport history; bit 2: usable receiver history.
     public float GiDiffuseScale;
     public float GiSpecularScale;
     public float EmissiveBoost;
@@ -39,6 +39,8 @@ public struct DeferredLightingRoot
     public GPUTextureId DirectBase;     // SRV in the post-trace composite only.
     public GPUTextureId SsrtgiCoverage; // Optional raw weight on the trace grid.
     public GPUTextureId PreviousGiGeometry; // Nonzero only for compatible submitted diffuse history.
+    public GPUTextureId ReceiverOffsets; // UAV only in half-rate DeferredDirect; otherwise 0xffffffff.
+    public uint TraceFrameIndex;
 };
 
 // The RGBA8 UNORM albedo attachment is manually sRGB-encoded by the GBuffer pass.
@@ -209,6 +211,17 @@ void MainCS(uint3 id : SV_DispatchThreadID)
 
     int3 pixel = int3(id.xy, 0);
     Texture2D<float> depthTexture = gpu_texture<Texture2D<float>>(root.Depth.index);
+    if (root.ReceiverOffsets.index != 0xffffffffu && all((id.xy & 1u) == 0u))
+    {
+        // The even corner owns the block, even when that corner is sky or the last row/column is clipped.
+        World3DDiffuseReceiverHistory history = { root.PreviousGiGeometry, root.MotionVectors, root.Material, root.Normal };
+        if ((root.GiFlags & 4u) == 0u)
+            history.geometry.index = 0xffffffffu;
+        float selectedDepth;
+        uint2 p = world3d_select_diffuse_receiver(depthTexture, shared_sampler_nearest_clamp(), id.xy >> 1u,
+            root.TraceFrameIndex, fullSize, view.ViewportSizeInvSize.zw, history, selectedDepth);
+        gpu_texture<RWTexture2D<uint>>(root.ReceiverOffsets.index)[id.xy >> 1u] = world3d_receiver_offset(p);
+    }
     float depth = depthTexture.Load(pixel);
     RWTexture2D<float4> hdr = gpu_texture<RWTexture2D<float4>>(root.Hdr.index);
     bool directStage = root.BounceSource.index != 0u;

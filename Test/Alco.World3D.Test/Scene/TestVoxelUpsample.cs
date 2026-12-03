@@ -88,6 +88,50 @@ public sealed partial class TestWorld3DPhase3
         }
     }
 
+    /// <summary>Checks exact receivers, skewed interpolation weights and clipped borders against a forced trace map.</summary>
+    [Test, NonParallelizable, Category("AlcoGpu"), Category("VulkanCompact")]
+    public void VulkanCompactRasterGiUpsampleInterpolatesMappedReceiversOnAnOddGrid()
+    {
+        const int size = 5, count = size * size;
+        byte[] offsets = [0, 3, 0, 2, 0, 2, 1, 1, 0];
+        (int X, int Y)[] receivers = [(0, 0), (3, 1), (4, 0), (0, 3), (2, 2), (4, 3), (1, 4), (3, 4), (4, 4)];
+        // The first four bracketing taps write separate channels, so every weight is observable.
+        Half4[] halfD = [Half4.UnitX, Half4.UnitY, Half4.One, Half4.UnitZ, Half4.UnitW, new(1, 0, 1, 0), new(1, 1, 0, 0), new(0, 1, 1, 0), new(0, 0, 1, 1)];
+        Half4[] halfS = Array.ConvertAll(halfD, v => new Half4(v.W, v.X, v.Y, v.Z));
+        var (diffuse, specular, _) = RunVoxelUpsample(size, size, 3, Enumerable.Repeat(0.125f, count).ToArray(),
+            Enumerable.Repeat(new Half4(0.5f, 0.5f, 1, 0.5f), count).ToArray(), Enumerable.Repeat(new Half4(0, 0, 0, 0.5f), count).ToArray(),
+            halfD, halfS, new Half4[offsets.Length], receiverOffsets: offsets);
+
+        for (int i = 0; i < receivers.Length; ++i)
+            Expect(receivers[i].X, receivers[i].Y, halfD[i], 0);
+        // At X=1 the two rows cross Y=1/3 and 5/2, with horizontal fractions 1/3 and 1/2.
+        Expect(1, 1, new Vector4(6, 3, 2, 2) / 13);
+        Expect(1, 2, new Vector4(2, 1, 5, 5) / 13);
+        Expect(4, 1, Vector4.Lerp(halfD[2], halfD[5], 1f / 3));
+        Expect(2, 4, Vector4.Lerp(halfD[6], halfD[7], 0.5f));
+
+        void Expect(int x, int y, Vector4 d, float tolerance = 0.001f)
+        {
+            Vector4 s = new(d.W, d.X, d.Y, d.Z);
+            Assert.That(Vector4.Distance(diffuse[y * size + x], d), Is.LessThanOrEqualTo(tolerance), $"Mapped diffuse ({x},{y})");
+            Assert.That(Vector4.Distance(specular[y * size + x], s), Is.LessThanOrEqualTo(tolerance), $"Mapped specular ({x},{y})");
+        }
+    }
+
+    /// <summary>Checks one-dimensional mapped reconstruction when a whole axis has only one receiver.</summary>
+    [TestCase(5, 1), TestCase(1, 5), NonParallelizable, Category("AlcoGpu"), Category("VulkanCompact")]
+    public void VulkanCompactRasterGiUpsampleClampsDegenerateMappedGrids(int width, int height)
+    {
+        byte[] offsets = width == 1 ? [2, 2, 0] : [1, 1, 0]; // Receivers at 1, 3, 4 along the long axis.
+        Half4[] taps = [Half4.UnitX, Half4.UnitY, Half4.UnitZ];
+        var (diffuse, specular, _) = RunVoxelUpsample(width, height, 0, Enumerable.Repeat(0.125f, 5).ToArray(),
+            Enumerable.Repeat(new Half4(0.5f, 0.5f, 1, 0.5f), 5).ToArray(), Enumerable.Repeat(new Half4(0, 0, 0, 0.5f), 5).ToArray(),
+            taps, taps, new Half4[taps.Length], receiverOffsets: offsets);
+        Half4[] expected = [taps[0], taps[0], new(0.5f, 0.5f, 0, 0), taps[1], taps[2]];
+        Assert.That(diffuse, Is.EqualTo(expected));
+        Assert.That(specular, Is.EqualTo(expected));
+    }
+
     /// <summary>Checks that opposite receiver tilts modulate each lobe's RGB without changing alpha or lighting a rejected surface.</summary>
     [Test, NonParallelizable, Category("AlcoGpu"), Category("VulkanCompact")]
     public void VulkanCompactRasterGiUpsampleAppliesNormalResponseOnlyToMatchingSurfaces()
@@ -363,6 +407,62 @@ public sealed partial class TestWorld3DPhase3
         }
     }
 
+    /// <summary>Checks mapped surface gating, edge rescue and coverage-weighted history at the full-resolution destination.</summary>
+    [Test, NonParallelizable, Category("AlcoGpu"), Category("VulkanCompact")]
+    public void VulkanCompactRasterGiUpsampleUsesMappedSupportForRescueAndHistory()
+    {
+        const int width = 8, height = 4, count = width * height;
+        const int moving = width + 1, previous = width + 7, expired = 2 * width + 1, rescue = width + 5, hole = 2 * width + 6, outside = 3 * width + 3;
+        // Actual receivers, row-major: (0,0) (3,1) (5,0) (6,0); (0,3) (2,2) (4,3) (7,2).
+        byte[] offsets = [0, 3, 1, 0, 2, 0, 2, 1];
+        float[] depth = Enumerable.Repeat(0.125f, count).ToArray();
+        Half4[] normals = Enumerable.Repeat(new Half4(0.5f, 0.5f, 1, 0.5f), count).ToArray();
+        Half4[] emissive = Enumerable.Repeat(new Half4(0, 0, 0, 0.5f), count).ToArray();
+        depth[width + 3] = depth[outside] = 0.25f;           // Same normal, different depth.
+        normals[3 * width] = new Half4(0.5f, 1, 0.5f, 0.5f); // Same depth, incompatible normal.
+        emissive[3 * width] = Half4.UnitW;
+        depth[rescue] = depth[6] = 0.5f;
+        depth[hole] = 0.75f; // A former nominal representative, with no actual trace on its new surface.
+        Half4[] halfD = new Half4[offsets.Length], halfS = new Half4[offsets.Length];
+        for (int i = 0; i < offsets.Length; ++i)
+        {
+            halfD[i] = DiffusePulse(8 + 8 * i);
+            halfS[i] = SpecularPulse(8 + 8 * i);
+        }
+
+        UpsampleHistory history = new(count, default);
+        history.Motion[moving] = new Half2(6f / width, 0);
+        history.Geometry[previous] = PackedReceiver(128, 128, 385, 1);
+        history.Geometry[expired] = PackedReceiver(128, 128, 385, 3);
+        history.Geometry[rescue] = history.Geometry[hole] = PackedReceiver(128, 128, 385); // Stale depth, matching normal.
+        Array.Fill(history.Diffuse, (Half4)DiffusePulse(80));
+        Array.Fill(history.Specular, (Half4)(SpecularPulse(80) with { W = 1 }));
+        var (diffuse, specular, geometry) = RunVoxelUpsample(width, height, 3, depth, normals, emissive,
+            halfD, halfS, new Half4[offsets.Length], history, receiverOffsets: offsets);
+
+        // At (1,1), labels 8 and 48 survive with weights 6/13 and 2/13. Only that coverage updates the moving receiver.
+        float current = (6 * 8 + 2 * 48) / 8f;
+        Expect(moving, 80 + (current - 80) * (8f / 13 * Alpha), PackedReceiver(128, 128, 385, 2));
+        Expect(expired, (2 * 8 + 5 * 48) / 7f, PackedReceiver(128, 128, 385)); // Age 3 cannot carry partial support again.
+        // (5,1) weights are (5/8, 0, 1/4, 1/8). The zero-weight right neighbor is inside their bounding box and is the only match.
+        Expect(rescue, 32, PackedReceiver(128, 128, 129));
+        Expect(outside, 16, PackedReceiver(128, 128, 257)); // Only the block above matches, at actual (3,1) rather than nominal (2,1).
+        Assert.That(diffuse[hole], Is.EqualTo(Half4.Zero));
+        Assert.That(specular[hole], Is.EqualTo(Half4.Zero));
+        Assert.That(geometry[hole], Is.EqualTo(default(Color32)), "A disoccluded hole must not seed history.");
+
+        void Expect(int pixel, float label, Color32 packed)
+        {
+            Vector4 d = diffuse[pixel];
+            AssertVector(d with { W = 1 }, DiffusePulse(label), $"Mapped support diffuse RGB at {pixel}");
+            // Renormalizing the surviving 7/13 weight can store unit visibility one FP16 step below 1.
+            float minVisibility = pixel == expired ? 1f - 1f / 2048 : 1f;
+            Assert.That(d.W, Is.InRange(minVisibility, 1f), $"Mapped diffuse visibility at {pixel}");
+            AssertVector(specular[pixel], SpecularPulse(label), $"Mapped support specular at {pixel}");
+            AssertReceiverGeometry(geometry[pixel], packed, $"Mapped receiver at {pixel}");
+        }
+    }
+
     /// <summary>Checks coverage-weighted edge reconstruction and bounds the reuse of incomplete footprints to the same receiver.</summary>
     [Test, NonParallelizable, Category("AlcoGpu"), Category("VulkanCompact")]
     public void VulkanCompactRasterGiUpsampleBoundsHistoryOnlyHolesAndClearsDisocclusions()
@@ -462,7 +562,7 @@ public sealed partial class TestWorld3DPhase3
 
     private static (Half4[] Diffuse, Half4[] Specular, Color32[] Geometry) RunVoxelUpsample(int width, int height, int phase, float[] depth,
         Half4[] normals, Half4[] emissive, Half4[] halfD, Half4[] halfS, Half4[] response, UpsampleHistory? history = null, float fov = 1e-9f,
-        bool interleavedDiffuse = false)
+        bool interleavedDiffuse = false, byte[]? receiverOffsets = null)
     {
         int halfWidth = (width + 1) / 2, halfHeight = (height + 1) / 2;
         float alpha = history is null ? 1f : Alpha;
@@ -480,6 +580,7 @@ public sealed partial class TestWorld3DPhase3
         using Texture halfDiffuse = CreateVoxelInput(system, halfWidth, halfHeight, Format.Rgba16Float, halfD);
         using Texture halfSpecular = CreateVoxelInput(system, halfWidth, halfHeight, Format.Rgba16Float, halfS);
         using Texture normalResponse = CreateVoxelInput(system, halfWidth, halfHeight, Format.Rgba16Float, response);
+        using Texture? offsets = receiverOffsets is null ? null : CreateVoxelInput(system, halfWidth, halfHeight, Format.R8Uint, receiverOffsets);
         using Texture motion = CreateVoxelInput(system, width, height, Format.Rg16Float, history.Motion);
         using Texture material = CreateVoxelInput(system, width, height, Format.Rgba8Unorm, history.Material);
         using Texture prevD = CreateVoxelInput(system, width, height, Format.Rgba16Float, history.Diffuse);
@@ -493,7 +594,7 @@ public sealed partial class TestWorld3DPhase3
             GPUTextureId.FromStorage(outD), GPUTextureId.FromStorage(outS), (uint)width, (uint)height, (uint)halfWidth, (uint)halfHeight, (uint)phase,
             GPUTextureId.FromSampled(emissiveTex), GPUTextureId.FromSampled(normalResponse), GPUTextureId.FromSampled(motion), GPUTextureId.FromSampled(material),
             GPUTextureId.FromSampled(prevD), GPUTextureId.FromSampled(prevS), GPUTextureId.FromSampled(prevG), GPUTextureId.FromStorage(outG), alpha, views.View,
-            interleavedDiffuse ? 1u : 0u);
+            interleavedDiffuse ? 1u : 0u, GPUTextureId.FromSampled(offsets));
         DispatchVoxelTestKernel(harness, "World3DRasterGiUpsample", root, width, height);
         return (ReadVoxelOutput<Half4>(system, outD), ReadVoxelOutput<Half4>(system, outS), ReadVoxelOutput<Color32>(system, outG));
     }

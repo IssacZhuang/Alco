@@ -99,10 +99,11 @@ public sealed partial class TestWorld3DPhase3
     }
 
     /// <summary>Verifies that half-rate demosaic filters only current trace samples and leaves geometry untouched.</summary>
-    [Test, NonParallelizable, Category("AlcoGpu"), Category("VulkanCompact")]
-    public void VulkanCompactRasterGiHalfDemosaicIsSpatialOnly()
+    /// <param name="displaced">Uses explicit receiver positions that disagree with the nominal frame phase.</param>
+    [TestCase(false), TestCase(true), NonParallelizable, Category("AlcoGpu"), Category("VulkanCompact")]
+    public void VulkanCompactRasterGiHalfDemosaicIsSpatialOnly(bool displaced)
     {
-        // Phase 1 samples x = 1, 2, 5, 6, 9, 10, 13, 14. Valid, contrasting history is bound deliberately.
+        // Actual receivers are x = 1, 2, 5, 6, 9, 10, 13, 14. Valid, contrasting history is bound deliberately.
         const int width = 16;
         float[] depth = Enumerable.Repeat(0.125f, width).ToArray();
         depth[5] = 0;
@@ -115,7 +116,8 @@ public sealed partial class TestWorld3DPhase3
             Enumerable.Repeat(new Half4(0.5f, 0.5f, 0, 1), width).ToArray(), new Half2[width],
             Enumerable.Repeat(new Color32(0, 255, 0, 128), width).ToArray(), rawD, rawS,
             Enumerable.Repeat(DiffusePulse(64), width).ToArray(), Enumerable.Repeat(SpecularPulse(64), width).ToArray(),
-            Enumerable.Repeat(new Vector4(0, 0, -1, -3), width).ToArray());
+            Enumerable.Repeat(new Vector4(0, 0, -1, -3), width).ToArray(),
+            receiverOffsets: displaced ? [1, 0, 1, 0, 1, 0, 1, 0] : null, frameIndex: displaced ? 0u : 1u);
 
         // At x=2 the three left taps weigh 3*0.75; the center column weighs 1+2*0.75.
         float spatialLabel = (2.25f * 8 + 2.5f * 32) / 4.75f;
@@ -186,7 +188,8 @@ public sealed partial class TestWorld3DPhase3
 
     private static (Half4[] Diffuse, Half4[] Specular, Half4[] Geometry) ResolveHistory(int width, int height, bool halfResolution,
         float[] depth, Half4[] normals, Half2[] motion, Color32[] material, Vector4[] rawD, Vector4[] rawS,
-        Vector4[] previousD, Vector4[] previousS, Vector4[] previousGeometry, bool interleavedDiffuse = false)
+        Vector4[] previousD, Vector4[] previousS, Vector4[] previousGeometry, bool interleavedDiffuse = false,
+        byte[]? receiverOffsets = null, uint frameIndex = 1)
     {
         int tw = halfResolution ? (width + 1) / 2 : width, th = halfResolution ? (height + 1) / 2 : height;
         using SceneHarness harness = new(GraphicsBackend.VulkanCompact, textureHeapMb: 8);
@@ -204,11 +207,12 @@ public sealed partial class TestWorld3DPhase3
         using Texture? emissive = halfResolution ? CreateVoxelInput(system, width, height, Format.Rgba16Float,
             Enumerable.Repeat(Half4.UnitW, depth.Length).ToArray()) : null;
         using Texture? normalResponse = halfResolution ? CreateVoxelOutput(system, tw, th) : null;
+        using Texture? offsets = receiverOffsets == null ? null : CreateVoxelInput(system, tw, th, Format.R8Uint, receiverOffsets);
         RasterGiDemosaicRoot root = new(GPUTextureId.FromSampled(z), GPUTextureId.FromSampled(n), GPUTextureId.FromSampled(mv), GPUTextureId.FromSampled(mat),
             GPUTextureId.FromSampled(rd), GPUTextureId.FromSampled(rs), GPUTextureId.FromSampled(pd), GPUTextureId.FromSampled(ps), GPUTextureId.FromSampled(pg),
             GPUTextureId.FromStorage(resultD), GPUTextureId.FromStorage(resultS), GPUTextureId.FromStorage(resultG),
-            (uint)tw, (uint)th, (uint)width, (uint)height, halfResolution ? 1u : 0u, 1u, Alpha,
-            GPUTextureId.FromSampled(emissive), GPUTextureId.FromStorage(normalResponse), interleavedDiffuse ? 1u : 0u);
+            (uint)tw, (uint)th, (uint)width, (uint)height, halfResolution ? 1u : 0u, frameIndex, Alpha,
+            GPUTextureId.FromSampled(emissive), GPUTextureId.FromStorage(normalResponse), interleavedDiffuse ? 1u : 0u, GPUTextureId.FromSampled(offsets));
         DispatchVoxelTestKernel(harness, "World3DRasterGiDemosaic", root, tw, th);
         return (ReadVoxelOutput<Half4>(system, resultD), ReadVoxelOutput<Half4>(system, resultS), ReadVoxelOutput<Half4>(system, resultG));
 
