@@ -144,6 +144,36 @@ public float3 decodeGeometryNormal(float2 encoded)
     return lenSq > 0.0 && isfinite(lenSq) ? gn * rsqrt(lenSq) : float3(0.0, 0.0, 1.0);
 }
 
+// GI history is resolved at full resolution even when the trace was half rate. Motion and the
+// previous depth code must both come from the actual current surface, not a nearby trace texel.
+public bool world3d_try_gi_history_position(GPUTextureId motionTex, uint2 receiver, uint2 size, float depthCode,
+    float logDepth, out float2 previousPixel, out float expectedLogDepth)
+{
+    previousPixel = 0.0;
+    if (!world3d_try_previous_log_depth(depthCode, logDepth, expectedLogDepth))
+        return false;
+    float2 motion = gpu_texture<Texture2D<float2>>(motionTex.index).Load(int3(receiver, 0));
+    previousPixel = float2(receiver) + motion * float2(size);
+    return all(previousPixel >= -0.5) && all(previousPixel < float2(size) - 0.5);
+}
+
+public bool world3d_gi_history_geometry_matches(float4 geometry, bool packed, float expectedLogDepth,
+    float3 normal, uint maxCarried, out uint carriedFrames)
+{
+    carriedFrames = 0u;
+    if (!packed)
+        return world3d_history_geometry_matches(geometry.w, expectedLogDepth, geometry.xyz, normal);
+
+    uint2 bytes = uint2(round(geometry.zw * 255.0));
+    uint code = bytes.x | ((bytes.y & 63u) << 8u);
+    carriedFrames = bytes.y >> 6u;
+    if (code == 0u || carriedFrames > maxCarried)
+        return false;
+    float logDepth = -float(code - 1u) / 128.0;
+    // Account for RGBA8 rounding without expanding the full-rate depth or normal acceptance cone.
+    return abs(logDepth - expectedLogDepth) <= 0.03125 - 0.5 / 128.0 && dot(decodeGeometryNormal(geometry.xy), normal) >= 0.908;
+}
+
 // A unit normal has two local degrees of freedom. Drop its largest component to avoid a singular chart.
 [ForceInline]
 public uint voxel_normal_axis(float3 normal)
@@ -197,7 +227,7 @@ public struct World3DLocalLightGpu
     public int4 Cell;
     public float4 LocalPositionAndRadius;
     public float4 ColorAndIntensity;
-    public float4 Shape;
+    public float4 Shape; // x: source radius, y: contributes to GI (0 or 1).
 };
 
 public struct World3DInstanceGpu

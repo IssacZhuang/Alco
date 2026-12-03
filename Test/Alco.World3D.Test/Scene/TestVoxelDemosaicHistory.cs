@@ -130,9 +130,9 @@ public sealed partial class TestWorld3DPhase3
         Assert.That(geometry, Is.All.EqualTo(UntouchedGeometry), "Neither surface nor sky may write geometry in half-rate demosaic.");
     }
 
-    /// <summary>Checks light switches, equal-luminance color changes and lobe-specific history on stationary surfaces.</summary>
-    [Test, NonParallelizable, Category("AlcoGpu"), Category("VulkanCompact")]
-    public void VulkanCompactRasterGiTracksChangedLightingWithoutDiscardingStableLobes()
+    /// <summary>Checks light switches, color changes and same-surface diffuse variation in both history modes.</summary>
+    [TestCase(false), TestCase(true), NonParallelizable, Category("AlcoGpu"), Category("VulkanCompact")]
+    public void VulkanCompactRasterGiTracksChangedLightingWithoutDiscardingStableLobes(bool interleavedDiffuse)
     {
         const int width = 48, height = 3, count = width * height;
         Half4 normal = (Half4)new Vector4(0.5f, 0.5f, 0, 1);
@@ -155,18 +155,19 @@ public sealed partial class TestWorld3DPhase3
                 case 3: rawS[i] = off; prevS[i] = on; break;
                 case 4: rawS[i] = on; prevS[i] = off; break;
                 case 5: material[i] = new Color32(0, 0, 0, 128); break;
+                case 6: prevD[i] = PhaseSample(stable); break;
                 case 7: rawD[i] = x % 2 == 0 ? off : on; prevD[i] = stable; break;
             }
         }
         var (diffuse, specular, _) = ResolveHistory(width, height, false, Enumerable.Repeat(0.125f, count).ToArray(),
             Enumerable.Repeat(normal, count).ToArray(), new Half2[count], material, rawD, rawS, prevD, prevS,
-            Enumerable.Repeat(new Vector4(0, 0, -1, -3), count).ToArray());
+            Enumerable.Repeat(new Vector4(0, 0, -1, -3), count).ToArray(), interleavedDiffuse);
 
         Vector4 smoothDiffuse = Vector4.Lerp(noisy, stable, Alpha);
         for (int patch = 0; patch < 7; patch++)
         {
             int i = width + patch * 6 + 2;
-            Vector4 expectedD = patch < 3 ? rawD[i] : smoothDiffuse;
+            Vector4 expectedD = patch switch { < 3 => rawD[i], 6 => ExpectedPhaseBlend(stable, interleavedDiffuse), _ => smoothDiffuse };
             Vector4 expectedS = patch is 3 or 4 ? rawS[i] : patch == 5 ? Vector4.Lerp(stable, noisy, 0.75f * 0.75f * 0.75f) : smoothDiffuse;
             Assert.That(Vector4.Distance(diffuse[i], expectedD), Is.LessThan(0.0006f), $"Diffuse, lighting patch {patch}");
             Assert.That(Vector4.Distance(specular[i], expectedS), Is.LessThan(0.0006f), $"Specular, lighting patch {patch}");
@@ -176,9 +177,16 @@ public sealed partial class TestWorld3DPhase3
         Assert.That(((Vector4)diffuse[flickerProbe]).X, Is.EqualTo(0.75f * 0.5f + 0.25f * 4.5f / 7f).Within(0.001f));
     }
 
+    // A 16 -> 25 amplitude ratio gives a relative difference of 9/25, exactly halfway up the legacy confidence ramp.
+    private static Vector4 PhaseSample(Vector4 current) => (current * (25f / 16)) with { W = current.W };
+
+    private static Vector4 ExpectedPhaseBlend(Vector4 current, bool interleavedDiffuse) => interleavedDiffuse
+        ? Vector4.Lerp(current, PhaseSample(current), 1 - Alpha)
+        : current + new Vector4(0.015f, 0.015f, 0.015f, 0) * (0.5f * (1 - Alpha));
+
     private static (Half4[] Diffuse, Half4[] Specular, Half4[] Geometry) ResolveHistory(int width, int height, bool halfResolution,
         float[] depth, Half4[] normals, Half2[] motion, Color32[] material, Vector4[] rawD, Vector4[] rawS,
-        Vector4[] previousD, Vector4[] previousS, Vector4[] previousGeometry)
+        Vector4[] previousD, Vector4[] previousS, Vector4[] previousGeometry, bool interleavedDiffuse = false)
     {
         int tw = halfResolution ? (width + 1) / 2 : width, th = halfResolution ? (height + 1) / 2 : height;
         using SceneHarness harness = new(GraphicsBackend.VulkanCompact, textureHeapMb: 8);
@@ -200,7 +208,7 @@ public sealed partial class TestWorld3DPhase3
             GPUTextureId.FromSampled(rd), GPUTextureId.FromSampled(rs), GPUTextureId.FromSampled(pd), GPUTextureId.FromSampled(ps), GPUTextureId.FromSampled(pg),
             GPUTextureId.FromStorage(resultD), GPUTextureId.FromStorage(resultS), GPUTextureId.FromStorage(resultG),
             (uint)tw, (uint)th, (uint)width, (uint)height, halfResolution ? 1u : 0u, 1u, Alpha,
-            GPUTextureId.FromSampled(emissive), GPUTextureId.FromStorage(normalResponse));
+            GPUTextureId.FromSampled(emissive), GPUTextureId.FromStorage(normalResponse), interleavedDiffuse ? 1u : 0u);
         DispatchVoxelTestKernel(harness, "World3DRasterGiDemosaic", root, tw, th);
         return (ReadVoxelOutput<Half4>(system, resultD), ReadVoxelOutput<Half4>(system, resultS), ReadVoxelOutput<Half4>(system, resultG));
 

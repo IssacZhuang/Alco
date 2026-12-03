@@ -304,9 +304,9 @@ public sealed partial class TestWorld3DPhase3
         }
     }
 
-    /// <summary>Checks that full-pixel history reacts to lighting changes per lobe and shortens retention only for polished specular.</summary>
-    [Test, NonParallelizable, Category("AlcoGpu"), Category("VulkanCompact")]
-    public void VulkanCompactRasterGiUpsampleSeparatesLightingChangesAndSpecularRoughness()
+    /// <summary>Checks phase variation at representatives, light switches and roughness-specific specular retention in both history modes.</summary>
+    [TestCase(false), TestCase(true), NonParallelizable, Category("AlcoGpu"), Category("VulkanCompact")]
+    public void VulkanCompactRasterGiUpsampleSeparatesLightingChangesAndSpecularRoughness(bool interleavedDiffuse)
     {
         const int patchWidth = 8, height = 4;
         const float keep = 1 - Alpha;
@@ -339,9 +339,19 @@ public sealed partial class TestWorld3DPhase3
             halfD[i] = patch.D;
             halfS[i] = patch.S;
         }
+        // Adjacent phase-zero representatives: same amplitude change, but the second used to be a nearer occluder.
+        int representative = 5 * patchWidth + 3;
+        history.Diffuse[representative] = history.Diffuse[representative + 1] = PhaseSample(stableD);
+        history.Specular[representative] = PhaseSample(stableS);
+        history.Geometry[representative + 1] = PackedReceiver(128, 128, 129);
+        history.Diffuse[3] = new Half4(1f / 128, 0, 0, dark.W); // Too dim to trip the legacy light-switch threshold.
         var (diffuse, specular, _) = RunVoxelUpsample(width, height, 0, Enumerable.Repeat(0.125f, count).ToArray(),
             Enumerable.Repeat(new Half4(0.5f, 0.5f, 1, 0.5f), count).ToArray(), Enumerable.Repeat(new Half4(0, 0, 0, 0.5f), count).ToArray(),
-            halfD, halfS, new Half4[halfD.Length], history);
+            halfD, halfS, new Half4[halfD.Length], history, interleavedDiffuse: interleavedDiffuse);
+        Assert.That(Vector4.Distance(diffuse[representative], ExpectedPhaseBlend(stableD, interleavedDiffuse)), Is.LessThan(0.0006f), "Single-tap diffuse history");
+        Assert.That(Vector4.Distance(specular[representative], ExpectedPhaseBlend(stableS, false)), Is.LessThan(0.0006f), "Specular must keep its original clamp");
+        AssertVector(diffuse[representative + 1], stableD, "Disoccluded representative must not reuse the same phase fluctuation");
+        AssertVector(diffuse[3], interleavedDiffuse ? dark : Vector4.Lerp(dark, history.Diffuse[3], keep), "Extinguished single-tap diffuse");
         for (int p = 0; p < patches.Length; p++)
         {
             var patch = patches[p];
@@ -451,7 +461,8 @@ public sealed partial class TestWorld3DPhase3
     }
 
     private static (Half4[] Diffuse, Half4[] Specular, Color32[] Geometry) RunVoxelUpsample(int width, int height, int phase, float[] depth,
-        Half4[] normals, Half4[] emissive, Half4[] halfD, Half4[] halfS, Half4[] response, UpsampleHistory? history = null, float fov = 1e-9f)
+        Half4[] normals, Half4[] emissive, Half4[] halfD, Half4[] halfS, Half4[] response, UpsampleHistory? history = null, float fov = 1e-9f,
+        bool interleavedDiffuse = false)
     {
         int halfWidth = (width + 1) / 2, halfHeight = (height + 1) / 2;
         float alpha = history is null ? 1f : Alpha;
@@ -481,7 +492,8 @@ public sealed partial class TestWorld3DPhase3
             GPUTextureId.FromSampled(depthTex), GPUTextureId.FromSampled(normalTex), GPUTextureId.FromSampled(halfDiffuse), GPUTextureId.FromSampled(halfSpecular),
             GPUTextureId.FromStorage(outD), GPUTextureId.FromStorage(outS), (uint)width, (uint)height, (uint)halfWidth, (uint)halfHeight, (uint)phase,
             GPUTextureId.FromSampled(emissiveTex), GPUTextureId.FromSampled(normalResponse), GPUTextureId.FromSampled(motion), GPUTextureId.FromSampled(material),
-            GPUTextureId.FromSampled(prevD), GPUTextureId.FromSampled(prevS), GPUTextureId.FromSampled(prevG), GPUTextureId.FromStorage(outG), alpha, views.View);
+            GPUTextureId.FromSampled(prevD), GPUTextureId.FromSampled(prevS), GPUTextureId.FromSampled(prevG), GPUTextureId.FromStorage(outG), alpha, views.View,
+            interleavedDiffuse ? 1u : 0u);
         DispatchVoxelTestKernel(harness, "World3DRasterGiUpsample", root, width, height);
         return (ReadVoxelOutput<Half4>(system, outD), ReadVoxelOutput<Half4>(system, outS), ReadVoxelOutput<Color32>(system, outG));
     }

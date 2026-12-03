@@ -16,6 +16,7 @@ public sealed partial class World3DScene
             _scene = scene;
             ShaderSystem shaders = scene._system.Shaders;
             ShaderCompiler compiler = shaders.Compiler;
+            compiler.RegisterVirtualModule("World3DScreenTrace", "World3DScreenTrace.slang", ReadWorldShader("World3DScreenTrace"));
             compiler.RegisterVirtualModule("World3DShadowSample", "World3DShadowSample.slang", ReadWorldShader("World3DShadowSample"));
             compiler.RegisterVirtualModule("World3DLightClusterCommon", "World3DLightClusterCommon.slang", ReadWorldShader("World3DLightClusterCommon"));
             compiler.RegisterVirtualModule("World3DPointShadowSample", "World3DPointShadowSample.slang", ReadWorldShader("World3DPointShadowSample"));
@@ -32,7 +33,7 @@ public sealed partial class World3DScene
                 ?? throw new InvalidOperationException($"{lightingModule} did not reflect a root layout."));
         }
 
-        public bool RequiresHiZ => Ssr.Enabled;
+        public bool RequiresHiZ => Ssr.Enabled || (RasterGi.Enabled && RasterGi.SsrtgiEnabled);
         public BufferSlice ShadowFrameData => _frameShadowData;
         public float IndirectDiffuseIntensity => MathF.Max(0f, RasterGi.IndirectDiffuseIntensity);
 
@@ -43,6 +44,7 @@ public sealed partial class World3DScene
                 .Use(new PointShadowPasses(this))
                 .Use(new LocalLightClusterPasses(this))
                 .Use(new LocalLightTelemetryPass(this))
+                .Use(new DeferredLightingNode(this, chain, _deferredLightingShader, directStage: true))
                 .Use(new RasterGiPasses(this))
                 .Use(new DeferredLightingNode(this, chain, _deferredLightingShader));
         }

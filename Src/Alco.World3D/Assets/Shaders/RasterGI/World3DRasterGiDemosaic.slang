@@ -29,6 +29,7 @@ public struct RasterGiDemosaicRoot
     public float TemporalBlendAlpha;
     public GPUTextureId EmissiveTex;
     public GPUTextureId OutNormalResponseTex;
+    public uint InterleavedDiffuse;
 };
 
 struct NormalFit
@@ -55,6 +56,34 @@ float4 normalResponse(NormalFit fit, float invWeight, float2 meanOffset, float2 
     float det = max(covariance.x * covariance.z - covariance.y * covariance.y, ridge * ridge);
     float4 slope = (covariance.zxzx * crossMoment - covariance.y * crossMoment.yxwz) / det;
     return clamp(slope / max(meanLight.xxyy, 0.001), -16.0, 16.0);
+}
+
+// In half-rate screen GI the four-ray estimates two trace cells away sample different directions.
+// Reuse their diffuse light only on the same plane; specular and the normal-gradient fit stay local.
+float4 reuseScreenDiffuse(RasterGiDemosaicRoot root, int2 coord, int2 pixel, float depth, float3 normal,
+    Texture2D<float> depthTex, Texture2D<float4> normalTex, Texture2D<float4> raw, float4 sum, float weight)
+{
+    static const int2 offsets[8] = { int2(-2,-1), int2(-1,-2), int2(1,-2), int2(2,-1),
+        int2(2,1), int2(1,2), int2(-1,2), int2(-2,1) };
+    int2 size = int2(root.FullWidth, root.FullHeight);
+    [unroll]
+    for (int i = 0; i < 8; ++i)
+    {
+        int2 cell = coord + offsets[i];
+        if (any(cell < 0) || any(cell >= int2(root.TraceWidth, root.TraceHeight)))
+            continue;
+        int2 p = int2(voxel_trace_coord_to_full_pixel(uint2(cell), root.FrameIndex, 1u, uint2(size)));
+        float z = depthTex.Load(int3(p, 0));
+        if (z <= 0.0 || !voxel_same_surface_depth(depthTex, size, pixel, p, depth, z))
+            continue;
+        float3 n = normalize(normalTex.Load(int3(p, 0)).xyz * 2.0 - 1.0);
+        float wNormal = saturate((dot(normal, n) - 0.9) * 10.0);
+        float2 gap = float2(p - pixel);
+        float w = wNormal * wNormal * exp2(-0.08 * dot(gap, gap) - 60.0 * abs(z - depth) / depth);
+        sum += raw.Load(int3(cell, 0)) * w;
+        weight += w;
+    }
+    return sum / max(weight, 1e-5);
 }
 
 [shader("compute")]
@@ -166,6 +195,9 @@ public void csMain(uint3 id : SV_DispatchThreadID)
         float invWeight = rcp(max(sumW, 1e-5));
         float2 meanOffset = fit.offset * invWeight;
         float4 response = normalResponse(fit, invWeight, meanOffset, lobeLuminance(spatialDiff.rgb, spatialSpec.rgb));
+        if (root.InterleavedDiffuse != 0u)
+            spatialDiff = reuseScreenDiffuse(root, int2(id.xy), int2(centerFull), centerDepth, centerN,
+                depthTex, normalTex, rawDiffTex, sumDiff, sumW);
         // The half-rate spatial estimate is anchored at the geometry normal; only the final
         // receiver-normal radiance enters temporal history, never this phase's local fit.
         float geomY = gpu_texture<Texture2D<float4>>(root.EmissiveTex.index).Load(centerFullInt).a;
@@ -185,7 +217,7 @@ public void csMain(uint3 id : SV_DispatchThreadID)
         VoxelHistoryTextures prev = { root.MotionTex, root.MaterialTex, root.PrevHistoryDiffuseTex, root.PrevHistorySpecularTex, root.PrevGeometryTex };
         VoxelHistorySample h;
         if (root.TemporalBlendAlpha < 0.999 && voxel_try_sample_history(prev, centerFull, fullSize, logDepth, centerN, false, 0u, h))
-            voxel_blend_history(h, root.TemporalBlendAlpha, minDiff, maxDiff, minSpec, maxSpec, spatialDiff, spatialSpec);
+            voxel_blend_history(h, root.TemporalBlendAlpha, root.InterleavedDiffuse != 0u, minDiff, maxDiff, minSpec, maxSpec, spatialDiff, spatialSpec);
     }
 
     outDiff[id.xy] = spatialDiff;

@@ -73,7 +73,7 @@ public sealed partial class World3DScene : IDisposable
     /// <summary>Gets the latest completed overflow sample without waiting for the GPU.</summary>
     public World3DLocalLightClusterStats LastCompletedLocalLightClusters => _rasterLighting.LastCompletedLocalLightClusters;
 
-    /// <summary>Gets the RasterGI configuration backed by the sparse-brick voxel clipmap.</summary>
+    /// <summary>Gets the RasterGI settings for screen-space diffuse tracing and voxel clipmap fallback.</summary>
     public World3DRasterGiSettings RasterGi => _rasterLighting.RasterGi;
 
     /// <summary>Gets the latest recorded RasterGI status and last readback counters.</summary>
@@ -122,6 +122,19 @@ public sealed partial class World3DScene : IDisposable
             return false;
         ReconcileFrame();
         return _rasterLighting.TryReadRasterGiCounters(out counters);
+    }
+
+    /// <summary>Synchronously reads the mean raw screen weight from the last submitted SSRTGI coverage view, excluding sky.</summary>
+    /// <param name="screenWeight">Receives the fraction of diffuse direction weight resolved on screen.</param>
+    /// <returns>Whether a coverage view containing at least one receiver was available.</returns>
+    public bool TryReadSsrtgiCoverage(out float screenWeight)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        screenWeight = 0f;
+        if (_context == null || _context.IsDisposed || _context.CurrentFrameId != 0 || _system.ActiveBackend == GraphicsBackend.NoGPU)
+            return false;
+        ReconcileFrame();
+        return _rasterLighting.TryReadSsrtgiCoverage(out screenWeight);
     }
 
     /// <summary>Replaces the host-streamed explicit far heightfield centered on the anchor cell.</summary>

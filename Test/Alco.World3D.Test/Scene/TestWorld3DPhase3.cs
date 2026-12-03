@@ -62,7 +62,9 @@ public sealed partial class TestWorld3DPhase3
             "World3DSceneData",
             "World3DSurface",
             "World3DPbrStandard",
+            "World3DAtmosphere",
             "World3DOcclusionCommon",
+            "World3DScreenTrace",
             "World3DShadowSample",
             "World3DVoxelCommon",
             "World3DVoxelInit",
@@ -113,9 +115,9 @@ public sealed partial class TestWorld3DPhase3
             ("World3DVoxelMip", 24),
             ("World3DVoxelMipChain", 32),
             ("World3DVoxelPropagate", 88),
-            ("World3DRasterGiTrace", 64),
-            ("World3DRasterGiDemosaic", 84),
-            ("World3DRasterGiUpsample", 88),
+            ("World3DRasterGiTrace", 88),
+            ("World3DRasterGiDemosaic", 88),
+            ("World3DRasterGiUpsample", 92),
         ];
         foreach ((string module, uint rootBytes) in kernels)
             Assert.That(compiler.Compile(module, ShaderPipelineKind.Compute).Reflection.Root?.SizeBytes, Is.EqualTo(rootBytes), module);
@@ -928,6 +930,7 @@ public sealed partial class TestWorld3DPhase3
                     bufferHeapByteCount: bufHeap, uploadStagingByteCount: 512 * 1024);
                 Context = context = new RenderContext(System, frameDataByteCount: 2 * 1024 * 1024);
                 Scene = new World3DScene(System);
+                Scene.RasterGi.SsrtgiEnabled = false;
                 Scene.Forward.Enabled = false;
                 Scene.VolumetricClouds.Enabled = false;
                 Scene.VolumetricLight.Enabled = false;

@@ -3,7 +3,9 @@ module World3DRasterGiTrace;
 
 import Core;
 import SharedSampler;
+import World3DAtmosphere;
 import World3DSceneData;
+import World3DScreenTrace;
 import World3DShadowSample;
 import World3DVoxelCommon;
 
@@ -23,6 +25,12 @@ public struct RasterGiTraceRoot
     public GPUTextureId Vol3;
     public GPUTextureId OutDiffuseTex;
     public GPUTextureId OutSpecularTex;
+    public GPUTextureId BounceSource; // Full-resolution RGB radiance, A = bounce eligible.
+    public GPUTextureId HiZ;
+    public GPUTextureId OutCoverage; // Optional trace-sized R32F; -1 = no receiver.
+    public uint SsrtgiFlags; // bit 0: enabled; bit 1: screen only; bit 2: eight-direction reference.
+    public float SsrtgiMaxDistance; // Meters.
+    public uint HiZMipCount;
 };
 
 float3 evaluateSkyFallback(float3 dir, float3 horizon, float3 zenith, float ambientFloor)
@@ -170,17 +178,95 @@ float4 traceCone(
         t += stepDist;
     }
 
-    float visibility = saturate(1.0 - accumA);
-    if (visibility > 0.001)
+    return float4(accumRgb, saturate(1.0 - accumA));
+}
+
+struct DiffuseScreenReceiver
+{
+    float4 clipOrigin;
+    float bias;
+    World3DScreenMarch march;
+};
+
+bool prepareDiffuseScreen(RasterGiTraceRoot root, World3DView view, float depth, uint2 fullSize, bool only,
+    float3 eyeRelPos, float3 biasNormal, out DiffuseScreenReceiver screen)
+{
+    screen = (DiffuseScreenReceiver)0;
+    if ((root.SsrtgiFlags & 1u) == 0u || root.BounceSource.index == WORLD3D_VOXEL_INVALID_INDEX
+        || root.HiZ.index == WORLD3D_VOXEL_INVALID_INDEX || root.HiZMipCount == 0u || root.SsrtgiMaxDistance <= 0.0)
+        return false;
+
+    float nearPlane = view.EyeLocalNear.w;
+    float viewZ = nearPlane / depth;
+    float projScaleY = length(float3(view.CameraVP[0].y, view.CameraVP[1].y, view.CameraVP[2].y));
+    float metersPerPixel = viewZ / max(0.5 * float(fullSize.y) * projScaleY, 1e-5);
+    // A sub-footprint neighborhood cannot resolve useful detail. Hybrid keeps its original five cones there.
+    if (root.SsrtgiMaxDistance < (only ? 1.5 : 8.0) * metersPerPixel)
+        return false;
+
+    screen.bias = clamp(0.75 * metersPerPixel, 0.001, 0.025);
+    screen.clipOrigin = mul(float4(eyeRelPos + biasNormal * screen.bias, 1.0), view.CameraVP);
+    screen.march.nearPlane = nearPlane;
+    screen.march.thickness = min(clamp(1.5 * metersPerPixel, 0.004, 0.08), 0.1 * root.SsrtgiMaxDistance);
+    screen.march.maxSteps = 40u;
+    screen.march.hiZMipCount = int(root.HiZMipCount);
+    return screen.clipOrigin.w >= nearPlane;
+}
+
+// Equal-area annuli on the projected cosine disk. Opposite azimuths are sampled together so that
+// a vertical receiver does not randomly alternate between an all-sky and an all-ground hemisphere.
+float3 sampleDiffusePair(uint i, uint count, float2 phase, float3 normal, float3 tangent, float3 bitangent)
+{
+    uint pair = i >> 1u;
+    float radiusSq = (float(pair) + phase.y) * (2.0 / float(count));
+    float phi = (phase.x + float(pair) * 0.5 + float(pair >> 1u) * 0.25) * 3.14159265;
+    float2 disk = float2(cos(phi), sin(phi)) * sqrt(radiusSq);
+    disk = (i & 1u) == 0u ? disk : -disk;
+    return tangent * disk.x + bitangent * disk.y + normal * sqrt(1.0 - radiusSq);
+}
+
+struct DiffuseScreenSample
+{
+    float4 light; // Confidence-weighted surface radiance and independent sky visibility.
+    float resolved;
+    float clearDistance;
+};
+
+DiffuseScreenSample traceDiffuseScreen(RasterGiTraceRoot root, DiffuseScreenReceiver screen, World3DView view,
+    Texture2D<float> depthTex, uint2 fullSize, uint2 fullPixel, float3 biasNormal, float3 dir, bool only)
+{
+    DiffuseScreenSample result = (DiffuseScreenSample)0;
+    if (dot(dir, biasNormal) <= 0.0)
     {
-        accumRgb += evaluateSkyFallback(
-            dir,
-            frame.SkyHorizonAndAmbientFloor.rgb,
-            frame.SkyZenithAndFrameIndex.rgb,
-            frame.SkyHorizonAndAmbientFloor.a) * visibility;
+        result.resolved = 1.0; // The shading-normal hemisphere can extend below the actual receiving triangle.
+        return result;
     }
 
-    return float4(accumRgb, visibility);
+    World3DScreenHit hit;
+    uint kind = world3d_trace_diffuse_screen_ray(screen.clipOrigin, dir, root.SsrtgiMaxDistance, fullSize,
+        screen.march, view, depthTex, root.HiZ, root.NormalTex, root.EmissiveTex, int2(fullPixel), hit);
+    if (kind == WORLD3D_SCREEN_SURFACE)
+    {
+        float4 source = gpu_texture<Texture2D<float4>>(root.BounceSource.index).Load(int3(hit.pixel, 0));
+        if (source.a >= 0.5)
+        {
+            result.resolved = hit.confidence;
+            result.light.rgb = source.rgb * result.resolved;
+        }
+    }
+    else if (kind == WORLD3D_SCREEN_SKY || kind == WORLD3D_SCREEN_CLEAR)
+    {
+        result.clearDistance = hit.clearDistance;
+        bool sky = kind == WORLD3D_SCREEN_SKY;
+        result.resolved = sky ? hit.confidence : 0.0;
+        if (sky || only)
+        {
+            // A clear finite segment has an unknown far field. Only uses the environment at that
+            // boundary, not a voxel or a guessed surface. An immediate frustum exit offers no support.
+            result.light.a = sky ? result.resolved : smoothstep(screen.bias, screen.bias * 8.0, hit.clearDistance);
+        }
+    }
+    return result;
 }
 
 float4 traceSpecularCone(
@@ -367,8 +453,7 @@ public void csMain(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex)
     Texture2D<float> depthTex = gpu_texture<Texture2D<float>>(root.DepthTex.index);
     float depth = inBounds ? depthTex.Load(fullCoord) : 0.0;
     World3DView view = gpu_load<World3DView>(root.Views, 0u);
-    World3DVoxelCascadeGpu c0 = gpu_load<World3DVoxelCascadeGpu>(frame.Cascades, 0u);
-    float voxelSize0 = c0.OriginVoxelSize.w;
+    bool screenOnly = (root.SsrtgiFlags & 3u) == 3u;
     float3 eyeRelPos = float3(0.0);
     float3 anchorRelPos = float3(0.0);
     float3 shadingNormal = float3(0.0);
@@ -388,19 +473,24 @@ public void csMain(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex)
         bn = gpu_texture<Texture2D<float4>>(frame.BlueNoiseTex.index).Load(int3(int2(id.xy & 63u), 0)).xy;
     }
 
-    World3DShadowFrameGpu shadowFrame = gpu_load<World3DShadowFrameGpu>(root.ShadowFrame, 0u);
+    float voxelSize0 = 0.0;
     float3 rsmBounce = float3(0.0);
-    if (frame.HasRsm != 0u && shadowFrame.RsmFluxTex.index != 0u && shadowFrame.RsmNormalTex.index != 0u && frame.RsmDepthTex.index != 0u)
+    if (!screenOnly)
     {
-        if (depth != 0.0)
+        voxelSize0 = gpu_load<World3DVoxelCascadeGpu>(frame.Cascades, 0u).OriginVoxelSize.w;
+        World3DShadowFrameGpu shadowFrame = gpu_load<World3DShadowFrameGpu>(root.ShadowFrame, 0u);
+        if (frame.HasRsm != 0u && shadowFrame.RsmFluxTex.index != 0u && shadowFrame.RsmNormalTex.index != 0u && frame.RsmDepthTex.index != 0u)
         {
-            float2 samplePhase = frac(bn + float(frameIdx & 63u) * float2(0.7548776662, 0.5698402909));
-            rsmBounce = evaluateRsmNearBounce(frame, view, shadowFrame, anchorRelPos, shadingNormal, samplePhase, voxelSize0);
+            if (depth != 0.0)
+            {
+                float2 samplePhase = frac(bn + float(frameIdx & 63u) * float2(0.7548776662, 0.5698402909));
+                rsmBounce = evaluateRsmNearBounce(frame, view, shadowFrame, anchorRelPos, shadingNormal, samplePhase, voxelSize0);
+            }
+            // All enclosing conditions are dispatch-uniform; sky and padding lanes also reach the barrier.
+            if (frame.HalfResMode != 0u)
+                rsmBounce = filterHalfRateRsm(lane, anchorRelPos, shadingNormal, geomNormal, rsmBounce,
+                    min(voxelSize0, shadowFrame.RsmParams.x * shadowFrame.RsmParams.y));
         }
-        // Even sky and padding lanes must reach the half-rate tile barrier.
-        if (frame.HalfResMode != 0u)
-            rsmBounce = filterHalfRateRsm(lane, anchorRelPos, shadingNormal, geomNormal, rsmBounce,
-                min(voxelSize0, shadowFrame.RsmParams.x * shadowFrame.RsmParams.y));
     }
     if (!inBounds)
         return;
@@ -410,56 +500,136 @@ public void csMain(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex)
     {
         outDiff[id.xy] = float4(0.0, 0.0, 0.0, 1.0);
         outSpec[id.xy] = float4(0.0);
+        if (root.OutCoverage.index != WORLD3D_VOXEL_INVALID_INDEX)
+            gpu_texture<RWTexture2D<float>>(root.OutCoverage.index)[id.xy] = -1.0;
         return;
     }
 
-    float3 material = gpu_texture<Texture2D<float4>>(root.MaterialTex.index).Load(fullCoord).xyz;
-    World3DVoxelCascadeGpu cLast = gpu_load<World3DVoxelCascadeGpu>(frame.Cascades, WORLD3D_VOXEL_CASCADE_COUNT - 1u);
-    float localVoxelSize = computeLocalVoxelSize(frame, anchorRelPos);
-    float maxTraceDist = cLast.OriginVoxelSize.w * float(cLast.BricksPerAxis * WORLD3D_VOXEL_BRICK_SIZE) * 0.5;
-
     float3 viewDir = -normalize(eyeRelPos);
     float3 biasNormal = dot(geomNormal, viewDir) >= 0.0 ? geomNormal : -geomNormal;
-    float3 originBiasPerVoxel = biasNormal * 1.45 + shadingNormal * 0.45;
-    float3 diffuseBias = originBiasPerVoxel * voxelSize0;
-    float3 diffuseOrigin = anchorRelPos + diffuseBias;
-    // Clip the coarse layer's self-hit interval without moving the diffuse cone or restarting its march.
-    float diffuseClearance = max(0.0, 1.5 * localVoxelSize - max(1.5 * voxelSize0, dot(diffuseBias, biasNormal)));
-    float3 extraOriginBias = originBiasPerVoxel * (localVoxelSize - voxelSize0);
+    DiffuseScreenReceiver screen;
+    bool useScreen = prepareDiffuseScreen(root, view, depth, fullSize, screenOnly, eyeRelPos, biasNormal, screen);
+    float localVoxelSize = 0.0;
+    float maxTraceDist = 0.0;
+    float3 diffuseOrigin = float3(0.0);
+    float diffuseClearance = 0.0;
+    float3 extraOriginBias = float3(0.0);
+    if (!screenOnly)
+    {
+        World3DVoxelCascadeGpu cLast = gpu_load<World3DVoxelCascadeGpu>(frame.Cascades, WORLD3D_VOXEL_CASCADE_COUNT - 1u);
+        localVoxelSize = computeLocalVoxelSize(frame, anchorRelPos);
+        maxTraceDist = cLast.OriginVoxelSize.w * float(cLast.BricksPerAxis * WORLD3D_VOXEL_BRICK_SIZE) * 0.5;
+        float3 originBiasPerVoxel = biasNormal * 1.45 + shadingNormal * 0.45;
+        float3 diffuseBias = originBiasPerVoxel * voxelSize0;
+        diffuseOrigin = anchorRelPos + diffuseBias;
+        // Keep the original voxel ray origin and clearance, even after a partial screen-space hit.
+        diffuseClearance = max(0.0, 1.5 * localVoxelSize - max(1.5 * voxelSize0, dot(diffuseBias, biasNormal)));
+        extraOriginBias = originBiasPerVoxel * (localVoxelSize - voxelSize0);
+    }
 
     float angleJitter = frac(bn.x + 0.61803399 * float(frameIdx & 63u)) * 6.2831853;
-
-    float3 upVec = abs(shadingNormal.z) < 0.99 ? float3(0.0, 0.0, 1.0) : float3(1.0, 0.0, 0.0);
-    float3 tangent = normalize(cross(upVec, shadingNormal));
+    // Every 2x2 set covers all azimuth and radial strata. Permute adjacent sets independently so that
+    // a small bright emitter does not imprint the same four-pixel pattern across an entire wall.
+    uint stratum = ((id.x & 1u) << 1u) | (id.y & 1u);
+    uint2 tile = id.xy >> 1u;
+    uint permutation = tile.x * 0x9e3779b9u + tile.y * 0x85ebca6bu;
+    uint2 strata = (uint2(stratum, stratum * 3u) + uint2(permutation >> 24u, permutation >> 28u)) & 3u;
+    uint visit = frame.HalfResMode != 0u ? frameIdx >> 2u : frameIdx;
+    float2 screenPhase = (float2(strata) + frac(bn + float(visit) * float2(0.61803399, 0.75487767))) * 0.25;
+    float3 tangent;
+    if (useScreen)
+    {
+        float3 n = shadingNormal;
+        tangent = n.z > -0.9999 ? float3(1.0 - n.x * n.x / (1.0 + n.z), -n.x * n.y / (1.0 + n.z), -n.x)
+            : normalize(cross(float3(0.0, 1.0, 0.0), n));
+    }
+    else
+    {
+        float3 upVec = abs(shadingNormal.z) < 0.99 ? float3(0.0, 0.0, 1.0) : float3(1.0, 0.0, 0.0);
+        tangent = normalize(cross(upVec, shadingNormal));
+    }
     float3 bitangent = cross(shadingNormal, tangent);
 
     float3 diffAccum = float3(0.0);
+    float3 sampledSky = 0.0;
+    float3 visibleSky = 0.0;
     float visAccum = 0.0;
+    float coverage = 0.0;
     const float coneTilt = 0.81915204; // sin(55 deg)
     const float coneUp = 0.57357644;   // cos(55 deg)
     const float tanHalfDiffuse = 0.57735027;
 
-    float4 centerCone = traceCone(frame, root.Vol0, root.Vol1, root.Vol2, root.Vol3,
-        diffuseOrigin, shadingNormal, tanHalfDiffuse, voxelSize0,
-        diffuseClearance / max(0.25, dot(shadingNormal, biasNormal)), maxTraceDist, 14u);
-    diffAccum += centerCone.rgb * 0.28;
-    visAccum += centerCone.a * 0.28;
-
-    [unroll]
-    for (uint ci = 0u; ci < 4u; ++ci)
+    uint lobeCount = useScreen ? ((root.SsrtgiFlags & 4u) != 0u ? 8u : 4u) : (screenOnly ? 0u : 5u);
+    for (uint i = 0u; i < lobeCount; ++i)
     {
-        float phi = angleJitter + float(ci) * 1.5707963;
-        float3 localDir = float3(cos(phi) * coneTilt, sin(phi) * coneTilt, coneUp);
-        float3 worldDir = tangent * localDir.x + bitangent * localDir.y + shadingNormal * localDir.z;
-        float4 cTap = traceCone(frame, root.Vol0, root.Vol1, root.Vol2, root.Vol3,
-            diffuseOrigin, worldDir, tanHalfDiffuse, voxelSize0,
-            diffuseClearance / max(0.25, dot(worldDir, biasNormal)), maxTraceDist, 12u);
-        diffAccum += cTap.rgb * 0.18;
-        visAccum += cTap.a * 0.18;
+        float weight = useScreen ? rcp(float(lobeCount)) : (i == 0u ? 0.28 : 0.18);
+        float3 dir = shadingNormal;
+        DiffuseScreenSample sample = (DiffuseScreenSample)0;
+        if (useScreen)
+        {
+            dir = sampleDiffusePair(i, lobeCount, screenPhase, shadingNormal, tangent, bitangent);
+            sample = traceDiffuseScreen(root, screen, view, depthTex, fullSize, fullPixel, biasNormal, dir, screenOnly);
+        }
+        else if (i != 0u)
+        {
+            float phi = angleJitter + float(i - 1u) * 1.5707963;
+            float3 localDir = float3(cos(phi) * coneTilt, sin(phi) * coneTilt, coneUp);
+            dir = tangent * localDir.x + bitangent * localDir.y + shadingNormal * localDir.z;
+        }
+
+        float4 tap = sample.light;
+        [branch]
+        if (!screenOnly && sample.resolved < 1.0)
+        {
+            float minDist = diffuseClearance / max(0.25, dot(dir, biasNormal));
+            if (sample.clearDistance > 0.0)
+            {
+                // A pencil ray certifies the axis, not the full voxel cone. Overlap one cone radius at the join.
+                float start = sample.clearDistance * (1.0 - tanHalfDiffuse) - dot(diffuseOrigin - anchorRelPos, dir);
+                minDist = max(minDist, start - voxelSize0);
+            }
+            float4 voxel = traceCone(frame, root.Vol0, root.Vol1, root.Vol2, root.Vol3,
+                diffuseOrigin, dir, tanHalfDiffuse, voxelSize0, minDist, maxTraceDist, i == 0u ? 14u : 12u);
+            tap += voxel * (1.0 - sample.resolved);
+        }
+        if (useScreen || tap.a > 0.001)
+        {
+            float3 environment = evaluateSkyFallback(dir, frame.SkyHorizonAndAmbientFloor.rgb,
+                frame.SkyZenithAndFrameIndex.rgb, frame.SkyHorizonAndAmbientFloor.a);
+            if (useScreen)
+            {
+                sampledSky += environment * weight;
+                visibleSky += environment * (tap.a * weight);
+            }
+            else
+                tap.rgb += environment * tap.a;
+        }
+        diffAccum += tap.rgb * weight;
+        visAccum += tap.a * weight;
+        coverage += sample.resolved * weight;
+    }
+    if (useScreen)
+    {
+        // Estimate only the directional fraction of environment that survives. Fully open receivers get
+        // the analytic diffuse sky, independent of quadrature phase; an opaque black hit adds no light.
+        float3 sky = world3d_diffuse_environment(shadingNormal.z, frame.SkyHorizonAndAmbientFloor.rgb,
+            frame.SkyZenithAndFrameIndex.rgb, frame.SkyHorizonAndAmbientFloor.a);
+        diffAccum += sky * saturate(visibleSky / max(sampledSky, 1e-6));
     }
 
-    diffAccum += rsmBounce;
+    coverage = saturate(coverage);
+    if (root.OutCoverage.index != WORLD3D_VOXEL_INVALID_INDEX)
+        gpu_texture<RWTexture2D<float>>(root.OutCoverage.index)[id.xy] = coverage;
+    if (screenOnly)
+    {
+        outDiff[id.xy] = float4(diffAccum, saturate(visAccum));
+        outSpec[id.xy] = float4(0.0);
+        return;
+    }
+    // Modulate the filtered RSM at this receiver, never a neighbor's coverage in the shared tile.
+    diffAccum += rsmBounce * (1.0 - coverage);
 
+    float3 material = gpu_texture<Texture2D<float4>>(root.MaterialTex.index).Load(fullCoord).xyz;
     float3 rawReflDir = reflect(-viewDir, shadingNormal);
     float3 reflDir = rawReflDir;
     if (dot(reflDir, geomNormal) < 0.0)

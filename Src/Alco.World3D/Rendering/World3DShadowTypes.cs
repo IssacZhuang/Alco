@@ -127,6 +127,8 @@ public enum World3DLightingDebugView
     SsrConfidence = 13,
     /// <summary>Visualizes signed horizontal and vertical motion in the red and green channels.</summary>
     MotionVectors = 14,
+    /// <summary>Displays the diffuse direction weight resolved by screen geometry or visible sky, excluding unknown far fields.</summary>
+    SsrtgiCoverage = 15,
 }
 
 /// <summary>Summarizes the recorded occlusion state and latest async GPU culling readback counts.</summary>

@@ -2,11 +2,23 @@ using System.Runtime.InteropServices;
 
 namespace Alco.World3D;
 
-/// <summary>Configures the sparse-brick voxel clipmap backing store and tracer for RasterGI.</summary>
+/// <summary>Configures screen-space diffuse tracing and the sparse voxel clipmaps used by RasterGI.</summary>
 public sealed class World3DRasterGiSettings
 {
-    /// <summary>Gets or sets whether RasterGI updates and cone-traced indirect illumination are active.</summary>
+    /// <summary>Gets or sets whether RasterGI updates and indirect illumination are active.</summary>
     public bool Enabled { get; set; } = true;
+
+    /// <summary>Gets or sets whether nearby diffuse rays try screen space before tracing the voxel clipmap.</summary>
+    public bool SsrtgiEnabled { get; set; } = true;
+
+    /// <summary>Gets or sets whether screen-space diffuse and its sky visibility are shown without voxel or RSM fallback.</summary>
+    public bool SsrtgiOnly { get; set; }
+
+    /// <summary>Gets or sets whether SSRTGI integrates eight hemisphere directions instead of four.</summary>
+    public bool SsrtgiReference { get; set; }
+
+    /// <summary>Gets or sets the maximum screen-space ray length in meters, clamped to [0.05, 32].</summary>
+    public float SsrtgiMaxDistanceMeters { get; set; } = 32f;
 
     /// <summary>Gets or sets the base voxel resolution per axis for each clipmap cascade (power of two in [32, 256]).</summary>
     public int Resolution { get; set; } = 128;
@@ -29,7 +41,7 @@ public sealed class World3DRasterGiSettings
     /// <summary>Gets or sets whether cascade resets drain up to the full static pool in a single frame instead of obeying <see cref="StaticBrickBudgets"/>.</summary>
     public bool BootstrapFullVolumeOnReset { get; set; }
 
-    /// <summary>Gets or sets the multiplier applied to emissive radiance during voxel injection.</summary>
+    /// <summary>Gets or sets the emissive contribution to screen-space and voxel bounce, without changing visible emission.</summary>
     public float EmissiveBoost { get; set; } = 1.0f;
 
     /// <summary>Gets or sets the indirect diffuse GI contribution multiplier.</summary>

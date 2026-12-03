@@ -173,7 +173,7 @@ public sealed partial class World3DScene
             !World3DSceneCoordinates.TrySplitPosition(light.Position, out World3DCell cell, out Vector3 local))
             return false;
         gpu = new World3DLocalLightGpu(cell, new Vector4(local, light.Radius),
-            new Vector4(light.Color, light.Intensity), new Vector4(light.SourceRadius, 0f, 0f, 0f));
+            new Vector4(light.Color, light.Intensity), new Vector4(light.SourceRadius, light.AffectsGlobalIllumination ? 1f : 0f, 0f, 0f));
         return true;
     }
 

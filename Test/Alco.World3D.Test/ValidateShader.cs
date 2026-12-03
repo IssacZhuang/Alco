@@ -12,7 +12,7 @@ namespace Alco.World3D.Test;
 [TestFixture]
 public sealed class ValidateShader
 {
-    private const int ExpectedEmbeddedShaderCount = 58;
+    private const int ExpectedEmbeddedShaderCount = 59;
 
     private static readonly string[] s_libraryModules =
     [
@@ -21,6 +21,7 @@ public sealed class ValidateShader
         "World3DPbrStandard",
         "World3DAtmosphere",
         "World3DOcclusionCommon",
+        "World3DScreenTrace",
         "World3DShadowSample",
         "World3DLightClusterCommon",
         "World3DPointShadowSample",
@@ -33,7 +34,7 @@ public sealed class ValidateShader
         // Deferred & Geometry
         ("World3DCullSelect", 100u),
         ("World3DBuildArgs", 72u),
-        ("World3DDeferredLighting", 176u),
+        ("World3DDeferredLighting", 192u),
         // Clustered Local Lights
         ("World3DLightClusterClear", 24u),
         ("World3DLightClusterBin", 88u),
@@ -58,9 +59,9 @@ public sealed class ValidateShader
         ("World3DVoxelMip", 24u),
         ("World3DVoxelMipChain", 32u),
         ("World3DVoxelPropagate", 88u),
-        ("World3DRasterGiTrace", 64u),
-        ("World3DRasterGiDemosaic", 84u),
-        ("World3DRasterGiUpsample", 88u),
+        ("World3DRasterGiTrace", 88u),
+        ("World3DRasterGiDemosaic", 88u),
+        ("World3DRasterGiUpsample", 92u),
         // Volumetric Clouds & Light
         ("World3DCloudNoise", 20u),
         ("World3DCloudShadow", 36u),
@@ -147,12 +148,29 @@ public sealed class ValidateShader
                 ?? throw new AssertionException($"Kernel '{kernel}' ({target}) did not reflect a [GPURoot].");
             Assert.That(root.SizeBytes, Is.EqualTo(rootBytes), $"{kernel} ({target}) root size");
             Assert.That(root.Fields, Is.Not.Empty, $"{kernel} ({target}) root fields");
-            if (kernel == "World3DRasterGiDemosaic")
+            if (kernel == "World3DDeferredLighting")
+            {
+                AssertTextureId("GiDiffuse", 40);
+                AssertTextureId("MotionVectors", 156);
+                AssertScalar("GiFlags", 160, ShaderScalarType.UInt32);
+                AssertTextureId("BounceSource", 176);
+                AssertTextureId("DirectBase", 180);
+                AssertTextureId("SsrtgiCoverage", 184);
+                AssertTextureId("PreviousGiGeometry", 188);
+            }
+            else if (kernel == "World3DRasterGiTrace")
+            {
+                AssertTextureId("BounceSource", 64);
+                AssertTextureId("HiZ", 68);
+                AssertTextureId("OutCoverage", 72);
+            }
+            else if (kernel == "World3DRasterGiDemosaic")
             {
                 AssertTextureId(nameof(RasterGiDemosaicRoot.OutDiffuseTex), 36);
                 AssertTextureId(nameof(RasterGiDemosaicRoot.OutSpecularTex), 40);
                 AssertTextureId(nameof(RasterGiDemosaicRoot.EmissiveTex), 76);
                 AssertTextureId(nameof(RasterGiDemosaicRoot.OutNormalResponseTex), 80);
+                AssertScalar(nameof(RasterGiDemosaicRoot.InterleavedDiffuse), 84, ShaderScalarType.UInt32);
             }
             else if (kernel == "World3DRasterGiUpsample")
             {
@@ -164,14 +182,18 @@ public sealed class ValidateShader
                 AssertTextureId(nameof(RasterGiUpsampleRoot.PrevHistorySpecularTex), 64);
                 AssertTextureId(nameof(RasterGiUpsampleRoot.PrevGeometryTex), 68);
                 AssertTextureId(nameof(RasterGiUpsampleRoot.OutGeometryTex), 72);
-                ShaderFieldLayout alpha = root.Fields[^2];
-                Assert.That((alpha.Name, alpha.OffsetBytes, alpha.Type.ScalarType),
-                    Is.EqualTo((nameof(RasterGiUpsampleRoot.TemporalBlendAlpha), 76u, ShaderScalarType.Float32)),
-                    $"{kernel} ({target}) temporal blend alpha");
-                ShaderFieldLayout views = root.Fields[^1];
+                AssertScalar(nameof(RasterGiUpsampleRoot.TemporalBlendAlpha), 76, ShaderScalarType.Float32);
+                AssertScalar(nameof(RasterGiUpsampleRoot.InterleavedDiffuse), 88, ShaderScalarType.UInt32);
+                ShaderFieldLayout views = root.Fields[^2];
                 Assert.That((views.Name, views.OffsetBytes, views.SizeBytes, views.Semantic),
                     Is.EqualTo((nameof(RasterGiUpsampleRoot.Views), 80u, 8u, ShaderFieldSemantic.BufferView)),
                     $"{kernel} ({target}) receiver view buffer");
+            }
+
+            void AssertScalar(string name, uint offset, ShaderScalarType type)
+            {
+                ShaderFieldLayout field = root.Find(name) ?? throw new AssertionException($"{kernel} ({target}) missing {name}.");
+                Assert.That((field.OffsetBytes, field.Type.ScalarType), Is.EqualTo((offset, type)), $"{kernel} ({target}) {name}");
             }
 
             void AssertTextureId(string name, uint offset)

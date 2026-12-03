@@ -242,7 +242,7 @@ public sealed partial class World3DScene
         [StructLayout(LayoutKind.Sequential, Size = 48)]
         private readonly record struct World3DClusterLightGpu(
             Vector4 EyeRelativePositionAndRadius, Vector4 ColorAndIntensity, float SourceRadius, uint ShadowIndexPlusOne,
-            uint Reserved0, uint Reserved1);
+            uint AffectsGI, uint Reserved1);
 
         [StructLayout(LayoutKind.Sequential, Size = 16)]
         private readonly record struct World3DLightClusterCountersGpu(

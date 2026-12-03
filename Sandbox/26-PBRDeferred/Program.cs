@@ -75,22 +75,34 @@ internal enum LocalLightMode
     DirectWithShadows,
 }
 
+/// <summary>Selects the diffuse GI sources used by the sandbox.</summary>
+internal enum SsrtgiMode { Off, Hybrid, Only }
+
 /// <summary>Deterministic startup and capture options for the World3D sandbox.</summary>
 internal sealed record SandboxOptions
 {
     private const string ProjectFolder = "26-PBRDeferred";
     private const int DefaultFrames = 3;
 
+    /// <summary>Shortest screen ray accepted by the renderer, in meters.</summary>
+    public const float MinSsrtgiDistance = 0.05f;
+    /// <summary>Longest screen ray accepted by the renderer, in meters.</summary>
+    public const float MaxSsrtgiDistance = 32f;
+
     /// <summary>Gets the supported command-line switches.</summary>
     public const string Usage = "26-PBRDeferred [--backend=VulkanCompact] [--interior | --procedural | --motion-demo | --large-world] " +
         "[--large-world-offset=X,Y,Z] [--streaming-radius=N] " +
         "[--asset-root=<parent of Bistro>] [--require-bistro] [--bistro-legacy-metallic] [--software-bc] " +
-        "[--no-gi] [--gi-trace=full|half] [--no-clouds] [--no-vollight] [--no-ssr] [--no-forward] [--no-auto-exposure] [--rsm=on|off] " +
-        "[--gi-debug=<view|0..14>] [--bootstrap-gi] [--fly-stress] [--point-lights | --no-point-lights] [--gpu-timings | --no-gpu-timings] " +
+        "[--no-gi] [--gi-trace=full|half] [--ssrtgi=off|hybrid|only] [--ssrtgi-reference] [--ssrtgi-range=M] " +
+        "[--no-clouds] [--no-vollight] [--no-ssr] [--no-forward] [--no-auto-exposure] [--rsm=on|off] " +
+        "[--gi-debug=<view|0..15>] [--bootstrap-gi] [--fly-stress] [--point-lights | --no-point-lights] [--gpu-timings | --no-gpu-timings] " +
         "[--pos=x,y,z] [--look=x,y,z] [--size=1280x720] [--headless] [--frames=N] [--warmup-frames=N] [--capture=<path.png>]\n" +
         "Bistro loads the exterior and interior together. --interior starts the camera indoors. --large-world launches the 8 km streaming stress city.\n" +
         "--motion-demo animates a box in the procedural scene and displays signed motion vectors.\n" +
-        "GI trace defaults to the engine setting (full). --headless --gpu-timings reports Trace and Demosaic, plus Upsample in half mode.\n" +
+        "Hybrid traces voxels for unresolved directions. Only shows screen-space bounce and occluded environment light without voxels or RSM.\n" +
+        "--ssrtgi-reference traces 8 directions instead of 4; --ssrtgi-range=M sets ray length (0.05..32 m, default 32). --gi-debug=SsrtgiCoverage or 15 shows screen weight.\n" +
+        "For A/B use the same --pos, --look, --gi-trace, --frames and --warmup-frames. Headless uses a fixed 1/60 s step.\n" +
+        "--gpu-timings reports headless whole-graph GPU p95 separately from the timed-pass sum, DeferredDirect, DeferredLighting, RasterGi.Trace, Demosaic and half-rate Upsample.\n" +
         "Bistro enables its hand-placed fixture lights by default. --point-lights enables demo lights in the procedural scene.\n" +
         "Night comparison (requires --large-world): --local-lights=off|direct|direct+shadow\n" +
         "  Use the same --fly-stress --frames=N, --warmup-frames=N (default 1), and settings in all three runs.\n" +
@@ -123,6 +135,12 @@ internal sealed record SandboxOptions
     public bool GiEnabled { get; private init; } = true;
     /// <summary>Gets the half-resolution RasterGI trace override, or null to use the engine default.</summary>
     public bool? HalfResolutionTrace { get; private init; }
+    /// <summary>Gets the screen-space GI mode override, or null to use the engine default.</summary>
+    public SsrtgiMode? Ssrtgi { get; private init; }
+    /// <summary>Gets whether to request the eight-direction screen trace.</summary>
+    public bool SsrtgiReference { get; private init; }
+    /// <summary>Gets the optional maximum screen-ray distance in meters.</summary>
+    public float? SsrtgiRange { get; private init; }
     /// <summary>Gets whether volumetric clouds are enabled.</summary>
     public bool CloudsEnabled { get; private init; } = true;
     /// <summary>Gets whether shadowed volumetric light is enabled.</summary>
@@ -220,6 +238,14 @@ internal sealed record SandboxOptions
                     break;
                 case "--gi-trace" when value.Equals("half", StringComparison.OrdinalIgnoreCase):
                     options = options with { HalfResolutionTrace = true };
+                    break;
+                case "--ssrtgi" when value.Equals("off", StringComparison.OrdinalIgnoreCase): options = options with { Ssrtgi = SsrtgiMode.Off }; break;
+                case "--ssrtgi" when value.Equals("hybrid", StringComparison.OrdinalIgnoreCase): options = options with { Ssrtgi = SsrtgiMode.Hybrid }; break;
+                case "--ssrtgi" when value.Equals("only", StringComparison.OrdinalIgnoreCase): options = options with { Ssrtgi = SsrtgiMode.Only }; break;
+                case "--ssrtgi-reference" when equals < 0: options = options with { SsrtgiReference = true }; break;
+                case "--ssrtgi-range" when float.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out float range) &&
+                    range is >= MinSsrtgiDistance and <= MaxSsrtgiDistance:
+                    options = options with { SsrtgiRange = range };
                     break;
                 case "--no-clouds" when equals < 0: options = options with { CloudsEnabled = false }; break;
                 case "--no-vollight" when equals < 0: options = options with { VolLightEnabled = false }; break;

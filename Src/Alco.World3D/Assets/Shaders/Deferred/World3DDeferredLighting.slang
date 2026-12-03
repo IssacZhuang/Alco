@@ -20,7 +20,7 @@ public struct DeferredLightingRoot
     public GPUTextureId Emissive;
     public GPUTextureId Depth;
     public GPUTextureId Hdr;
-    public GPUTextureId GiDiffuse;
+    public GPUTextureId GiDiffuse; // Resolved irradiance: previous submitted frame in DeferredDirect, current in composite.
     public GPUTextureId GiSpecular;
     public float4 SunDirectionAndIntensity;
     public float4 SunColorAndDiscCosRadius;
@@ -31,10 +31,14 @@ public struct DeferredLightingRoot
     public GPUBufferView LocalLighting;
     public GPUTextureId GiRawDiffuse;
     public GPUTextureId MotionVectors;
-    public uint GiFlags; // bit 0 = RasterGI active
+    public uint GiFlags; // bit 0: composite RasterGI; bit 1: previous GI geometry is packed RGBA8.
     public float GiDiffuseScale;
     public float GiSpecularScale;
-    public uint Reserved1;
+    public float EmissiveBoost;
+    public GPUTextureId BounceSource;   // UAV in the pre-trace direct pass only.
+    public GPUTextureId DirectBase;     // SRV in the post-trace composite only.
+    public GPUTextureId SsrtgiCoverage; // Optional raw weight on the trace grid.
+    public GPUTextureId PreviousGiGeometry; // Nonzero only for compatible submitted diffuse history.
 };
 
 // The RGBA8 UNORM albedo attachment is manually sRGB-encoded by the GBuffer pass.
@@ -51,8 +55,10 @@ float geometrySchlickGGX(float cosine, float k)
 }
 
 // Cook-Torrance GGX, Schlick Fresnel, and energy-weighted Lambert diffuse.
-float3 evaluateDirectSun(float3 n, float3 v, float3 l, float3 albedo, float metallic, float roughness)
+float3 evaluateDirectBrdf(float3 n, float3 v, float3 l, float3 albedo, float metallic, float roughness,
+    out float3 diffuseResponse)
 {
+    diffuseResponse = 0.0;
     float ndotL = saturate(dot(n, l));
     if (ndotL <= 0.0)
         return 0.0;
@@ -75,6 +81,7 @@ float3 evaluateDirectSun(float3 n, float3 v, float3 l, float3 albedo, float meta
 
     float3 specular = distribution * visibility * fresnel / (4.0 * ndotL * ndotV + 1e-6);
     float3 diffuse = (1.0 - fresnel) * (1.0 - metallic) * albedo / WORLD3D_PI;
+    diffuseResponse = diffuse * ndotL;
     return (diffuse + specular) * ndotL;
 }
 
@@ -88,19 +95,21 @@ float3 envSpecularBrdfApprox(float3 f0, float roughness, float ndotV)
     return f0 * ab.x + ab.y;
 }
 
-float3 evaluateLocalLights(
-    World3DLocalLightingFrameGpu localLighting,
-    uint2 pixel,
-    float viewDepth,
-    float3 eyeRelPos,
-    float3 n,
-    float3 geometryNormal,
-    float3 v,
-    float3 albedo,
-    float metallic,
-    float roughness)
+// Inline the root-bearing helper at each call site; the fused path has no bounce accumulator or per-light GI flag test.
+[ForceInline]
+float3 evaluateDirect<let collectBounce : bool>(DeferredLightingRoot root, float sunVisibility, uint2 pixel,
+    float viewDepth, float3 eyeRelPos, float3 n, float3 geometryNormal, float3 v, float3 albedo, float2 mr,
+    out float3 bounce)
 {
-    float3 sum = float3(0.0);
+    float3 diffuse;
+    float3 sun = evaluateDirectBrdf(n, v, root.SunDirectionAndIntensity.xyz, albedo, mr.x, mr.y, diffuse)
+        * root.SunColorAndDiscCosRadius.xyz * root.SunDirectionAndIntensity.w * sunVisibility;
+    bounce = collectBounce ? diffuse * root.SunColorAndDiscCosRadius.xyz * root.SunDirectionAndIntensity.w * sunVisibility : 0.0;
+    if (root.LocalLighting.Index == 0u)
+        return sun;
+
+    World3DLocalLightingFrameGpu localLighting = gpu_load<World3DLocalLightingFrameGpu>(root.LocalLighting);
+    float3 sum = 0.0;
     World3DLightClusterIterator iterator = world3d_begin_local_lights(localLighting.Clusters, pixel, viewDepth);
     World3DClusterLightGpu light;
     while (world3d_try_next_local_light(localLighting.Clusters, iterator, light))
@@ -121,26 +130,43 @@ float3 evaluateLocalLights(
         float win = saturate(1.0 - distSq / radiusSq);
         win *= win;
         float atten = win / (distSq + 0.1);
-        sum += evaluateDirectSun(n, v, l, albedo, metallic, roughness)
-            * (light.ColorAndIntensity.rgb * light.ColorAndIntensity.w * atten * visibility);
+        float3 radiance = light.ColorAndIntensity.rgb * light.ColorAndIntensity.w * atten * visibility;
+        sum += evaluateDirectBrdf(n, v, l, albedo, mr.x, mr.y, diffuse) * radiance;
+        if (collectBounce && light.AffectsGI != 0u)
+            bounce += diffuse * radiance;
     }
-    return sum;
-}
-
-// Unit-albedo Lambert response to the CPU-filtered sky, plus a small ground/sky bounce floor.
-float3 evaluateDiffuseEnvironment(float up, float3 horizon, float3 zenith, float ambientFloor)
-{
-    float3 sideResponse = horizon * 0.218505 + zenith * 0.281495;
-    float3 upResponse = horizon * 0.230769 + zenith * 0.769231;
-    float3 sky = lerp(sideResponse, upResponse, saturate(up)) * (1.0 - saturate(-up));
-    float3 bounce = lerp(float3(0.05, 0.045, 0.04), float3(0.10, 0.12, 0.15), saturate(up * 0.5 + 0.5));
-    return sky + ambientFloor * bounce;
+    return sun + sum;
 }
 
 float4 loadGBuffer(GPUTextureId id, int3 pixel)
 {
     Texture2D<float4> texture = gpu_texture<Texture2D<float4>>(id.index);
     return texture.Load(pixel);
+}
+
+// History stores the cosine-weighted incoming diffuse signal (irradiance / pi), not shaded scene color.
+[ForceInline]
+float3 reflectedDiffuseHistory(DeferredLightingRoot root, uint2 pixel, uint2 size, float depth, float3 normal,
+    float3 albedo, float4 material)
+{
+    // Cosine-averaged Schlick transmission for dielectric F0 = 0.04. Even white diffuse returns less than one.
+    const float diffuseRetention = (1.0 - 0.04) * (20.0 / 21.0);
+    float3 reflectance = diffuseRetention * saturate(albedo) * (1.0 - material.x) * material.z;
+    if (root.PreviousGiGeometry.index == 0u || !any(reflectance > 0.0))
+        return 0.0;
+
+    float2 previousPixel;
+    float expectedLogDepth;
+    if (!world3d_try_gi_history_position(root.MotionVectors, pixel, size, material.a, log2(depth), previousPixel, expectedLogDepth))
+        return 0.0;
+    // One validated point tap of the resolved signal; never filter across an edge or feed a carried hole back into transport.
+    int3 tap = int3(floor(previousPixel + 0.5), 0);
+    float4 geometry = loadGBuffer(root.PreviousGiGeometry, tap);
+    uint carriedFrames;
+    if (!world3d_gi_history_geometry_matches(geometry, (root.GiFlags & 2u) != 0u, expectedLogDepth, normal, 0u, carriedFrames))
+        return 0.0;
+    float3 incoming = loadGBuffer(root.GiDiffuse, tap).rgb;
+    return all(isfinite(incoming)) ? max(incoming, 0.0) * reflectance : float3(0.0);
 }
 
 float3 cascadeDebugColor(int cascadeIndex)
@@ -153,20 +179,40 @@ float3 cascadeDebugColor(int cascadeIndex)
     return float3(0.20, 0.70, 0.95);
 }
 
+// Views 1..4 must use the exact shadow evaluation that lit the surface, including in split mode.
+float3 shadowDebugColor(uint debugView, World3DShadowEval shadow)
+{
+    if (debugView == 1u)
+        return cascadeDebugColor(shadow.CascadeIndex) * (0.35 + 0.65 * shadow.Visibility);
+    if (debugView == 2u)
+        return shadow.Visibility;
+    if (debugView == 3u)
+    {
+        float3 color = shadow.MinMaxState == 1u ? float3(0.15, 0.85, 0.25)
+            : (shadow.MinMaxState == 2u ? float3(0.90, 0.15, 0.15)
+            : (shadow.MinMaxState == 3u ? float3(0.95, 0.85, 0.15) : float3(0.25, 0.35, 0.65)));
+        return color * (0.4 + 0.6 * shadow.Visibility);
+    }
+    return lerp(float3(0.15, 0.70, 0.30), float3(0.90, 0.30, 0.85), shadow.FarBlendWeight)
+        * (0.4 + 0.6 * shadow.Visibility);
+}
+
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void MainCS(uint3 id : SV_DispatchThreadID)
 {
     DeferredLightingRoot root = gpu_load_root<DeferredLightingRoot>();
     World3DView view = gpu_load<World3DView>(root.Views, 0);
-    if (any(id.xy >= uint2(view.ViewportSizeInvSize.xy)))
+    uint2 fullSize = uint2(view.ViewportSizeInvSize.xy);
+    if (any(id.xy >= fullSize))
         return;
 
     int3 pixel = int3(id.xy, 0);
     Texture2D<float> depthTexture = gpu_texture<Texture2D<float>>(root.Depth.index);
     float depth = depthTexture.Load(pixel);
     RWTexture2D<float4> hdr = gpu_texture<RWTexture2D<float4>>(root.Hdr.index);
-    if (root.MotionVectors.index != 0u)
+    bool directStage = root.BounceSource.index != 0u;
+    if (!directStage && root.MotionVectors.index != 0u)
     {
         Texture2D<float2> motion = gpu_texture<Texture2D<float2>>(root.MotionVectors.index);
         float2 pixels = motion.Load(pixel) * view.ViewportSizeInvSize.xy;
@@ -175,14 +221,28 @@ void MainCS(uint3 id : SV_DispatchThreadID)
         return;
     }
 
-    float2 uv = (float2(id.xy) + 0.5) * view.ViewportSizeInvSize.zw;
-    float2 ndc = uv * float2(2.0, -2.0) + float2(-1.0, 1.0);
-    float4 eyeRelativeH = mul(float4(ndc, depth, 1.0), view.CameraInvVP);
-    float3 ray = normalize(eyeRelativeH.xyz);
-
+    bool useDirectBase = root.DirectBase.index != 0u;
     World3DShadowFrameGpu shadowFrame = gpu_load<World3DShadowFrameGpu>(root.ShadowFrame, 0);
+    // Trace always consumes physical radiance, never a diagnostic color.
+    uint debugView = directStage ? 0u : shadowFrame.DebugView;
+    bool shadowDebug = shadowFrame.DebugView >= 1u && shadowFrame.DebugView <= 4u;
+    if (debugView == 15u)
+    {
+        float weight = 0.0;
+        if (depth > 0.0 && root.SsrtgiCoverage.index != 0u)
+        {
+            Texture2D<float> coverage = gpu_texture<Texture2D<float>>(root.SsrtgiCoverage.index);
+            uint2 traceSize;
+            coverage.GetDimensions(traceSize.x, traceSize.y);
+            uint2 tracePixel = all(traceSize == fullSize) ? id.xy : id.xy / 2u;
+            weight = saturate(coverage.Load(int3(tracePixel, 0)));
+        }
+        hdr[id.xy] = float4(weight.xxx, 1.0);
+        return;
+    }
 
-    if (shadowFrame.DebugView == 5u && (shadowFrame.Flags & WORLD3D_SHADOW_FLAG_HIZ_ACTIVE) != 0u && shadowFrame.HiZTex.index != 0u)
+    float2 uv = (float2(id.xy) + 0.5) * view.ViewportSizeInvSize.zw;
+    if (debugView == 5u && (shadowFrame.Flags & WORLD3D_SHADOW_FLAG_HIZ_ACTIVE) != 0u && shadowFrame.HiZTex.index != 0u)
     {
         Texture2D<float2> hizTex = gpu_texture<Texture2D<float2>>(shadowFrame.HiZTex.index);
         float2 hz = hizTex.SampleLevel(shared_sampler_nearest_clamp(), uv, 0.0);
@@ -190,83 +250,63 @@ void MainCS(uint3 id : SV_DispatchThreadID)
         return;
     }
 
-    if (shadowFrame.DebugView == 6u && (shadowFrame.Flags & WORLD3D_SHADOW_FLAG_RSM_ACTIVE) != 0u && shadowFrame.RsmFluxTex.index != 0u)
+    if (debugView == 6u && (shadowFrame.Flags & WORLD3D_SHADOW_FLAG_RSM_ACTIVE) != 0u && shadowFrame.RsmFluxTex.index != 0u)
     {
         Texture2D<float4> rsmTex = gpu_texture<Texture2D<float4>>(shadowFrame.RsmFluxTex.index);
         hdr[id.xy] = float4(rsmTex.SampleLevel(shared_sampler_linear_clamp(), uv, 0.0).rgb, 1.0);
         return;
     }
 
+    if (depth == 0.0 && (debugView == 7u || debugView == 8u || debugView == 10u))
+    {
+        hdr[id.xy] = float4(0.0, 0.0, 0.0, 1.0);
+        return;
+    }
+    if (useDirectBase && (depth == 0.0 || shadowDebug))
+    {
+        hdr[id.xy] = loadGBuffer(root.DirectBase, pixel);
+        return;
+    }
+
+    float2 ndc = uv * float2(2.0, -2.0) + float2(-1.0, 1.0);
+    float4 eyeRelativeH = mul(float4(ndc, depth, 1.0), view.CameraInvVP);
+    float3 ray = normalize(eyeRelativeH.xyz);
     if (depth == 0.0)
     {
+        if (directStage)
+            gpu_texture<RWTexture2D<float4>>(root.BounceSource.index)[id.xy] = 0.0;
         float3 sky = world3d_sky_color(ray, root.SunDirectionAndIntensity.xyz, root.Atmosphere, root.Sky,
             root.SunColorAndDiscCosRadius.xyz, root.SunColorAndDiscCosRadius.w, root.SkyHorizonAndDiscBrightness.w);
         hdr[id.xy] = float4(sky, 1.0);
         return;
     }
 
-    float4 normalSample = loadGBuffer(root.Normal, pixel);
-    float4 emissiveSample = loadGBuffer(root.Emissive, pixel);
-    float3 albedo = decodeAlbedo(loadGBuffer(root.Albedo, pixel).rgb);
-    float3 n = normalize(normalSample.xyz * 2.0 - 1.0);
-    float3 geometryNormal = decodeGeometryNormal(float2(normalSample.a, emissiveSample.a));
-    float3 material = loadGBuffer(root.Material, pixel).xyz;
-    float3 emissive = emissiveSample.rgb;
-
-    float3 eyeRelPos = eyeRelativeH.xyz / max(eyeRelativeH.w, 1e-6);
-    World3DShadowEval shadowEval = world3d_evaluate_sun_shadow(shadowFrame, view, eyeRelPos, geometryNormal);
-
-    if (shadowFrame.DebugView == 1u)
-    {
-        float3 dbg = cascadeDebugColor(shadowEval.CascadeIndex) * (0.35 + 0.65 * shadowEval.Visibility);
-        hdr[id.xy] = float4(dbg, 1.0);
-        return;
-    }
-    if (shadowFrame.DebugView == 2u)
-    {
-        hdr[id.xy] = float4(float3(shadowEval.Visibility), 1.0);
-        return;
-    }
-    if (shadowFrame.DebugView == 3u)
-    {
-        float3 mmColor = shadowEval.MinMaxState == 1u ? float3(0.15, 0.85, 0.25)
-            : (shadowEval.MinMaxState == 2u ? float3(0.90, 0.15, 0.15)
-            : (shadowEval.MinMaxState == 3u ? float3(0.95, 0.85, 0.15) : float3(0.25, 0.35, 0.65)));
-        hdr[id.xy] = float4(mmColor * (0.4 + 0.6 * shadowEval.Visibility), 1.0);
-        return;
-    }
-    if (shadowFrame.DebugView == 4u)
-    {
-        float b = shadowEval.FarBlendWeight;
-        hdr[id.xy] = float4(lerp(float3(0.15, 0.70, 0.30), float3(0.90, 0.30, 0.85), b) * (0.4 + 0.6 * shadowEval.Visibility), 1.0);
-        return;
-    }
-
     bool giActive = (root.GiFlags & 1u) != 0u && root.GiDiffuse.index != 0u;
     float4 giDiff = float4(0.0, 0.0, 0.0, 1.0);
     float4 giSpec = float4(0.0);
-    if (giActive)
+    if (giActive && !shadowDebug)
     {
         giDiff = loadGBuffer(root.GiDiffuse, pixel);
-        giSpec = loadGBuffer(root.GiSpecular, pixel);
+        if (root.GiSpecular.index != 0u)
+            giSpec = loadGBuffer(root.GiSpecular, pixel);
     }
 
-    if (shadowFrame.DebugView == 7u)
+    if (debugView == 7u)
     {
         hdr[id.xy] = float4(giActive ? giDiff.rgb * root.GiDiffuseScale : float3(0.0), 1.0);
         return;
     }
-    if (shadowFrame.DebugView == 8u)
+    if (debugView == 8u)
     {
         hdr[id.xy] = float4(giActive ? giSpec.rgb * root.GiSpecularScale : float3(0.0), 1.0);
         return;
     }
-    if (shadowFrame.DebugView == 9u)
+    if (debugView == 9u)
     {
         hdr[id.xy] = float4(float3(giActive ? giDiff.a : 1.0), 1.0);
         return;
     }
-    if (shadowFrame.DebugView == 10u)
+    if (debugView == 10u)
     {
         float3 rawDiff = (giActive && root.GiRawDiffuse.index != 0u)
             ? gpu_texture<Texture2D<float4>>(root.GiRawDiffuse.index).SampleLevel(shared_sampler_linear_clamp(), uv, 0.0).rgb
@@ -275,14 +315,48 @@ void MainCS(uint3 id : SV_DispatchThreadID)
         return;
     }
 
+    float4 normalSample = loadGBuffer(root.Normal, pixel);
+    float4 albedoSample = loadGBuffer(root.Albedo, pixel);
+    float3 albedo = decodeAlbedo(albedoSample.rgb);
+    float3 n = normalize(normalSample.xyz * 2.0 - 1.0);
+    float4 material = loadGBuffer(root.Material, pixel);
     float3 v = -ray;
-    float3 direct = evaluateDirectSun(n, v, root.SunDirectionAndIntensity.xyz, albedo, material.x, material.y)
-        * root.SunColorAndDiscCosRadius.xyz * root.SunDirectionAndIntensity.w * shadowEval.Visibility;
-    if (root.LocalLighting.Index != 0u)
+    float3 direct;
+    float3 emissive = 0.0;
+    if (useDirectBase)
     {
-        World3DLocalLightingFrameGpu localLighting = gpu_load<World3DLocalLightingFrameGpu>(root.LocalLighting);
-        direct += evaluateLocalLights(localLighting, id.xy, view.EyeLocalNear.w / depth,
-            eyeRelPos, n, geometryNormal, v, albedo, material.x, material.y);
+        direct = loadGBuffer(root.DirectBase, pixel).rgb; // Already includes the visible emissive term.
+    }
+    else
+    {
+        float4 emissiveSample = loadGBuffer(root.Emissive, pixel);
+        emissive = emissiveSample.rgb;
+        float3 geometryNormal = decodeGeometryNormal(float2(normalSample.a, emissiveSample.a));
+        float3 eyeRelPos = eyeRelativeH.xyz / max(eyeRelativeH.w, 1e-6);
+        World3DShadowEval shadow = world3d_evaluate_sun_shadow(shadowFrame, view, eyeRelPos, geometryNormal);
+        float3 bounce;
+        if (directStage)
+        {
+            direct = evaluateDirect<true>(root, shadow.Visibility, id.xy, view.EyeLocalNear.w / depth,
+                eyeRelPos, n, geometryNormal, v, albedo, material.xy, bounce);
+            float4 source = 0.0;
+            if (albedoSample.a > 0.5)
+            {
+                bounce += reflectedDiffuseHistory(root, id.xy, fullSize, depth, n, albedo, material);
+                source = float4(bounce + emissive * root.EmissiveBoost, 1.0);
+            }
+            gpu_texture<RWTexture2D<float4>>(root.BounceSource.index)[id.xy] = source;
+            // Only the display base can carry a shadow diagnostic; the trace source above stays physical.
+            hdr[id.xy] = float4(shadowDebug ? shadowDebugColor(shadowFrame.DebugView, shadow) : direct + emissive, 1.0);
+            return;
+        }
+        if (shadowDebug)
+        {
+            hdr[id.xy] = float4(shadowDebugColor(debugView, shadow), 1.0);
+            return;
+        }
+        direct = evaluateDirect<false>(root, shadow.Visibility, id.xy, view.EyeLocalNear.w / depth,
+            eyeRelPos, n, geometryNormal, v, albedo, material.xy, bounce);
     }
 
     float3 indirect;
@@ -299,7 +373,7 @@ void MainCS(uint3 id : SV_DispatchThreadID)
     }
     else
     {
-        indirect = evaluateDiffuseEnvironment(n.z, root.SkyHorizonAndDiscBrightness.xyz, root.SkyZenith.xyz, root.Sky.w)
+        indirect = world3d_diffuse_environment(n.z, root.SkyHorizonAndDiscBrightness.xyz, root.SkyZenith.xyz, root.Sky.w)
             * albedo * (1.0 - material.x) * material.z;
     }
     hdr[id.xy] = float4(direct + indirect + emissive, 1.0);

@@ -185,13 +185,9 @@ public bool voxel_try_sample_history(VoxelHistoryTextures tex, uint2 receiver, u
     int3 p = int3(receiver, 0);
     float4 material = gpu_texture<Texture2D<float4>>(tex.Material.index).Load(p);
     history.roughness = material.g;
+    float2 pixel;
     float expected;
-    if (!world3d_try_previous_log_depth(material.a, logDepth, expected))
-        return false;
-
-    float2 motion = gpu_texture<Texture2D<float2>>(tex.Motion.index).Load(p);
-    float2 pixel = float2(receiver) + motion * float2(size);
-    if (!(all(pixel >= -0.5) && all(pixel < float2(size) - 0.5)))
+    if (!world3d_try_gi_history_position(tex.Motion, receiver, size, material.a, logDepth, pixel, expected))
         return false;
     int2 base = int2(floor(pixel));
     float2 fraction = frac(pixel);
@@ -207,20 +203,8 @@ public bool voxel_try_sample_history(VoxelHistoryTextures tex, uint2 receiver, u
                 continue;
             int3 tap = int3(clamp(base + int2(x, y), int2(0), int2(size) - 1), 0);
             float4 geometry = gpu_texture<Texture2D<float4>>(tex.Geometry.index).Load(tap);
-            uint age = 0u;
-            if (packedGeometry)
-            {
-                uint2 bytes = uint2(round(geometry.zw * 255.0));
-                uint code = bytes.x | ((bytes.y & 63u) << 8u);
-                age = bytes.y >> 6u;
-                if (code == 0u || age > maxCarried)
-                    continue;
-                float z = -float(code - 1u) / 128.0;
-                // Account for rounding without expanding the original depth or normal acceptance cone.
-                if (!(abs(z - expected) <= 0.03125 - 0.5 / 128.0 && dot(decodeGeometryNormal(geometry.xy), normal) >= 0.908))
-                    continue;
-            }
-            else if (!world3d_history_geometry_matches(geometry.w, expected, geometry.xyz, normal))
+            uint age;
+            if (!world3d_gi_history_geometry_matches(geometry, packedGeometry, expected, normal, maxCarried, age))
                 continue;
             history.diffuse += gpu_texture<Texture2D<float4>>(tex.Diffuse.index).Load(tap) * w;
             history.specular += gpu_texture<Texture2D<float4>>(tex.Specular.index).Load(tap) * w;
@@ -256,14 +240,23 @@ public float voxel_specular_retention(float keep, float roughness)
     return lerp(keep * keep * keep, keep, smoothstep(0.12, 0.65, roughness));
 }
 
-public void voxel_blend_history(VoxelHistorySample h, float alpha, float4 minD, float4 maxD, float4 minS, float4 maxS,
+public void voxel_blend_history(VoxelHistorySample h, float alpha, bool interleavedDiffuse, float4 minD, float4 maxD, float4 minS, float4 maxS,
     inout float4 diffuse, inout float4 specular)
 {
     float keep = 1.0 - alpha;
+    float4 padD = max(abs(maxD - minD) * 0.35, float4(0.015));
+    if (interleavedDiffuse)
+    {
+        // Even a single rotating-lobe estimate needs amplitude headroom on a validated surface.
+        // Scale each channel's bounds for both confidence and clipping; an unlit channel stays black.
+        const float amplitudeRatio = 1.6;
+        minD.rgb /= amplitudeRatio;
+        maxD.rgb *= amplitudeRatio;
+        padD.rgb = min(padD.rgb, maxD.rgb);
+    }
     float diffuseKeep = keep * lightingHistoryConfidence(h.diffuse.rgb, diffuse.rgb, minD.rgb, maxD.rgb);
     float specularKeep = voxel_specular_retention(keep, h.roughness)
         * lightingHistoryConfidence(h.specular.rgb, specular.rgb, minS.rgb, maxS.rgb);
-    float4 padD = max(abs(maxD - minD) * 0.35, float4(0.015));
     float3 padS = max(abs(maxS.rgb - minS.rgb) * 0.35, float3(0.015));
     float4 d = clamp(h.diffuse, minD - padD, maxD + padD);
     float3 s = clamp(h.specular.rgb, minS.rgb - padS, maxS.rgb + padS);

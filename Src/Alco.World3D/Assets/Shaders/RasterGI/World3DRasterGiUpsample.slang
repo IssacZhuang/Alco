@@ -29,6 +29,7 @@ public struct RasterGiUpsampleRoot
     public GPUTextureId OutGeometryTex;
     public float TemporalBlendAlpha;
     public GPUBufferView Views;
+    public uint InterleavedDiffuse;
 };
 
 float surfaceWeight(Texture2D<float> depthTex, Texture2D<float4> normalTex, int2 fullSize,
@@ -282,7 +283,7 @@ public void csMain(uint3 id : SV_DispatchThreadID)
             }
             else
             {
-                voxel_blend_history(h, root.TemporalBlendAlpha, s.minD, s.maxD, s.minS, s.maxS, s.diffuse, s.specular);
+                voxel_blend_history(h, root.TemporalBlendAlpha, root.InterleavedDiffuse != 0u, s.minD, s.maxD, s.minS, s.maxS, s.diffuse, s.specular);
             }
         }
     }

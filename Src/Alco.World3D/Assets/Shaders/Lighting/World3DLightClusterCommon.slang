@@ -49,7 +49,7 @@ public struct World3DClusterLightGpu
     public float4 ColorAndIntensity;
     public float SourceRadius;
     public uint ShadowIndexPlusOne;
-    public uint Reserved0;
+    public uint AffectsGI;
     public uint Reserved1;
 };
 

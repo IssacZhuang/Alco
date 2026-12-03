@@ -30,6 +30,11 @@ internal sealed class Game : GameEngine
     private readonly List<double> _prepareAndRecordCpuMs = [];
     private readonly List<double> _localLightCpuMs = [];
     private readonly List<double> _graphGpuMs = [];
+    private readonly List<double> _wholeGraphGpuMs = [];
+    // RenderContext has two recording slots; native query destinations remain in use until slot reclamation.
+    private readonly ulong[] _timestampFrames = new ulong[2];
+    private readonly ulong[]? _timestampPairs;
+    private readonly double _timestampPeriodMs;
     private readonly List<double> _gbufferGpuMs = [];
     private readonly SortedDictionary<string, List<double>> _passGpuMs = new(StringComparer.Ordinal);
     private readonly float[] _autoExposurePlot = new float[64];
@@ -96,10 +101,24 @@ internal sealed class Game : GameEngine
             }) : null;
             scene = new World3DScene(RenderingSystem);
             scene.GpuProfilingEnabled = options.ProfileGpu;
+            if (_offscreen != null && options.ProfileGpu && GraphicsDevice.Caps.TimestampPeriodNs > 0f)
+            {
+                _timestampPeriodMs = GraphicsDevice.Caps.TimestampPeriodNs * 1e-6;
+                _timestampPairs = GC.AllocateArray<ulong>(_timestampFrames.Length * 2, pinned: true);
+            }
             scene.LocalLights.EnableOverflowTelemetry = options.LocalLightsMode.HasValue && GraphicsDevice.ActiveBackend != GraphicsBackend.NoGPU;
             scene.RasterGi.Enabled = options.GiEnabled;
             if (options.HalfResolutionTrace is bool halfResolutionTrace)
                 scene.RasterGi.HalfResolutionTrace = halfResolutionTrace;
+            if (options.Ssrtgi is SsrtgiMode mode)
+            {
+                scene.RasterGi.SsrtgiEnabled = mode != SsrtgiMode.Off;
+                scene.RasterGi.SsrtgiOnly = mode == SsrtgiMode.Only;
+            }
+            if (options.SsrtgiReference)
+                scene.RasterGi.SsrtgiReference = true;
+            if (options.SsrtgiRange is float range)
+                scene.RasterGi.SsrtgiMaxDistanceMeters = range;
             scene.VolumetricClouds.Enabled = options.CloudsEnabled;
             scene.VolumetricLight.Enabled = options.VolLightEnabled;
             scene.Ssr.Enabled = options.SsrEnabled;
@@ -188,7 +207,17 @@ internal sealed class Game : GameEngine
     private static World3DPointLight FixtureLight(World3DPosition position, Vector3 color, float intensity, float range,
         float sourceRadius) => new(position, color, intensity, range) { SourceRadius = sourceRadius };
 
-    private string GiTraceMode => _scene.RasterGi.HalfResolutionTrace ? "half" : "full";
+    private string GiRunSettings
+    {
+        get
+        {
+            World3DRasterGiSettings gi = _scene.RasterGi;
+            bool screenActive = gi.Enabled && gi.SsrtgiEnabled;
+            string mode = !screenActive ? "off" : gi.SsrtgiOnly ? "only" : "hybrid";
+            int directions = !screenActive ? 0 : gi.SsrtgiReference ? 8 : 4;
+            return FormattableString.Invariant($"giEnabled={gi.Enabled}, giTrace={(gi.HalfResolutionTrace ? "half" : "full")}, ssrtgi={mode}, ssrtgiDirs={directions}, ssrtgiRange={gi.SsrtgiMaxDistanceMeters:G}m, giDebug={_scene.LightingDebugView}");
+        }
+    }
 
     /// <summary>Gets the process result, including incomplete requested verification.</summary>
     public int ExitCode => _failed || !_ready || _renderedFrames == 0 || (_options.Frames.HasValue && !_completed) ? 1 : 0;
@@ -199,7 +228,7 @@ internal sealed class Game : GameEngine
         bool nativeBc = TextureUtility.IsBcSupported(RenderingSystem);
         bool softwareBc = _options.SoftwareBc || !nativeBc;
         Log.Info($"World3D backend: requested={_options.Backend}, active={GraphicsDevice.ActiveBackend}, " +
-            $"BC-supported={nativeBc}, output={(_offscreen != null ? "offscreen" : "swapchain")}, giEnabled={_scene.RasterGi.Enabled}, giTrace={GiTraceMode}");
+            $"BC-supported={nativeBc}, output={(_offscreen != null ? "offscreen" : "swapchain")}, {GiRunSettings}");
         if (GraphicsDevice.ActiveBackend == GraphicsBackend.NoGPU && (_options.RequireBistro || _options.CapturePath != null))
         {
             Fail("The active backend has no GPU; Bistro verification and capture require a real backend.");
@@ -286,7 +315,7 @@ internal sealed class Game : GameEngine
             ApplyPointLightChanges();
             _scene.AutoExposure.TelemetryEnabled = hasImGuiFrame && _showImGui && _scene.AutoExposure.Enabled;
             double prepareMs = Stopwatch.GetElapsedTime(prepareStart).TotalMilliseconds;
-            float sceneDelta = _options.FlyStress || (_options.LocalLightsMode.HasValue && _offscreen != null) ? 1f / 60f : delta;
+            float sceneDelta = _options.FlyStress || _offscreen != null ? 1f / 60f : delta;
             if (!TryRecordFrame(output, _offscreen != null ? RGUsage.TransferRead : RGUsage.ColorAttachment, sceneDelta, out double recordMs))
             {
                 Fail("World3D rejected the camera or output viewport.");
@@ -306,7 +335,7 @@ internal sealed class Game : GameEngine
                 DrawImGuiPanel(delta, output.Extent, draws);
             if (_renderedFrames == 0)
                 Log.Info($"World3D first render: viewport={output.Extent.X}x{output.Extent.Y}, " +
-                    $"MDI calls={draws.MdiCalls}, indirect slots={draws.IndirectSlots}, point lights={_scene.LastRecordedLocalLights.ResidentLights}");
+                    $"MDI calls={draws.MdiCalls}, indirect slots={draws.IndirectSlots}, point lights={_scene.LastRecordedLocalLights.ResidentLights}, {GetCameraArgs()}");
             else if (!_previousViewport.Equals(output.Extent))
                 Log.Info($"World3D resized: viewport={output.Extent.X}x{output.Extent.Y}");
             _previousViewport = output.Extent;
@@ -396,7 +425,7 @@ internal sealed class Game : GameEngine
             }
             ImGui.SameLine();
             if (ImGui.Button("Copy camera args"))
-                CopyCameraArgs();
+                Input.CopyToClipboard(GetCameraArgs());
             World3DPosition eye = _camera.Eye;
             ImGui.Text(FormattableString.Invariant($"Eye: {eye.X:F3}, {eye.Y:F3}, {eye.Z:F3}"));
             ImGui.Separator();
@@ -430,11 +459,12 @@ internal sealed class Game : GameEngine
         }
     }
 
-    private void CopyCameraArgs()
+    private string GetCameraArgs()
     {
-        World3DPosition eye = _camera.Eye;
+        World3DPosition origin = _options.LargeWorld ? _options.LargeWorldOffset : default;
+        World3DPosition eye = new(_camera.Eye.X - origin.X, _camera.Eye.Y - origin.Y, _camera.Eye.Z - origin.Z);
         Vector3 offset = Vector3.Transform(Vector3.UnitX, _camera.Rotation) * 10;
-        Input.CopyToClipboard(FormattableString.Invariant($"--pos={eye.X:R},{eye.Y:R},{eye.Z:R} --look={eye.X + offset.X:R},{eye.Y + offset.Y:R},{eye.Z + offset.Z:R}"));
+        return FormattableString.Invariant($"--pos={eye.X:R},{eye.Y:R},{eye.Z:R} --look={eye.X + offset.X:R},{eye.Y + offset.Y:R},{eye.Z + offset.Z:R}");
     }
 
     private void DrawLightingControls()
@@ -610,7 +640,7 @@ internal sealed class Game : GameEngine
 
         int debugView = (int)_scene.LightingDebugView;
         if (ImGui.Combo("Debug view", ref debugView,
-            "None\0Cascade Index\0Shadow Factor\0Min-Max Early-Out\0Far Shadow Blend\0Hi-Z Mip0\0RSM Flux\0GI Diffuse\0GI Specular\0GI Visibility\0GI Raw Trace\0Cloud Opacity\0SSR Reflection\0SSR Confidence\0Motion Vectors\0"))
+            "None\0Cascade Index\0Shadow Factor\0Min-Max Early-Out\0Far Shadow Blend\0Hi-Z Mip0\0RSM Flux\0GI Diffuse\0GI Specular\0GI Visibility\0GI Raw Trace\0Cloud Opacity\0SSR Reflection\0SSR Confidence\0Motion Vectors\0SSRTGI Coverage\0"))
             _scene.LightingDebugView = (World3DLightingDebugView)debugView;
 
         World3DShadowStats stats = _scene.LastRecordedShadows;
@@ -633,6 +663,26 @@ internal sealed class Game : GameEngine
         if (ImGui.Checkbox("Bootstrap reset", ref bootstrap))
             gi.BootstrapFullVolumeOnReset = bootstrap;
 
+        bool screen = gi.SsrtgiEnabled;
+        ImGui.BeginDisabled(!enabled);
+        if (ImGui.Checkbox("SSRTGI", ref screen))
+            gi.SsrtgiEnabled = screen;
+        ImGui.EndDisabled();
+        ImGui.SameLine();
+        ImGui.BeginDisabled(!enabled || !screen);
+        bool only = gi.SsrtgiOnly;
+        if (ImGui.Checkbox("SSRTGI only", ref only))
+            gi.SsrtgiOnly = only;
+        ImGui.SameLine();
+        bool reference = gi.SsrtgiReference;
+        if (ImGui.Checkbox("Reference (8 rays)", ref reference))
+            gi.SsrtgiReference = reference;
+        float range = gi.SsrtgiMaxDistanceMeters;
+        if (ImGui.SliderFloat("SSRTGI range", ref range, SandboxOptions.MinSsrtgiDistance, SandboxOptions.MaxSsrtgiDistance,
+            "%.2f m", ImGuiSliderFlags.Logarithmic | ImGuiSliderFlags.AlwaysClamp))
+            gi.SsrtgiMaxDistanceMeters = range;
+        ImGui.EndDisabled();
+
         float diff = gi.IndirectDiffuseIntensity;
         float spec = gi.IndirectSpecularIntensity;
         float emis = gi.EmissiveBoost;
@@ -653,7 +703,7 @@ internal sealed class Game : GameEngine
             _scene.TryReadRasterGiCounters(out _);
 
         World3DRasterGiStats stats = _scene.LastRecordedRasterGi;
-        ImGui.Text($"Res: {stats.Resolution}  Voxel: {stats.BaseVoxelSize:F2}m  Pool: {stats.StaticPoolCapacity}/{stats.DynamicPoolCapacity}  Lights: {stats.PointLightCount}");
+        ImGui.Text($"Res: {stats.Resolution}  Voxel: {stats.BaseVoxelSize:F2}m  Pool: {stats.StaticPoolCapacity}/{stats.DynamicPoolCapacity}  Voxel lights: {stats.PointLightCount}");
         ImGui.Text($"Shift: 0x{stats.ShiftedCascadeMask:X}  Reset: 0x{stats.ResetCascadeMask:X}  Evicted: {stats.EvictedStaticBricksThisFrame}");
         World3DRasterGiGpuCounters c = stats.LastReadbackCounters;
         ImGui.Text($"Used(S/D): {c.StaticUsedBricks}/{c.DynamicUsedBricks}  Fallback: {c.StaticFallbackBricks}/{c.DynamicFallbackBricks}  Chunks: {c.BrickDispatchChunks}");
@@ -1008,11 +1058,15 @@ internal sealed class Game : GameEngine
     {
         recordMs = 0.0;
         _context.BeginFrame();
-        long recordStart = Stopwatch.GetTimestamp();
         try
         {
             Extent2D viewport = output.IsValid ? output.Extent : _initialExtent;
-            if (_scene.TryRecordFrame(_context, in _camera, viewport, out _, output, outputFinalUsage, renderWorld: true, deltaTime: deltaTime))
+            Span<ulong> endTimestamp = BeginWholeGraphTiming();
+            long recordStart = Stopwatch.GetTimestamp();
+            bool recorded = _scene.TryRecordFrame(_context, in _camera, viewport, out _, output, outputFinalUsage, renderWorld: true, deltaTime: deltaTime);
+            if (!endTimestamp.IsEmpty)
+                _context.WriteTimestamp(endTimestamp);
+            if (recorded)
             {
                 recordMs = Stopwatch.GetElapsedTime(recordStart).TotalMilliseconds;
                 MainPresenter.EnqueueFrameContext(_context);
@@ -1026,6 +1080,37 @@ internal sealed class Game : GameEngine
         }
         _context.DiscardFrame();
         return false;
+    }
+
+    private Span<ulong> BeginWholeGraphTiming()
+    {
+        if (_timestampPairs == null)
+            return default;
+        CollectWholeGraphTimings();
+        int slot = Array.IndexOf(_timestampFrames, 0UL);
+        Debug.Assert(slot >= 0, "BeginFrame reclaims at least one of the two context slots.");
+        Span<ulong> pair = _timestampPairs.AsSpan(2 * slot, 2);
+        pair.Clear();
+        _timestampFrames[slot] = _context.CurrentFrameId;
+        // The graph budgets timestamp pairs from the remaining queries, leaving the last query for our end stamp.
+        _context.WriteTimestamp(pair[..1]);
+        return pair[1..];
+    }
+
+    private void CollectWholeGraphTimings()
+    {
+        if (_timestampPairs == null)
+            return;
+        for (int i = 0; i < _timestampFrames.Length; ++i)
+        {
+            ulong frame = _timestampFrames[i];
+            if (frame == 0 || _context.IsFramePending(frame))
+                continue;
+            _timestampFrames[i] = 0;
+            ulong begin = _timestampPairs[2 * i], end = _timestampPairs[2 * i + 1];
+            if (_firstMeasuredFrameId != 0 && frame >= _firstMeasuredFrameId && frame <= _lastMeasuredFrameId && end > begin)
+                _wholeGraphGpuMs.Add((end - begin) * _timestampPeriodMs);
+        }
     }
 
     private void LogComparisonSettings(LocalLightMode mode)
@@ -1125,7 +1210,7 @@ internal sealed class Game : GameEngine
     }
 
     private static bool IsComparisonPass(string name) =>
-        name is "World3D.DeferredLighting" or "World3D.Forward.Draw" or
+        name is "World3D.DeferredDirect" or "World3D.DeferredLighting" or "World3D.Forward.Draw" or
             "World3D.RasterGi.Trace" or "World3D.RasterGi.Demosaic" or "World3D.RasterGi.Upsample" ||
         name.StartsWith("World3D.SceneSync.", StringComparison.Ordinal) ||
         name.StartsWith("World3D.LocalLights.", StringComparison.Ordinal) ||
@@ -1138,12 +1223,17 @@ internal sealed class Game : GameEngine
         if (!_collectTimings)
             return;
         Log.Info($"[World3D timings] measured={_recordCpuMs.Count}/{_renderedFrames}, warmup={_options.WarmupFrames}, " +
-            $"viewport={_previousViewport.X}x{_previousViewport.Y}, giTrace={GiTraceMode}; CPU samples exclude the frame-slot wait and submission");
+            $"viewport={_previousViewport.X}x{_previousViewport.Y}, {GiRunSettings}; CPU samples exclude the frame-slot wait and submission");
         LogPercentiles("CPU record", _recordCpuMs);
         LogPercentiles("CPU prepare+record", _prepareAndRecordCpuMs);
         LogPercentiles("CPU local-light prepare", _localLightCpuMs);
         if (_scene.GpuProfilingEnabled)
         {
+            if (_offscreen != null)
+            {
+                Log.Info($"[GPU whole graph] completedFrames={_wholeGraphGpuMs.Count}/{_recordCpuMs.Count}");
+                LogPercentiles("GPU whole graph (outer timestamps)", _wholeGraphGpuMs);
+            }
             if (_graphGpuMs.Count == 0)
                 Log.Info("[GPU graph] timestamps unavailable on this run");
             else
@@ -1198,6 +1288,13 @@ internal sealed class Game : GameEngine
             Log.Info($"World3D RasterGI counters: staticUsed={giCounters.StaticUsedBricks}, dynUsed={giCounters.DynamicUsedBricks}, " +
                 $"reclaimed={giCounters.StaticReclaimedThisFrame}, fallback={giCounters.StaticFallbackBricks}/{giCounters.DynamicFallbackBricks}, chunks={giCounters.BrickDispatchChunks}");
         }
+        if (_offscreen != null && _scene.LightingDebugView == World3DLightingDebugView.SsrtgiCoverage)
+        {
+            if (_scene.TryReadSsrtgiCoverage(out float screenWeight))
+                Log.Info(FormattableString.Invariant($"[SSRTGI coverage] screenWeight={screenWeight:P2}, fallbackWeight={1f - screenWeight:P2} (uncovered weight; Only omits voxel fallback)"));
+            else
+                Log.Info("[SSRTGI coverage] unavailable (no receiver sample)");
+        }
         World3DForwardStats fwdStats = _scene.LastRecordedForward;
         World3DVolumetricCloudsStats cloudStats = _scene.LastRecordedVolumetricClouds;
         World3DVolumetricLightStats vlStats = _scene.LastRecordedVolumetricLight;
@@ -1240,6 +1337,11 @@ internal sealed class Game : GameEngine
             for (int i = 0; i < 2; ++i)
                 if (!SubmitEmptyRetirementFrame(in _camera))
                     break;
+        }
+        if (_timestampPairs != null)
+        {
+            _context.Wait(); // A completed fence alone has not yet copied query results to the pinned array.
+            CollectWholeGraphTimings();
         }
         LogTimingSummary();
         _completed = !_failed;

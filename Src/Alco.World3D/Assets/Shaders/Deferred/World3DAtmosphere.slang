@@ -154,6 +154,16 @@ public float3 world3d_atmosphere_sun_transmittance(float altitudeKm, float3 dire
     return exp(-((betaRayleigh + BetaOzone) * sunDensity.x + betaMie * 1.1 * sunDensity.y));
 }
 
+// Unit-albedo Lambert response to the CPU-filtered sky, plus a small ground/sky bounce floor.
+public float3 world3d_diffuse_environment(float up, float3 horizon, float3 zenith, float ambientFloor)
+{
+    float3 sideResponse = horizon * 0.218505 + zenith * 0.281495;
+    float3 upResponse = horizon * 0.230769 + zenith * 0.769231;
+    float3 sky = lerp(sideResponse, upResponse, saturate(up)) * (1.0 - saturate(-up));
+    float3 bounce = lerp(float3(0.05, 0.045, 0.04), float3(0.10, 0.12, 0.15), saturate(up * 0.5 + 0.5));
+    return sky + ambientFloor * bounce;
+}
+
 // The filtered ambient gradient deliberately excludes the visible disc and stars.
 public float3 world3d_sky_color(float3 ray, float3 directionToSun, float4 atmosphere, float4 sky,
     float3 sunColor, float discCosRadius, float discBrightness)

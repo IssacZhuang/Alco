@@ -89,6 +89,7 @@ void MainCS(uint3 id : SV_DispatchThreadID)
     light.ColorAndIntensity = source.ColorAndIntensity;
     light.SourceRadius = source.Shape.x;
     light.ShadowIndexPlusOne = candidate.ShadowIndexPlusOne;
+    light.AffectsGI = uint(source.Shape.y);
     gpu_store<World3DClusterLightGpu>(root.Lights, candidateIndex, light);
     gpu_store<float4>(root.Spheres, candidateIndex, float4(center, boundsRadius));
 

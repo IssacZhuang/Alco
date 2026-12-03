@@ -28,6 +28,9 @@ struct World3DDrawRef
     uint Lod;
 };
 
+// Shared with the GI participation bit in the flat GeometryFlags varying.
+static const uint GBUFFER_MIRRORED = 1u;
+
 public struct GBufferVaryings
 {
     public float4 Position : SV_Position;
@@ -37,7 +40,7 @@ public struct GBufferVaryings
     public float2 UV : TEXCOORD3;
     public nointerpolation uint MaterialSlot : TEXCOORD4;
     public nointerpolation float Fade : TEXCOORD5;
-    public nointerpolation uint Mirrored : TEXCOORD6;
+    public nointerpolation uint GeometryFlags : TEXCOORD6;
     public float4 CurrentClip : TEXCOORD7;
     public float4 PreviousClip : TEXCOORD8;
 };
@@ -137,7 +140,7 @@ public GBufferVaryings vsMain<T : ISurface>(uint vertexId : SV_VertexID)
     output.UV = vertex.UV;
     output.MaterialSlot = instance.MaterialSlot;
     output.Fade = instance.Fade;
-    output.Mirrored = mirrored ? 1u : 0u;
+    output.GeometryFlags = (instance.Flags & WORLD3D_INSTANCE_AFFECTS_GI) | (mirrored ? GBUFFER_MIRRORED : 0u);
     output.CurrentClip = output.Position;
     output.PreviousClip = previousClipPosition(root, draw.InstanceSlot, instance.Spatial, vertex, surface);
     return output;
@@ -159,7 +162,8 @@ public GBufferOutput psMain<T : ISurface, let alphaTest : bool>(GBufferVaryings 
     float handedness = vertex.TangentWS.w < 0.0 ? -1.0 : 1.0;
     // World3D geometry faces clockwise in screen space, whereas SV_IsFrontFace
     // reports CCW. Mirroring swaps the authored front and back winding.
-    if ((input.Material.Flags & WORLD3D_MATERIAL_DOUBLE_SIDED) != 0u && front != (vertex.Mirrored != 0u))
+    bool mirrored = (vertex.GeometryFlags & GBUFFER_MIRRORED) != 0u;
+    if ((input.Material.Flags & WORLD3D_MATERIAL_DOUBLE_SIDED) != 0u && front != mirrored)
     {
         n = -n;
         t = -t;
@@ -182,7 +186,8 @@ public GBufferOutput psMain<T : ISurface, let alphaTest : bool>(GBufferVaryings 
     float2 geometryNormal = encodeGeometryNormal(n);
 
     GBufferOutput output;
-    output.Albedo = float4(encodeSRGB(baseColor.rgb), mrAO.y);
+    // Roughness lives in Material.g; albedo alpha marks eligible bounce geometry, independent of radiance.
+    output.Albedo = float4(encodeSRGB(baseColor.rgb), (vertex.GeometryFlags & WORLD3D_INSTANCE_AFFECTS_GI) != 0u ? 1.0 : 0.0);
     output.Normal = float4(normal * 0.5 + 0.5, geometryNormal.x);
     output.MetallicRoughnessAO = float4(mrAO, world3d_encode_previous_depth(vertex.CurrentClip, vertex.PreviousClip));
     output.Emissive = float4(surface.getEmissive(input), geometryNormal.y);

@@ -54,6 +54,7 @@ public sealed class TestWorld3DPhase4
             "World3DSurface",
             "World3DPbrStandard",
             "World3DOcclusionCommon",
+            "World3DScreenTrace",
             "World3DShadowSample",
             "World3DLightClusterCommon",
             "World3DPointShadowSample",

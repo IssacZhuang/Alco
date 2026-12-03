@@ -195,7 +195,8 @@ public sealed partial class World3DScene
             // Motion history rejects cuts and full viewport changes even when the trace extent is unchanged.
             // ReconcileFrame rejects discarded work; the frame ID also rules out intervening context frames.
             historyValid = _scene.LastRecordedMotionHistoryValid && _submittedSsrHistoryIndex >= 0
-                && _submittedSsrFrameId == _scene._recordedFrame - 1 && _recordedSsrHalfRes == settings.HalfResolution;
+                && _submittedSsrFrameId == _scene._recordedFrame - 1 && _recordedSsrHalfRes == settings.HalfResolution
+                && _recordedSsrtgi == _submittedSsrtgi;
             prevIdx = historyValid ? _submittedSsrHistoryIndex : -1;
             currIdx = historyValid ? 1 - _submittedSsrHistoryIndex : 0;
         }
@@ -220,6 +221,9 @@ public sealed partial class World3DScene
             private RGTexture _geometryOutRG;
             private RGTexture _hdrInRG;
             private RGTexture _hdrOutRG;
+
+            private bool UseGiSpecularFallback => _pipeline._frameGiOutputSpecularRG.IsValid
+                && !_pipeline._recordedSsrtgi.Only && !_pipeline.Ssr.DisableRasterGiSpecularFallback;
 
             void IRenderGraphNode.Setup(RenderGraphBuilder builder)
             {
@@ -321,7 +325,7 @@ public sealed partial class World3DScene
                 compPass.Read(gb.Normal, RGUsage.ComputeRead);
                 compPass.Read(gb.Material, RGUsage.ComputeRead);
                 compPass.Read(gb.Depth, RGUsage.ComputeRead);
-                if (_pipeline._recordedRasterGiEnabled && _pipeline._frameGiOutputSpecularRG.IsValid)
+                if (UseGiSpecularFallback)
                     compPass.Read(_pipeline._frameGiOutputSpecularRG, RGUsage.ComputeRead);
                 compPass.Write(_hdrOutRG, RGUsage.ComputeWrite);
 
@@ -423,7 +427,7 @@ public sealed partial class World3DScene
                     return;
 
                 Extent3D full = context.GetExtent(_hdrOutRG);
-                bool giSpecValid = _pipeline._recordedRasterGiEnabled && _pipeline._frameGiOutputSpecularRG.IsValid;
+                bool giSpecValid = UseGiSpecularFallback;
                 SsrCompositeRoot compRoot = new(
                     scene._frameViews.View,
                     _pipeline._frameShadowData.View,
