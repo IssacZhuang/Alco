@@ -233,12 +233,13 @@ struct DiffuseScreenSample
 };
 
 DiffuseScreenSample traceDiffuseScreen(RasterGiTraceRoot root, DiffuseScreenReceiver screen, World3DView view,
-    Texture2D<float> depthTex, uint2 fullSize, uint2 fullPixel, float3 biasNormal, float3 dir, bool only)
+    Texture2D<float> depthTex, uint2 fullSize, uint2 fullPixel, float3 geomNormal, float3 dir, bool only)
 {
     DiffuseScreenSample result = (DiffuseScreenSample)0;
-    if (dot(dir, biasNormal) <= 0.0)
+    // The diffuse horizon follows the material normal before normal mapping, not the camera-facing ray offset.
+    if (dot(dir, geomNormal) <= 0.0)
     {
-        result.resolved = 1.0; // The shading-normal hemisphere can extend below the actual receiving triangle.
+        result.resolved = 1.0;
         return result;
     }
 
@@ -568,7 +569,7 @@ public void csMain(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex)
         if (useScreen)
         {
             dir = sampleDiffusePair(i, lobeCount, screenPhase, shadingNormal, tangent, bitangent);
-            sample = traceDiffuseScreen(root, screen, view, depthTex, fullSize, fullPixel, biasNormal, dir, screenOnly);
+            sample = traceDiffuseScreen(root, screen, view, depthTex, fullSize, fullPixel, geomNormal, dir, screenOnly);
         }
         else if (i != 0u)
         {

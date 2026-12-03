@@ -151,6 +151,67 @@ public sealed partial class TestWorld3DPhase3
             AverageRegionLuma(pixels, SsrtgiSize, 24, 42, 98, 104));
     }
 
+    /// <summary>Checks that open sky lights a front-facing cutout even where its smooth vertex normal points away from the camera.</summary>
+    [TestCase(true), TestCase(false), NonParallelizable, Category("AlcoGpu"), Category("VulkanCompact")]
+    public void VulkanCompactSsrtgi_HybridLightsOpenCutoutWithSmoothNormals(bool half)
+    {
+        using SceneHarness harness = new(GraphicsBackend.VulkanCompact);
+        using Texture output = harness.CreateOutput(SsrtgiSize, SsrtgiSize);
+        ConfigureSsrtgi(harness, half, reference: false);
+        World3DScene scene = harness.Scene;
+        scene.RasterGi.SsrtgiOnly = false;
+        World3DInstanceDesc floor = AddSsrtgiFloor(scene, new World3DMaterialDesc(), source: true);
+        AddSsrtgiLeafCard(scene, floor);
+
+        // Both patches are on the same +Z triangle plane, with equal normal elevation. Only the right
+        // patch has N.V < 0. Both have unobstructed *upward* directions; no ray below the plane needs sky.
+        const int towardX = 36, awayX = 84, gapX = 60;
+        var night = Measure(World3DLightingDebugView.GiDiffuse, 4);
+        EnableSsrtgiDaylight(scene);
+        scene.ResetMotionVectorHistory();
+        var diffuse = Measure(World3DLightingDebugView.GiDiffuse, 12);
+        var raw = Measure(World3DLightingDebugView.GiRawDiffuseTrace);
+        var visibility = Measure(World3DLightingDebugView.GiVisibility);
+        var final = Measure(World3DLightingDebugView.None);
+        TestContext.WriteLine($"Half={half}, mean sRGB G (toward, away, floor through gap): night={night}, sky raw={raw}, " +
+            $"diffuse={diffuse}, visibility={visibility}, final={final}.");
+
+        // Label the same pixels independently of GI: opposite low lamps distinguish the authored normals,
+        // and only the floor emits blue. These sources were absent for all daylight measurements.
+        scene.RasterGi.Enabled = false;
+        scene.Lighting = scene.Lighting with { SkyExposure = 0 };
+        scene.SetPointLights([new(new(0, 0, 0.5), Vector3.UnitX, 4, 5), new(new(3.5, 0, 0.5), Vector3.UnitY, 4, 5)]);
+        Assert.That(scene.TryUpdateMaterial(floor.Material, new World3DMaterialDesc { Emissive = Vector3.UnitZ }), Is.True);
+        byte[] labels = CaptureSsrtgi(harness, output, s_ssrtgiCamera, World3DLightingDebugView.None);
+        var toward = Patch(labels, towardX);
+        var away = Patch(labels, awayX);
+        var gap = Patch(labels, gapX);
+        TestContext.WriteLine($"Direct/emissive labels RGB: toward={toward}, away={away}, gap={gap}.");
+        Assert.Multiple(() =>
+        {
+            Assert.That(toward.R, Is.GreaterThan(Math.Max(toward.G, toward.B) + 20), "The camera-leaning leaf must see the red lamp.");
+            Assert.That(away.G, Is.GreaterThan(Math.Max(away.R, away.B) + 20), "The away-leaning leaf must see the green lamp, not the blue floor.");
+            Assert.That(gap.B, Is.GreaterThan(Math.Max(gap.R, gap.G) + 20), "The alpha slit must show the blue floor, not a leaf or sky.");
+            Assert.That(Math.Max(night.Toward, Math.Max(night.Away, night.Gap)), Is.LessThanOrEqualTo(1), "Neither surface emits in the GI measurement.");
+            foreach (var (signal, sample) in new[] { ("raw", raw), ("diffuse", diffuse), ("visibility", visibility), ("final", final) })
+            {
+                Assert.That(Math.Min(sample.Toward, sample.Gap), Is.GreaterThan(70), $"{signal}: the control leaf and visible floor must be lit: {sample}.");
+                // Compare patch averages; individual directions may legitimately hit the ground.
+                Assert.That(sample.Away, Is.GreaterThan(0.8 * sample.Toward), $"{signal}: the away-leaning leaf lost open sky: {sample}.");
+            }
+        });
+
+        (double Toward, double Away, double Gap) Measure(World3DLightingDebugView view, int frames = 1)
+        {
+            byte[] pixels = CaptureSsrtgi(harness, output, s_ssrtgiCamera, view, frames);
+            return (Patch(pixels, towardX).G, Patch(pixels, awayX).G, Patch(pixels, gapX).G);
+        }
+
+        // Rows 88..95 intersect the card at world X=1.42..1.83. The mirrored leaf ROIs have
+        // |Y|=0.46..0.79, the gap ROI |Y|<0.11; all are well inside their respective alpha texels.
+        static (double R, double G, double B) Patch(byte[] pixels, int x) => AverageRegionRgb(pixels, SsrtgiSize, x, x + 8, 88, 96);
+    }
+
     /// <summary>Checks that verified free space can receive directional skylight even when no sky pixel is in view.</summary>
     [Test, NonParallelizable, Category("AlcoGpu"), Category("VulkanCompact")]
     public void VulkanCompactSsrtgi_ScreenOnlyResolvesOpenSkyWithoutDomePixels()
@@ -476,6 +537,26 @@ public sealed partial class TestWorld3DPhase3
     {
         Assert.That(scene.TryAddInstance(box with { Transform = new(center, Quaternion.Identity, halfExtents) }, out var handle), Is.True);
         return handle;
+    }
+
+    private static void AddSsrtgiLeafCard(World3DScene scene, World3DInstanceDesc floor)
+    {
+        TextureDesc texture = new() { Extent = new(3, 1, 1), Format = Format.Rgba8Unorm };
+        Assert.That(scene.TryCreateTexture(texture, [255, 255, 255, 255, 255, 255, 255, 0, 255, 255, 255, 255], out var alpha), Is.True);
+        Assert.That(scene.TryRegisterMaterial(new World3DMaterialDesc
+        {
+            AlphaMode = World3DAlphaMode.Mask, BaseColorTexture = alpha, Sampler = World3DMaterialSampler.NearestClamp,
+        }, out var leaf), Is.True);
+
+        Vector3 min = new(-1, -1, 0), max = new(1, 1, 0);
+        Vector3 toward = Vector3.Normalize(new(-2, 0, 1)), away = Vector3.Normalize(new(2, 0, 1));
+        Assert.That(scene.TryRegisterGeometry(min, max, out var card), Is.True);
+        Assert.That(scene.TryQueueGeometryLod(card, 0,
+            [new(min, toward, Vector2.Zero), new(new(1, -1, 0), toward, Vector2.UnitY),
+             new(max, away, Vector2.One), new(new(-1, 1, 0), away, Vector2.UnitX)], [0, 1, 2, 0, 2, 3]), Is.True);
+        // One-sided +Z winding; the alpha slit is |world Y| < 1/3. Like the floor, this card is
+        // eligible for screen hits but absent from the dynamic clipmap, so voxels cannot fill its slit.
+        Assert.That(scene.TryAddInstance(floor with { Geometry = card, Material = leaf, Transform = TransformAt(2, 0, 0.25) }, out _), Is.True);
     }
 
     private static WorldMaterialHandle BuildSsrtgiPaintScene(World3DScene scene)
