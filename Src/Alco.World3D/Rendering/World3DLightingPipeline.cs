@@ -40,7 +40,7 @@ public readonly record struct World3DLighting
     public float SunRadianceScale { get; init; } = 20.0f;
 
     /// <summary>Strength of the diffuse ground and sky bounce floor.</summary>
-    public float AmbientFloor { get; init; } = 0.25f;
+    public float AmbientFloor { get; init; } = 0f;
 
     /// <summary>Linear RGB tint of the daylight skylight's horizon, without changing luminance.</summary>
     public Vector3 SkylightHorizonTint { get; init; } = new(1.50f, 1.12f, 1.0f);
