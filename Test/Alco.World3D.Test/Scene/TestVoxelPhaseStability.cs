@@ -9,7 +9,7 @@ public sealed partial class TestWorld3DPhase3
 {
     /// <summary>Checks that half-rate diffuse GI survives unsampled phases on thin silhouettes without lighting the surface they reveal.</summary>
     [Test, NonParallelizable, Category("AlcoGpu"), Category("VulkanCompact")]
-    public void VulkanCompactVoxelGiPhaseStabilityOnThinSilhouettesAndDisocclusion()
+    public void VulkanCompactRasterGiPhaseStabilityOnThinSilhouettesAndDisocclusion()
     {
         const int size = 64, phases = 4, cycles = 3;
         using SceneHarness harness = new(GraphicsBackend.VulkanCompact);
@@ -19,12 +19,12 @@ public sealed partial class TestWorld3DPhase3
         World3DCamera camera = new(default, Quaternion.Identity, MathF.PI / 2, 0.125f);
         scene.AutoExposure.Enabled = scene.Shadows.Enabled = scene.Occlusion.Enabled = false;
         scene.Lighting = new World3DLighting { SunIntensity = 0, SkyExposure = 0, AmbientFloor = 0, StarIntensity = 0, SunDiscBrightness = 0 };
-        scene.VoxelGi.Resolution = 32;
-        scene.VoxelGi.StaticBrickPoolCapacity = 256;
-        scene.VoxelGi.DynamicLevelCount = 0;
-        scene.VoxelGi.BootstrapFullVolumeOnReset = true;
-        scene.VoxelGi.PropagationDecay = 0;
-        scene.VoxelGi.IndirectSpecularIntensity = 0;
+        scene.RasterGi.Resolution = 32;
+        scene.RasterGi.StaticBrickPoolCapacity = 256;
+        scene.RasterGi.DynamicLevelCount = 0;
+        scene.RasterGi.BootstrapFullVolumeOnReset = true;
+        scene.RasterGi.PropagationDecay = 0;
+        scene.RasterGi.IndirectSpecularIntensity = 0;
         Assert.That(scene.TryAttachSector(out var sector), Is.True);
         Assert.That(scene.TryRegisterMaterial(new World3DMaterialDesc(), out var matte), Is.True);
         Assert.That(scene.TryRegisterMaterial(new World3DMaterialDesc { Emissive = new Vector3(1.5f, 0, 0) }, out var emitter), Is.True);
@@ -50,10 +50,10 @@ public sealed partial class TestWorld3DPhase3
         // the 1x1 island can contribute a representative in only one phase out of four.
         WorldInstanceHandle front = AddFaces(1, 1, matte, false,
             (16, 12, 1, 24, 0), (31.5f, 12, 1, 16, 16), (44, 40, 1, 1, 0), (52, 44, 1, 2, 0));
-        scene.VoxelGi.Enabled = false;
+        scene.RasterGi.Enabled = false;
         harness.SubmitFrame(output, camera); // Make the new mesh resident before checking the GI-off control.
-        Assert.That(MaxChannel(Capture()), Is.LessThanOrEqualTo(1), "Same raster, emitter and exposure, with only VoxelGI disabled.");
-        scene.VoxelGi.Enabled = true;
+        Assert.That(MaxChannel(Capture()), Is.LessThanOrEqualTo(1), "Same raster, emitter and exposure, with only RasterGI disabled.");
+        scene.RasterGi.Enabled = true;
         byte[][] full = Measure(false);
         byte[][] half = Measure(true);
 
@@ -106,9 +106,9 @@ public sealed partial class TestWorld3DPhase3
 
         byte[][] Measure(bool halfResolution)
         {
-            scene.VoxelGi.HalfResolutionTrace = halfResolution;
+            scene.RasterGi.HalfResolutionTrace = halfResolution;
             for (int i = 0; i < phases * 3; i++) harness.SubmitFrame(output, camera);
-            Assert.That(scene.LastRecordedVoxelGi.Enabled, Is.True);
+            Assert.That(scene.LastRecordedRasterGi.Enabled, Is.True);
             Assert.That(scene.LastRecordedAutoExposure.Enabled, Is.False);
             byte[][] frames = new byte[cycles * phases][];
             for (int i = 0; i < frames.Length; i++) frames[i] = Capture();

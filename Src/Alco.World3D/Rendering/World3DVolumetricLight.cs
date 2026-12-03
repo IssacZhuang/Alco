@@ -117,11 +117,7 @@ public sealed partial class World3DScene
             RGBuffer views = builder.ImportBuffer(_scene._frameViews.Buffer!, "World3D.Views");
             RenderGraphPassBuilder march = builder.AddPass("World3D.VolLight.March", PassMarch);
             march.Read(views, RGUsage.ComputeRead);
-            if (!_scene._frameShadowData.IsEmpty)
-                march.Read(builder.ImportBuffer(_scene._frameShadowData.Buffer!, "World3D.ShadowFrame"), RGUsage.ComputeRead);
-            if (_scene._frameShadowArrayRG.IsValid) march.Read(_scene._frameShadowArrayRG, RGUsage.ComputeRead);
-            if (_scene._frameShadowMinMaxRG.IsValid) march.Read(_scene._frameShadowMinMaxRG, RGUsage.ComputeRead);
-            if (_scene._frameFarHeightRG.IsValid) march.Read(_scene._frameFarHeightRG, RGUsage.ComputeRead);
+            _scene._lightingPipeline.DeclareVolumetricLightReads(builder, march);
             if (_scene._frameCloudShadowRG.IsValid) march.Read(_scene._frameCloudShadowRG, RGUsage.ComputeRead);
             march.Read(_scene._gbufferTargets.Depth, RGUsage.ComputeRead);
             march.Write(_scatterRG, RGUsage.ComputeWrite);
@@ -154,7 +150,7 @@ public sealed partial class World3DScene
                     _scene._recordedVolLightAmbientAndAlt,
                     _scene._recordedVolLightAtmosphere,
                     _scene._frameViews.View,
-                    _scene._frameShadowData.View,
+                    _scene._lightingPipeline.ShadowFrameData.View,
                     GPUTextureId.FromSampled(context.GetTexture(_scene._gbufferTargets.Depth)),
                     GPUTextureId.FromStorage(context.GetTexture(_scatterRG)),
                     trace.X,

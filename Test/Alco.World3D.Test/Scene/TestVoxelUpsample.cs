@@ -14,7 +14,7 @@ public sealed partial class TestWorld3DPhase3
     [NonParallelizable]
     [Category("AlcoGpu")]
     [Category("VulkanCompact")]
-    public void VulkanCompactVoxelGiUpsampleUsesCurrentRepresentativesAndRejectsForeignLight(int phase)
+    public void VulkanCompactRasterGiUpsampleUsesCurrentRepresentativesAndRejectsForeignLight(int phase)
     {
         const int width = 9, height = 7, halfWidth = 5, halfHeight = 4;
         int gx = phase & 1, gy = phase >> 1;
@@ -90,7 +90,7 @@ public sealed partial class TestWorld3DPhase3
 
     /// <summary>Checks that opposite receiver tilts modulate each lobe's RGB without changing alpha or lighting a rejected surface.</summary>
     [Test, NonParallelizable, Category("AlcoGpu"), Category("VulkanCompact")]
-    public void VulkanCompactVoxelGiUpsampleAppliesNormalResponseOnlyToMatchingSurfaces()
+    public void VulkanCompactRasterGiUpsampleAppliesNormalResponseOnlyToMatchingSurfaces()
     {
         // Phase zero samples the four corners. All carry the same radiance, +Z normal and response.
         const int size = 4, positive = size + 1, negative = size + 2, nearer = 2 * size + 1, farther = 2 * size + 2, side = 1;
@@ -130,7 +130,7 @@ public sealed partial class TestWorld3DPhase3
     /// <param name="phase">The half-rate representative phase.</param>
     [TestCase(0), TestCase(1), TestCase(2), TestCase(3)]
     [NonParallelizable, Category("AlcoGpu"), Category("VulkanCompact")]
-    public void VulkanCompactVoxelGiUpsampleFiltersSpecularHorizonBeforeHistory(int phase)
+    public void VulkanCompactRasterGiUpsampleFiltersSpecularHorizonBeforeHistory(int phase)
     {
         const int size = 12, count = size * size, islandX = 9, islandY = 2, island = islandY * size + islandX;
         Half4 sourceD = new(0.5f, 0.25f, 0.125f, 0.625f);
@@ -220,7 +220,7 @@ public sealed partial class TestWorld3DPhase3
 
     /// <summary>Checks full-pixel reprojection and per-tap rejection after current-phase spatial reconstruction.</summary>
     [Test, NonParallelizable, Category("AlcoGpu"), Category("VulkanCompact")]
-    public void VulkanCompactVoxelGiUpsampleReprojectsOnTheFullPixelGrid()
+    public void VulkanCompactRasterGiUpsampleReprojectsOnTheFullPixelGrid()
     {
         const int size = 8, half = 4, depthCode = 257; // reverse-Z 1/4, log2 = -2.
         float[] depth = Enumerable.Repeat(0.25f, size * size).ToArray();
@@ -306,7 +306,7 @@ public sealed partial class TestWorld3DPhase3
 
     /// <summary>Checks that full-pixel history reacts to lighting changes per lobe and shortens retention only for polished specular.</summary>
     [Test, NonParallelizable, Category("AlcoGpu"), Category("VulkanCompact")]
-    public void VulkanCompactVoxelGiUpsampleSeparatesLightingChangesAndSpecularRoughness()
+    public void VulkanCompactRasterGiUpsampleSeparatesLightingChangesAndSpecularRoughness()
     {
         const int patchWidth = 8, height = 4;
         const float keep = 1 - Alpha;
@@ -355,7 +355,7 @@ public sealed partial class TestWorld3DPhase3
 
     /// <summary>Checks coverage-weighted edge reconstruction and bounds the reuse of incomplete footprints to the same receiver.</summary>
     [Test, NonParallelizable, Category("AlcoGpu"), Category("VulkanCompact")]
-    public void VulkanCompactVoxelGiUpsampleBoundsHistoryOnlyHolesAndClearsDisocclusions()
+    public void VulkanCompactRasterGiUpsampleBoundsHistoryOnlyHolesAndClearsDisocclusions()
     {
         const int width = 8, height = 4, count = width * height, thinCode = 8578;
         const int fresh = width + 1, twiceMissed = width + 2, expired = width + 3, wrongDepth = width + 4, wrongNormal = width + 5;
@@ -477,12 +477,12 @@ public sealed partial class TestWorld3DPhase3
         using Texture outD = CreateVoxelOutput(system, width, height), outS = CreateVoxelOutput(system, width, height);
         using Texture outG = CreateVoxelInput(system, width, height, Format.Rgba8Unorm,
             Enumerable.Repeat(PackedReceiver(255, 255, 129, 3), depth.Length).ToArray(), TextureUsage.Storage | TextureUsage.TransferSource);
-        World3DScene.VoxelUpsampleRoot root = new(
+        RasterGiUpsampleRoot root = new(
             GPUTextureId.FromSampled(depthTex), GPUTextureId.FromSampled(normalTex), GPUTextureId.FromSampled(halfDiffuse), GPUTextureId.FromSampled(halfSpecular),
             GPUTextureId.FromStorage(outD), GPUTextureId.FromStorage(outS), (uint)width, (uint)height, (uint)halfWidth, (uint)halfHeight, (uint)phase,
             GPUTextureId.FromSampled(emissiveTex), GPUTextureId.FromSampled(normalResponse), GPUTextureId.FromSampled(motion), GPUTextureId.FromSampled(material),
             GPUTextureId.FromSampled(prevD), GPUTextureId.FromSampled(prevS), GPUTextureId.FromSampled(prevG), GPUTextureId.FromStorage(outG), alpha, views.View);
-        DispatchVoxelTestKernel(harness, "World3DVoxelUpsample", root, width, height);
+        DispatchVoxelTestKernel(harness, "World3DRasterGiUpsample", root, width, height);
         return (ReadVoxelOutput<Half4>(system, outD), ReadVoxelOutput<Half4>(system, outS), ReadVoxelOutput<Color32>(system, outG));
     }
 }

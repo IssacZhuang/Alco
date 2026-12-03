@@ -119,9 +119,9 @@ internal sealed record SandboxOptions
     public bool LegacyMetallic { get; private init; }
     /// <summary>Gets whether to force bounded software BC decoding even on capable devices.</summary>
     public bool SoftwareBc { get; private init; }
-    /// <summary>Gets whether VoxelGI is enabled.</summary>
+    /// <summary>Gets whether RasterGI is enabled.</summary>
     public bool GiEnabled { get; private init; } = true;
-    /// <summary>Gets the half-resolution VoxelGI trace override, or null to use the engine default.</summary>
+    /// <summary>Gets the half-resolution RasterGI trace override, or null to use the engine default.</summary>
     public bool? HalfResolutionTrace { get; private init; }
     /// <summary>Gets whether volumetric clouds are enabled.</summary>
     public bool CloudsEnabled { get; private init; } = true;

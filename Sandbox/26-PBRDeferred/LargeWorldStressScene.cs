@@ -145,12 +145,12 @@ internal sealed class LargeWorldStressScene : IDisposable
         _sceneAssets.ReclaimReleased();
     }
 
-    /// <summary>Records frame timing and VoxelGI telemetry after frame recording.</summary>
+    /// <summary>Records frame timing and RasterGI telemetry after frame recording.</summary>
     public void RecordFrameTelemetry(int frameIndex, double recordMs)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
-        _windowResetMask |= _scene.LastRecordedVoxelGi.ResetCascadeMask;
+        _windowResetMask |= _scene.LastRecordedRasterGi.ResetCascadeMask;
         _windowRecordMs.Add(recordMs);
         if (frameIndex > 0 && frameIndex % 60 == 0)
             LogWindowTelemetry(frameIndex);
@@ -422,7 +422,7 @@ internal sealed class LargeWorldStressScene : IDisposable
                 Quaternion.Identity, new Vector3(2.2f, 2.2f, 9f + (h & 7u)), geomLods, instances);
         }
 
-        // 7. 24 emissive beacons feeding VoxelGI radiance + street accents.
+        // 7. 24 emissive beacons feeding RasterGI radiance + street accents.
         for (int b = 0; b < BeaconCount; ++b)
         {
             ModelAsset model = (b & 1) == 0 ? _beaconAmberModel : _beaconCyanModel;
@@ -432,7 +432,7 @@ internal sealed class LargeWorldStressScene : IDisposable
                 Quaternion.Identity, new Vector3(1.4f, 1.4f, 5.5f), geomLods, instances, castsShadow: false);
         }
 
-        // 8. 4 dynamic movers circling within the sector (updating per-frame for dynamic VoxelGI cascade).
+        // 8. 4 dynamic movers circling within the sector (updating per-frame for dynamic RasterGI cascade).
         for (int r = 0; r < 4; ++r)
         {
             double cx = originX + 64.0 + (r % 2) * 128.0;
@@ -636,7 +636,7 @@ internal sealed class LargeWorldStressScene : IDisposable
 
         World3DSceneResourceStats res = _scene.GetResourceStats();
         RenderingMemoryStats mem = _rendering.GetMemoryStats();
-        World3DVoxelGiStats gi = _scene.LastRecordedVoxelGi;
+        World3DRasterGiStats gi = _scene.LastRecordedRasterGi;
         Log.Info($"[LargeWorld frame={frameIndex}] sectors={res.LiveSectors}, instances={res.LiveInstances}, " +
             $"recordMs(p50/p95/p99)={p50:F2}/{p95:F2}/{p99:F2}, giReset=0x{gi.ResetCascadeMask:X}, giWindowReset=0x{_windowResetMask:X}, giEvict={gi.EvictedStaticBricksThisFrame}, " +
             $"gpuUsedMiB={mem.GpuBufferPool.UsedBytes / (1024.0 * 1024.0):F2}, texUsedMiB={mem.TexturePool.UsedBytes / (1024.0 * 1024.0):F2}");

@@ -405,7 +405,7 @@ public World3DShadowEval world3d_evaluate_sun_shadow(
     return eval;
 }
 
-/// Fast single-tap + Min-Max sun shadow test intended for GPU VoxelGI radiance injection.
+/// Fast single-tap + Min-Max sun shadow test intended for GPU RasterGI radiance injection.
 public float world3d_sample_sun_shadow_fast(
     World3DShadowFrameGpu frame,
     World3DView view,

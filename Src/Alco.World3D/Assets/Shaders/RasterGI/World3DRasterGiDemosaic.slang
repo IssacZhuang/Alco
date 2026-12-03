@@ -1,12 +1,12 @@
 #language slang 2025
-module World3DVoxelDemosaic;
+module World3DRasterGiDemosaic;
 
 import Core;
 import World3DSceneData;
 import World3DVoxelCommon;
 
 [GPURoot]
-public struct VoxelDemosaicRoot
+public struct RasterGiDemosaicRoot
 {
     public GPUTextureId DepthTex;
     public GPUTextureId NormalTex;
@@ -61,7 +61,7 @@ float4 normalResponse(NormalFit fit, float invWeight, float2 meanOffset, float2 
 [numthreads(8, 8, 1)]
 public void csMain(uint3 id : SV_DispatchThreadID)
 {
-    VoxelDemosaicRoot root = gpu_load_root<VoxelDemosaicRoot>();
+    RasterGiDemosaicRoot root = gpu_load_root<RasterGiDemosaicRoot>();
     uint2 traceSize = uint2(root.TraceWidth, root.TraceHeight);
     uint2 fullSize = uint2(root.FullWidth, root.FullHeight);
     if (any(id.xy >= traceSize))

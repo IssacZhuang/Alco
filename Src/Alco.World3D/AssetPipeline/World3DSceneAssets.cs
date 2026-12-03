@@ -290,9 +290,9 @@ public sealed class World3DSceneAssets : IDisposable
     /// <param name="sector">The sector owning the created scene instances.</param>
     /// <param name="transform">World placement, rotation, and scale.</param>
     /// <param name="instance">Receives the tracked model instance handle.</param>
-    /// <param name="dynamic">Whether instances are dynamic for VoxelGI clipmap updates.</param>
+    /// <param name="dynamic">Whether instances are dynamic for RasterGI clipmap updates.</param>
     /// <param name="castsShadow">Whether instances cast directional shadows.</param>
-    /// <param name="affectsGlobalIllumination">Whether instances feed VoxelGI.</param>
+    /// <param name="affectsGlobalIllumination">Whether instances feed RasterGI.</param>
     /// <param name="fade">Opacity multiplier in [0, 1].</param>
     /// <param name="lodMinimumDistances">Optional per-LOD distance thresholds.</param>
     /// <returns><see langword="true"/> when all submesh parts were acquired and added to the scene.</returns>

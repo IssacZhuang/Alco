@@ -176,8 +176,8 @@ public sealed class World3DSsrSettings
     /// <summary>Gets or sets whether Hi-Z ray tracing and spatial/temporal resolve run at half screen resolution.</summary>
     public bool HalfResolution { get; set; } = true;
 
-    /// <summary>Gets or sets whether DeferredLighting suppresses VoxelGI glossy specular completely when SSR is active.</summary>
-    public bool DisableVoxelSpecularFallback { get; set; }
+    /// <summary>Gets or sets whether DeferredLighting suppresses RasterGI glossy specular completely when SSR is active.</summary>
+    public bool DisableRasterGiSpecularFallback { get; set; }
 
     /// <summary>Gets or sets maximum hierarchical Hi-Z trace steps per ray.</summary>
     public int MaxSteps { get; set; } = 48;
@@ -188,7 +188,7 @@ public sealed class World3DSsrSettings
     /// <summary>Gets or sets maximum trace distance in meters.</summary>
     public float MaxDistanceMeters { get; set; } = 60f;
 
-    /// <summary>Gets or sets roughness threshold above which surfaces smoothly skip SSR and keep VoxelGI specular.</summary>
+    /// <summary>Gets or sets roughness threshold above which surfaces smoothly skip SSR and keep RasterGI specular.</summary>
     public float MaxRoughness { get; set; } = 1.0f;
 
     /// <summary>Gets or sets intensity multiplier applied to resolved SSR radiance.</summary>

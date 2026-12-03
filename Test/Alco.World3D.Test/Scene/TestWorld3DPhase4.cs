@@ -181,7 +181,7 @@ public sealed class TestWorld3DPhase4
         using SceneHarness h = new(GraphicsBackend.VulkanCompact, textureHeapMb: 128);
         World3DScene scene = h.Scene;
         scene.Shadows.Enabled = false;
-        scene.VoxelGi.Enabled = false;
+        scene.RasterGi.Enabled = false;
         scene.VolumetricClouds.Enabled = false;
         scene.VolumetricLight.Enabled = false;
         scene.Ssr.Enabled = false;
@@ -328,7 +328,7 @@ public sealed class TestWorld3DPhase4
         World3DScene scene = h.Scene;
         scene.Occlusion.Enabled = false;
         scene.Shadows.Enabled = false;
-        scene.VoxelGi.Enabled = false;
+        scene.RasterGi.Enabled = false;
         scene.VolumetricLight.Enabled = false;
         scene.Ssr.Enabled = false;
         scene.Forward.Enabled = false;
@@ -399,7 +399,7 @@ public sealed class TestWorld3DPhase4
         using SceneHarness h = new(GraphicsBackend.VulkanCompact, textureHeapMb: 128);
         World3DScene scene = h.Scene;
         scene.Occlusion.Enabled = false;
-        scene.VoxelGi.Enabled = false;
+        scene.RasterGi.Enabled = false;
         scene.VolumetricClouds.Enabled = false;
         scene.Ssr.Enabled = false;
         scene.Forward.Enabled = false;
@@ -458,7 +458,7 @@ public sealed class TestWorld3DPhase4
         World3DScene scene = h.Scene;
         scene.Occlusion.Enabled = false;
         scene.Shadows.Enabled = false;
-        scene.VoxelGi.Enabled = false;
+        scene.RasterGi.Enabled = false;
         scene.VolumetricClouds.Enabled = false;
         scene.VolumetricLight.Enabled = false;
         scene.Forward.Enabled = false;
@@ -535,7 +535,7 @@ public sealed class TestWorld3DPhase4
         World3DScene scene = h.Scene;
         scene.Occlusion.Enabled = false;
         scene.Shadows.Enabled = false;
-        scene.VoxelGi.Enabled = false;
+        scene.RasterGi.Enabled = false;
         scene.VolumetricClouds.Enabled = false;
         scene.VolumetricLight.Enabled = false;
         scene.Forward.Enabled = false;
@@ -960,7 +960,7 @@ public sealed class TestWorld3DPhase4
     {
         Assert.That(h.System.ActiveBackend, Is.EqualTo(GraphicsBackend.VulkanCompact));
         World3DScene scene = h.Scene;
-        scene.Occlusion.Enabled = scene.Shadows.Enabled = scene.VoxelGi.Enabled = false;
+        scene.Occlusion.Enabled = scene.Shadows.Enabled = scene.RasterGi.Enabled = false;
         scene.VolumetricClouds.Enabled = scene.VolumetricLight.Enabled = scene.Forward.Enabled = false;
         scene.AutoExposure.Enabled = false;
         scene.LightingDebugView = World3DLightingDebugView.SsrReflection;

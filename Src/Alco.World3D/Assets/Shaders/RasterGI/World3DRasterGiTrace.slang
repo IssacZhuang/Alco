@@ -1,5 +1,5 @@
 #language slang 2025
-module World3DVoxelTrace;
+module World3DRasterGiTrace;
 
 import Core;
 import SharedSampler;
@@ -8,7 +8,7 @@ import World3DShadowSample;
 import World3DVoxelCommon;
 
 [GPURoot]
-public struct VoxelTraceRoot
+public struct RasterGiTraceRoot
 {
     public GPUBufferView Frame;
     public GPUBufferView Views;
@@ -354,7 +354,7 @@ float3 filterHalfRateRsm(uint lane, float3 position, float3 normal, float3 geomN
 [numthreads(8, 8, 1)]
 public void csMain(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex)
 {
-    VoxelTraceRoot root = gpu_load_root<VoxelTraceRoot>();
+    RasterGiTraceRoot root = gpu_load_root<RasterGiTraceRoot>();
     World3DVoxelFrameGpu frame = gpu_load<World3DVoxelFrameGpu>(root.Frame, 0u);
     uint2 traceSize = uint2(frame.TraceWidth, frame.TraceHeight);
     bool inBounds = all(id.xy < traceSize);

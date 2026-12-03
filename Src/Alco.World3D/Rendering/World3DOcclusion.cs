@@ -98,7 +98,7 @@ public sealed partial class World3DScene
         _recordedHiZMip0 = default;
         _recordedHiZMipCount = 0;
         _recordedOcclusionEnabled = _recordedWorld && Occlusion.Enabled && viewport.X > 0 && viewport.Y > 0;
-        _recordedHiZBuildEnabled = _recordedWorld && (Occlusion.Enabled || Ssr.Enabled || Forward.Enabled || LightingDebugView == World3DLightingDebugView.HiZMip0) && viewport.X > 0 && viewport.Y > 0;
+        _recordedHiZBuildEnabled = _recordedWorld && (Occlusion.Enabled || _lightingPipeline.RequiresHiZ || Forward.Enabled || LightingDebugView == World3DLightingDebugView.HiZMip0) && viewport.X > 0 && viewport.Y > 0;
         _recordedTwoPhaseOcclusion = false;
         _recordedHasPrevHiZ = false;
         _recordedPrevViewSlot = 0;

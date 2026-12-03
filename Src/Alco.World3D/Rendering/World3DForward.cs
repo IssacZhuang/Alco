@@ -95,7 +95,7 @@ public sealed partial class World3DScene
         _recordedForwardSunDirIntensity = new Vector4(sunDir, sunIntensity);
         _recordedForwardSunColorAmbient = new Vector4(sunColor, Lighting.AmbientFloor);
         _recordedForwardSkyHorizonRefr = new Vector4(horizon, settings.EnableRefraction ? Math.Max(settings.RefractionScale, 0f) : 0f);
-        _recordedForwardSkyZenithGi = new Vector4(zenith, MathF.Max(0f, VoxelGi.IndirectDiffuseIntensity));
+        _recordedForwardSkyZenithGi = new Vector4(zenith, _lightingPipeline.IndirectDiffuseIntensity);
 
         LastRecordedForward = new World3DForwardStats(
             true,
@@ -216,7 +216,8 @@ public sealed partial class World3DScene
             _drawRefsRG = builder.ImportBuffer(_scene._forwardDrawRefs!, "World3D.Forward.DrawRefs");
 
             RGBuffer views = builder.ImportBuffer(_scene._frameViews.Buffer!, "World3D.Views");
-            RGBuffer shadowFrame = builder.ImportBuffer(_scene._frameShadowData.Buffer!, "World3D.ShadowFrame");
+            BufferSlice shadowData = _scene._lightingPipeline.ShadowFrameData;
+            RGBuffer shadowFrame = !shadowData.IsEmpty ? builder.ImportBuffer(shadowData.Buffer!, "World3D.ShadowFrame") : default;
 
             RenderGraphPassBuilder clearPass = builder.AddPass("World3D.Forward.Clear", PassClearCounters);
             clearPass.Write(_countersRG, RGUsage.ComputeWrite);
@@ -224,7 +225,8 @@ public sealed partial class World3DScene
             RenderGraphPassBuilder cullPass = builder.AddPass("World3D.Forward.CullKey", PassCullKey);
             _scene._gpu.ReadTables(builder, cullPass, RGUsage.ComputeRead, materials: false);
             cullPass.Read(views, RGUsage.ComputeRead);
-            cullPass.Read(shadowFrame, RGUsage.ComputeRead);
+            if (shadowFrame.IsValid)
+                cullPass.Read(shadowFrame, RGUsage.ComputeRead);
             cullPass.Read(_candidatesRG, RGUsage.ComputeRead);
             if (_scene._frameCurrHiZ.IsValid)
                 cullPass.Read(_scene._frameCurrHiZ, RGUsage.ComputeRead);
@@ -254,20 +256,14 @@ public sealed partial class World3DScene
             drawPass.ReadWrite(_hdrOutRG, RGUsage.ColorAttachment);
             drawPass.Read(_scene._gbufferTargets.Depth, RGUsage.DepthStencilRead);
             drawPass.Read(views, RGUsage.VertexRead | RGUsage.PixelRead);
-            drawPass.Read(shadowFrame, RGUsage.PixelRead);
             drawPass.Read(_hdrInRG, RGUsage.PixelRead);
             drawPass.Read(_argsRG, RGUsage.IndirectRead);
             drawPass.Read(_drawRefsRG, RGUsage.VertexRead);
-            _scene.ReadClusteredLocalLighting(builder, drawPass, RGUsage.PixelRead);
             _scene._gpu.ReadTables(builder, drawPass, RGUsage.VertexRead | RGUsage.PixelRead, materials: true);
             foreach (GpuBuffer page in _scene._forwardLayout.PayloadPages)
                 drawPass.Read(builder.ImportBuffer(page, "World3D.ForwardPayload"), RGUsage.VertexRead);
-            if (_scene._frameShadowArrayRG.IsValid) drawPass.Read(_scene._frameShadowArrayRG, RGUsage.PixelRead);
-            if (_scene._frameShadowMinMaxRG.IsValid) drawPass.Read(_scene._frameShadowMinMaxRG, RGUsage.PixelRead);
-            if (_scene._frameFarHeightRG.IsValid) drawPass.Read(_scene._frameFarHeightRG, RGUsage.PixelRead);
+            _scene._lightingPipeline.DeclareForwardLightingReads(builder, drawPass);
             if (_scene._frameCloudShadowRG.IsValid) drawPass.Read(_scene._frameCloudShadowRG, RGUsage.PixelRead);
-            if (_scene._recordedVoxelGiEnabled && _scene._frameGiOutputDiffuseRG.IsValid)
-                drawPass.Read(_scene._frameGiOutputDiffuseRG, RGUsage.PixelRead);
 
             _chain.Advance(_hdrOutRG);
         }
@@ -294,7 +290,7 @@ public sealed partial class World3DScene
                 ForwardCullKeyRoot cullRoot = new(
                     _scene._gpu.Directory!.View,
                     _scene._frameViews.View,
-                    _scene._frameShadowData.View,
+                    _scene._lightingPipeline.ShadowFrameData.View,
                     _scene._forwardLayout.Buffer!.View,
                     _scene._forwardSortKeys!.View,
                     _scene._forwardCounters!.View,
@@ -372,15 +368,15 @@ public sealed partial class World3DScene
 
             int packetLimit = (int)Math.Clamp(_scene._system.Caps.MaxIndirectDrawCount, 1u, (uint)int.MaxValue);
 
-            bool giValid = _scene._recordedVoxelGiEnabled && _scene._frameGiOutputDiffuseRG.IsValid;
+            bool giValid = _scene._lightingPipeline.TryGetForwardIndirectDiffuse(in context, out GPUTextureId giDiffId);
             uint drawFlags = 0u;
             if (_scene.Forward.EnableRefraction) drawFlags |= 1u;
             if (giValid) drawFlags |= 2u;
 
             GPUTextureId depthId = GPUTextureId.FromSampled(context.GetTexture(_scene._gbufferTargets.Depth));
             GPUTextureId snapshotId = GPUTextureId.FromSampled(context.GetTexture(_hdrInRG));
-            GPUTextureId giDiffId = giValid ? GPUTextureId.FromSampled(context.GetTexture(_scene._frameGiOutputDiffuseRG)) : GPUTextureId.Invalid;
-            GPUBufferView localLighting = _scene.GetLocalLightingFrameView(in context);
+            GPUBufferView localLighting = _scene._lightingPipeline.GetForwardLocalLightingView(in context);
+            GPUBufferView shadowFrameView = _scene._lightingPipeline.ShadowFrameData.View;
 
             foreach (ForwardBucket bucket in _scene._forwardLayout.Buckets)
             {
@@ -398,7 +394,7 @@ public sealed partial class World3DScene
                         _scene._gpu.Directory!.View,
                         _scene._frameViews.View,
                         _scene._forwardDrawRefs!.View,
-                        _scene._frameShadowData.View,
+                        shadowFrameView,
                         localLighting,
                         depthId,
                         snapshotId,

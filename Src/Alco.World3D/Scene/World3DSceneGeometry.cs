@@ -167,7 +167,6 @@ public sealed partial class World3DScene
 
     private void CompleteGeometryCopies(bool submitted)
     {
-        bool anyLodCompleted = false;
         foreach (RecordedLod recorded in _recordedLods)
         {
             PendingLod lod = recorded.Node.Value;
@@ -186,12 +185,9 @@ public sealed partial class World3DScene
             lod.Geometry.Pending[lod.Lod] = null;
             _pendingLods.Remove(recorded.Node);
             lod.Source?.Dispose();
-            MarkVoxelGiGeometryDirty(lod.Geometry);
-            anyLodCompleted = true;
+            _lightingPipeline.OnGeometryLodCompleted(lod.Geometry, lod.Lod);
         }
         _recordedLods.Clear();
-        if (anyLodCompleted)
-            MarkShadowSceneDirty();
     }
 
     private void RemoveGeometryLods(GeometryEntry geometry)

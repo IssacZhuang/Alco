@@ -1,3 +1,4 @@
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Alco.Graphics;
@@ -79,7 +80,6 @@ public sealed partial class World3DScene
         _frameViews = default;
         _frameCullViews = default;
         _frameTargetSlots = default;
-        _frameShadowData = default;
         _frameMotion = default;
         LastRecordedMotionHistoryValid = false;
         _frameDrawSlots = 0;
@@ -111,8 +111,7 @@ public sealed partial class World3DScene
             0f,
             0f));
 
-        PrepareShadows(context, in _recordedCamera, in _recordedView, _stagingViews, _stagingCullViews, _stagingTargetSlots);
-        PrepareFarShadow(context, in _recordedView, _stagingViews, _stagingCullViews, _stagingTargetSlots);
+        _lightingPipeline.AppendCullViews(context, in _recordedCamera, in _recordedView, _stagingViews, _stagingCullViews, _stagingTargetSlots);
 
         _frameCullViewCount = (uint)_stagingCullViews.Count;
         if (_recordedOcclusionEnabled && _recordedHasPrevHiZ)
@@ -125,7 +124,6 @@ public sealed partial class World3DScene
         _frameViews = context.UploadTransient<World3DView>(CollectionsMarshal.AsSpan(_stagingViews));
         _frameCullViews = context.UploadTransient<World3DCullViewGpu>(CollectionsMarshal.AsSpan(_stagingCullViews));
         _frameTargetSlots = context.UploadTransient<uint>(CollectionsMarshal.AsSpan(_stagingTargetSlots));
-        _frameShadowData = UploadShadowFrame(context);
 
         if (_frameDrawSlots == 0)
             return;
@@ -147,7 +145,8 @@ public sealed partial class World3DScene
         current = next;
     }
 
-    private uint SubmitShadowBucketDraws(RenderContext.RenderScope pass, uint viewSlot, bool rsm)
+    private uint SubmitShadowBucketDraws(RenderContext.RenderScope pass, uint viewSlot, bool rsm,
+        Vector4 rsmSunDirIntensity = default, Vector4 rsmSunColor = default)
     {
         int packetLimit = (int)Math.Clamp(_system.Caps.MaxIndirectDrawCount, 1u, (uint)int.MaxValue);
         uint calls = 0;
@@ -168,7 +167,7 @@ public sealed partial class World3DScene
                         _gbufferPrograms.DrawRsm(pass, route.SurfaceModule, alphaTest, route.Cull,
                             _gpu.Directory!.View, _frameViews.View, _drawRefs!.View, bucket.Key.Page,
                             (uint)(baseCmd + start), args, (uint)count, viewSlot,
-                            _recordedRsmSunDirIntensity, _recordedRsmSunColor);
+                            rsmSunDirIntensity, rsmSunColor);
                     }
                     else
                     {

@@ -82,7 +82,7 @@ public sealed class TestWorld3DAutoExposure
             {
                 scene.Shadows.Enabled = false;
                 scene.Occlusion.Enabled = false;
-                scene.VoxelGi.Enabled = false;
+                scene.RasterGi.Enabled = false;
                 scene.Forward.Enabled = false;
                 scene.VolumetricClouds.Enabled = false;
                 scene.VolumetricLight.Enabled = false;

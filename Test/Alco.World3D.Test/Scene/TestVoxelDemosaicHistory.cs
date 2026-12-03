@@ -14,7 +14,7 @@ public sealed partial class TestWorld3DPhase3
 
     /// <summary>Checks full-rate demosaic history and its spatial fallback against known previous surface taps.</summary>
     [Test, NonParallelizable, Category("AlcoGpu"), Category("VulkanCompact")]
-    public void VulkanCompactVoxelGiResolveBlendsOnlyMatchingPreviousSurfaceTaps()
+    public void VulkanCompactRasterGiResolveBlendsOnlyMatchingPreviousSurfaceTaps()
     {
         const int size = 4;
         Vector4 minusZ = new(0, 0, -1, -3); // Normal and log2(1/8 reverse-Z).
@@ -100,7 +100,7 @@ public sealed partial class TestWorld3DPhase3
 
     /// <summary>Verifies that half-rate demosaic filters only current trace samples and leaves geometry untouched.</summary>
     [Test, NonParallelizable, Category("AlcoGpu"), Category("VulkanCompact")]
-    public void VulkanCompactVoxelGiHalfDemosaicIsSpatialOnly()
+    public void VulkanCompactRasterGiHalfDemosaicIsSpatialOnly()
     {
         // Phase 1 samples x = 1, 2, 5, 6, 9, 10, 13, 14. Valid, contrasting history is bound deliberately.
         const int width = 16;
@@ -132,7 +132,7 @@ public sealed partial class TestWorld3DPhase3
 
     /// <summary>Checks light switches, equal-luminance color changes and lobe-specific history on stationary surfaces.</summary>
     [Test, NonParallelizable, Category("AlcoGpu"), Category("VulkanCompact")]
-    public void VulkanCompactVoxelGiTracksChangedLightingWithoutDiscardingStableLobes()
+    public void VulkanCompactRasterGiTracksChangedLightingWithoutDiscardingStableLobes()
     {
         const int width = 48, height = 3, count = width * height;
         Half4 normal = (Half4)new Vector4(0.5f, 0.5f, 0, 1);
@@ -196,12 +196,12 @@ public sealed partial class TestWorld3DPhase3
         using Texture? emissive = halfResolution ? CreateVoxelInput(system, width, height, Format.Rgba16Float,
             Enumerable.Repeat(Half4.UnitW, depth.Length).ToArray()) : null;
         using Texture? normalResponse = halfResolution ? CreateVoxelOutput(system, tw, th) : null;
-        World3DScene.VoxelDemosaicRoot root = new(GPUTextureId.FromSampled(z), GPUTextureId.FromSampled(n), GPUTextureId.FromSampled(mv), GPUTextureId.FromSampled(mat),
+        RasterGiDemosaicRoot root = new(GPUTextureId.FromSampled(z), GPUTextureId.FromSampled(n), GPUTextureId.FromSampled(mv), GPUTextureId.FromSampled(mat),
             GPUTextureId.FromSampled(rd), GPUTextureId.FromSampled(rs), GPUTextureId.FromSampled(pd), GPUTextureId.FromSampled(ps), GPUTextureId.FromSampled(pg),
             GPUTextureId.FromStorage(resultD), GPUTextureId.FromStorage(resultS), GPUTextureId.FromStorage(resultG),
             (uint)tw, (uint)th, (uint)width, (uint)height, halfResolution ? 1u : 0u, 1u, Alpha,
             GPUTextureId.FromSampled(emissive), GPUTextureId.FromStorage(normalResponse));
-        DispatchVoxelTestKernel(harness, "World3DVoxelDemosaic", root, tw, th);
+        DispatchVoxelTestKernel(harness, "World3DRasterGiDemosaic", root, tw, th);
         return (ReadVoxelOutput<Half4>(system, resultD), ReadVoxelOutput<Half4>(system, resultS), ReadVoxelOutput<Half4>(system, resultG));
 
         Texture Radiance(int w, int h, Vector4[] pixels) => CreateVoxelInput(system, w, h, Format.Rgba16Float, Array.ConvertAll(pixels, v => (Half4)v));

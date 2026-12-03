@@ -31,7 +31,7 @@ public struct DeferredLightingRoot
     public GPUBufferView LocalLighting;
     public GPUTextureId GiRawDiffuse;
     public GPUTextureId MotionVectors;
-    public uint GiFlags; // bit 0 = VoxelGI active
+    public uint GiFlags; // bit 0 = RasterGI active
     public float GiDiffuseScale;
     public float GiSpecularScale;
     public uint Reserved1;

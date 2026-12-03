@@ -442,8 +442,9 @@ public sealed partial class World3DScene
             RenderGraphPassBuilder composite = builder.AddPass("World3D.Clouds.Composite", PassComposite);
             composite.Read(views, RGUsage.ComputeRead);
             composite.Read(cloudFrame, RGUsage.ComputeRead);
-            if (!_scene._frameShadowData.IsEmpty)
-                composite.Read(builder.ImportBuffer(_scene._frameShadowData.Buffer!, "World3D.ShadowFrame"), RGUsage.ComputeRead);
+            BufferSlice shadowData = _scene._lightingPipeline.ShadowFrameData;
+            if (!shadowData.IsEmpty)
+                composite.Read(builder.ImportBuffer(shadowData.Buffer!, "World3D.ShadowFrame"), RGUsage.ComputeRead);
             if (_scene._frameCloudShadowRG.IsValid)
                 composite.Read(_scene._frameCloudShadowRG, RGUsage.ComputeRead);
             composite.Read(_hdrInRG, RGUsage.ComputeRead);
@@ -495,7 +496,7 @@ public sealed partial class World3DScene
             Texture resolvedClouds = _scene._cloudHistoryTex[_scene._recordedCurrCloudHistoryIndex]!;
             CloudCompositeRoot compRoot = new(
                 _scene._frameViews.View,
-                _scene._frameShadowData.View,
+                _scene._lightingPipeline.ShadowFrameData.View,
                 _scene._recordedCloudFrame.View,
                 GPUTextureId.FromSampled(context.GetTexture(_hdrInRG)),
                 resolvedClouds.SampledId,

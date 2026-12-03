@@ -1,12 +1,12 @@
 #language slang 2025
-module World3DVoxelUpsample;
+module World3DRasterGiUpsample;
 
 import Core;
 import World3DSceneData;
 import World3DVoxelCommon;
 
 [GPURoot]
-public struct VoxelUpsampleRoot
+public struct RasterGiUpsampleRoot
 {
     public GPUTextureId DepthTex;
     public GPUTextureId NormalTex;
@@ -53,7 +53,7 @@ float surfaceWeight(Texture2D<float> depthTex, Texture2D<float4> normalTex, int2
 
 // Match the full-rate resolve's one-pixel radius. Filter the horizon itself: the horizon of an
 // averaged normal is not the average reflected visibility across a bevel.
-float4 filterReceiver(VoxelUpsampleRoot root, int2 p, int2 size, float depth, float3 normal, float3 geomNormal)
+float4 filterReceiver(RasterGiUpsampleRoot root, int2 p, int2 size, float depth, float3 normal, float3 geomNormal)
 {
     Texture2D<float> depthTex = gpu_texture<Texture2D<float>>(root.DepthTex.index);
     Texture2D<float4> normalTex = gpu_texture<Texture2D<float4>>(root.NormalTex.index);
@@ -95,7 +95,7 @@ float4 filterReceiver(VoxelUpsampleRoot root, int2 p, int2 size, float depth, fl
     return sum / weight;
 }
 
-void loadForNormal(VoxelUpsampleRoot root, int2 coord, float3 tapNormal, float3 perturbation,
+void loadForNormal(RasterGiUpsampleRoot root, int2 coord, float3 tapNormal, float3 perturbation,
     out float4 diffuse, out float4 specular)
 {
     int3 texel = int3(coord, 0);
@@ -118,7 +118,7 @@ struct SpatialEstimate
     float4 maxS;
 };
 
-SpatialEstimate singleTap(VoxelUpsampleRoot root, int2 h, float3 normal, float3 perturbation)
+SpatialEstimate singleTap(RasterGiUpsampleRoot root, int2 h, float3 normal, float3 perturbation)
 {
     SpatialEstimate s;
     loadForNormal(root, h, normal, perturbation, s.diffuse, s.specular);
@@ -127,7 +127,7 @@ SpatialEstimate singleTap(VoxelUpsampleRoot root, int2 h, float3 normal, float3 
     return s;
 }
 
-bool reconstruct(VoxelUpsampleRoot root, uint2 pixel, float depth, float3 normal, float3 perturbation,
+bool reconstruct(RasterGiUpsampleRoot root, uint2 pixel, float depth, float3 normal, float3 perturbation,
     out SpatialEstimate s, out float rejectedWeight)
 {
     rejectedWeight = 0.0;
@@ -227,7 +227,7 @@ bool reconstruct(VoxelUpsampleRoot root, uint2 pixel, float depth, float3 normal
 [numthreads(8, 8, 1)]
 public void csMain(uint3 id : SV_DispatchThreadID)
 {
-    VoxelUpsampleRoot root = gpu_load_root<VoxelUpsampleRoot>();
+    RasterGiUpsampleRoot root = gpu_load_root<RasterGiUpsampleRoot>();
     uint2 size = uint2(root.FullWidth, root.FullHeight);
     uint2 pixel = id.xy;
     if (any(pixel >= size))

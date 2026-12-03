@@ -2,10 +2,10 @@ using System.Runtime.InteropServices;
 
 namespace Alco.World3D;
 
-/// <summary>Configures the zero-CPU-BVH GPU-driven voxel global illumination clipmap and tracer.</summary>
-public sealed class World3DVoxelGiSettings
+/// <summary>Configures the sparse-brick voxel clipmap backing store and tracer for RasterGI.</summary>
+public sealed class World3DRasterGiSettings
 {
-    /// <summary>Gets or sets whether VoxelGI updates and cone-traced indirect illumination are active.</summary>
+    /// <summary>Gets or sets whether RasterGI updates and cone-traced indirect illumination are active.</summary>
     public bool Enabled { get; set; } = true;
 
     /// <summary>Gets or sets the base voxel resolution per axis for each clipmap cascade (power of two in [32, 256]).</summary>
@@ -47,13 +47,13 @@ public sealed class World3DVoxelGiSettings
     /// <summary>Gets or sets whether GI traces one rotating sample per 2×2 pixel block and reconstructs the full-resolution result.</summary>
     public bool HalfResolutionTrace { get; set; } = true;
 
-    /// <summary>Gets or sets the maximum number of point lights injected into VoxelGI, clamped to [0, 256].</summary>
+    /// <summary>Gets or sets the maximum number of point lights injected into RasterGI, clamped to [0, 256].</summary>
     public int MaxPointLights { get; set; } = 64;
 }
 
-/// <summary>Stores the GPU-driven brick pool, fallback, and indirect dispatch counters read back with low frequency.</summary>
+/// <summary>Stores the GPU-driven RasterGI brick pool, fallback, and indirect dispatch counters read back with low frequency.</summary>
 [StructLayout(LayoutKind.Sequential, Size = 40)]
-public readonly record struct World3DVoxelGiGpuCounters(
+public readonly record struct World3DRasterGiGpuCounters(
     uint StaticUsedBricks,
     uint StaticAllocatedThisFrame,
     uint StaticReclaimedThisFrame,
@@ -65,8 +65,8 @@ public readonly record struct World3DVoxelGiGpuCounters(
     uint ChunkCandidateInstances,
     uint BrickDispatchChunks);
 
-/// <summary>Summarizes the recorded VoxelGI state and latest async GPU readback counters for one frame.</summary>
-public readonly record struct World3DVoxelGiStats(
+/// <summary>Summarizes the recorded RasterGI state and latest async GPU readback counters for one frame.</summary>
+public readonly record struct World3DRasterGiStats(
     bool Enabled,
     int Resolution,
     int CascadeCount,
@@ -77,4 +77,4 @@ public readonly record struct World3DVoxelGiStats(
     int ResetCascadeMask,
     int ShiftedCascadeMask,
     int PointLightCount,
-    World3DVoxelGiGpuCounters LastReadbackCounters);
+    World3DRasterGiGpuCounters LastReadbackCounters);

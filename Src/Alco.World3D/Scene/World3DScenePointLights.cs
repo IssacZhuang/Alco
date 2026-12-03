@@ -9,6 +9,7 @@ public sealed partial class World3DScene
 {
     private const float MinPointLightInfluenceRadius = 0.01f;
     private const float MaxPointLightRadius = (float)((double)World3DSceneCoordinates.CellSize * (1L << 31));
+    private const int LocalLightMaxCandidates = 4_096;
 
     private readonly SlotMap<PointLightEntry> _localLights = new();
     private readonly RegionalSpatialIndex _localLightIndex = new();
@@ -142,8 +143,7 @@ public sealed partial class World3DScene
             return;
         if (previous.Position != description.Position || previous.Radius != description.Radius)
             entry.IndexHandle = _localLightIndex.Update(handle.Slot, entry.IndexHandle, description.Position, GetPointLightBounds(in description));
-        if (previous.CastsShadow && !description.CastsShadow)
-            ForgetPointShadowLight(handle.Slot, handle.Generation);
+        _lightingPipeline.OnLocalLightUpdated(handle.Slot, handle.Generation, in previous, in description);
         if (entry.Gpu != gpu)
             _gpu.SetLocalLight(handle.Slot, in gpu);
         entry.Description = description;
@@ -153,7 +153,7 @@ public sealed partial class World3DScene
 
     private void RemovePointLight(int slot, PointLightEntry entry, bool unlinkSector)
     {
-        ForgetPointShadowLight(slot, entry.Generation);
+        _lightingPipeline.OnLocalLightRemoved(slot, entry.Generation);
         _localLightIndex.Remove(entry.IndexHandle);
         if (unlinkSector)
             entry.Sector?.PointLights.Remove(slot);
@@ -184,7 +184,7 @@ public sealed partial class World3DScene
         _recordedLocalLightCount = 0;
         _recordedLocalLightDepth = 0f;
         LastRecordedLocalLights = new(_localLights.Count, 0, 0, 0, 0);
-        int budget = Math.Clamp(LocalLights.MaxViewLights, 0, LightClusterMaxCandidates);
+        int budget = Math.Clamp(LocalLights.MaxViewLights, 0, LocalLightMaxCandidates);
         float near = view.EyeLocalNear.W;
         float far = MathF.Min(LocalLights.MaximumViewDepth, MaxPointLightRadius);
         if (!_recordedWorld || _localLights.Count == 0 || budget == 0 || !(far > near))
@@ -288,9 +288,12 @@ public sealed partial class World3DScene
         _gpu.SetLocalLightReadPages(selected);
     }
 
-    private void PrepareVoxelPointLights(RenderContext context, in World3DView view, in World3DVoxelClipmap.FramePlan plan)
+    private void PrepareRasterGiPointLights(RenderContext context, in World3DView view,
+        in World3DVoxelClipmap.FramePlan plan, int maxPointLights, out BufferSlice pointLights, out int pointLightCount)
     {
-        int budget = Math.Clamp(VoxelGi.MaxPointLights, 0, 256);
+        pointLights = default;
+        pointLightCount = 0;
+        int budget = Math.Clamp(maxPointLights, 0, 256);
         if (budget == 0 || _localLights.Count == 0)
             return;
 
@@ -320,10 +323,10 @@ public sealed partial class World3DScene
             RankedPointLight rank = new(slot, score, 0f, 0f);
             RetainLightRank(_regularLightRanks, in rank, budget);
         }
-        _recordedPointLightCount = _regularLightRanks.Count;
-        if (_recordedPointLightCount == 0)
+        pointLightCount = _regularLightRanks.Count;
+        if (pointLightCount == 0)
             return;
-        Span<PointLightGpu> rows = context.AllocateTransient<PointLightGpu>(_recordedPointLightCount, out _framePointLights);
+        Span<PointLightGpu> rows = context.AllocateTransient<PointLightGpu>(pointLightCount, out pointLights);
         for (int i = rows.Length - 1; i >= 0; --i)
         {
             World3DLocalLightGpu row = _localLights.GetLive(_regularLightRanks.Dequeue().Slot).Gpu;

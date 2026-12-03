@@ -12,10 +12,19 @@ public sealed partial class World3DScene : IDisposable
     /// <summary>The maximum number of independently resident LODs per geometry.</summary>
     public const int MaxGeometryLods = 4;
 
+    private const string StandardSurfaceModule = "World3DPbrStandard";
+
     private readonly Guid _id = Guid.NewGuid();
     private readonly RenderingSystem _system;
     private readonly GpuStore _gpu;
     private readonly RenderGraph _graph;
+    private readonly RasterLightingPipeline _rasterLighting;
+    private readonly ILightingPipeline _lightingPipeline;
+    private readonly List<string> _surfaceBucketModules = [StandardSurfaceModule];
+    private readonly Dictionary<string, uint> _surfaceBucketIds = new(StringComparer.Ordinal)
+    {
+        [StandardSurfaceModule] = 0u,
+    };
     private readonly SlotMap<GeometryEntry> _geometries = new();
     private readonly SlotMap<MaterialEntry> _materials = new();
     private readonly SlotMap<InstanceEntry> _instances = new();
@@ -23,7 +32,6 @@ public sealed partial class World3DScene : IDisposable
     private readonly SlotMap<TextureEntry> _textures = new();
     private readonly List<Action> _retireOnSubmit = [];
     private readonly ConcurrentQueue<Action[]> _retired = new();
-    private ulong _shadowSceneRevision = 1;
     private bool _disposed;
 
     /// <summary>Creates an empty scene using the given rendering system.</summary>
@@ -36,23 +44,50 @@ public sealed partial class World3DScene : IDisposable
         _gpu = new GpuStore(system);
         ShaderCompiler compiler = system.Shaders.Compiler;
         compiler.RegisterVirtualModule("World3DOcclusionCommon", "World3DOcclusionCommon.slang", ReadWorldShader("World3DOcclusionCommon"));
-        compiler.RegisterVirtualModule("World3DShadowSample", "World3DShadowSample.slang", ReadWorldShader("World3DShadowSample"));
-        compiler.RegisterVirtualModule("World3DLightClusterCommon", "World3DLightClusterCommon.slang", ReadWorldShader("World3DLightClusterCommon"));
-        compiler.RegisterVirtualModule("World3DPointShadowSample", "World3DPointShadowSample.slang", ReadWorldShader("World3DPointShadowSample"));
+        compiler.RegisterVirtualModule("World3DAtmosphere", "World3DAtmosphere.slang", ReadWorldShader("World3DAtmosphere"));
         _gbufferPrograms = new GBufferPrograms(system);
-        _graph = new RenderGraph(system, new Extent2D(1, 1), "World3D")
-            .Use(new SyncNode(_gpu))
-            .Use(new ClearNode(this))
-            .Use(new GeometryPasses(this))
-            .Use(new ShadowPasses(this))
-            .Use(new FarShadowPasses(this))
-            .Use(new PointShadowPasses(this))
-            .Use(new LocalLightClusterPasses(this))
-            .Use(new LocalLightTelemetryPass(this))
-            .Use(new VolumetricCloudsPreNode(this))
-            .Use(new VoxelGiPasses(this));
-        AddLightingPipeline();
+        _rasterLighting = new RasterLightingPipeline(this);
+        _lightingPipeline = _rasterLighting;
+        _graph = new RenderGraph(system, new Extent2D(1, 1), "World3D");
+        BuildRenderGraph();
     }
+
+    /// <summary>Gets or sets the sun and sky settings used on the next full render frame.</summary>
+    public World3DLighting Lighting { get; set; } = new();
+
+    /// <summary>Gets the directional CSM, static far cascade, far heightfield, and RSM shadow configuration.</summary>
+    public World3DShadowSettings Shadows => _rasterLighting.Shadows;
+
+    /// <summary>Gets the shadow update, cache, and far-field status for the most recently recorded frame.</summary>
+    public World3DShadowStats LastRecordedShadows => _rasterLighting.LastRecordedShadows;
+
+    /// <summary>Gets the local point light shadow configuration.</summary>
+    public World3DPointShadowSettings PointShadows => _rasterLighting.PointShadows;
+
+    /// <summary>Gets the point shadow work and residency of the most recently recorded frame.</summary>
+    public World3DPointShadowStats LastRecordedPointShadows => _rasterLighting.LastRecordedPointShadows;
+
+    /// <summary>Gets the profiled CPU time in milliseconds for direct light selection, shadow scheduling, and cluster preparation.</summary>
+    public double LastRecordedLocalLightCpuMilliseconds => _rasterLighting.LastRecordedLocalLightCpuMilliseconds;
+
+    /// <summary>Gets the latest completed overflow sample without waiting for the GPU.</summary>
+    public World3DLocalLightClusterStats LastCompletedLocalLightClusters => _rasterLighting.LastCompletedLocalLightClusters;
+
+    /// <summary>Gets the RasterGI configuration backed by the sparse-brick voxel clipmap.</summary>
+    public World3DRasterGiSettings RasterGi => _rasterLighting.RasterGi;
+
+    /// <summary>Gets the latest recorded RasterGI status and last readback counters.</summary>
+    public World3DRasterGiStats LastRecordedRasterGi => _rasterLighting.LastRecordedRasterGi;
+
+    /// <summary>Gets or sets runtime settings for Hi-Z accelerated stochastic SSR.</summary>
+    public World3DSsrSettings Ssr
+    {
+        get => _rasterLighting.Ssr;
+        set => _rasterLighting.Ssr = value;
+    }
+
+    /// <summary>Gets the recorded SSR telemetry for the latest frame.</summary>
+    public World3DSsrStats LastRecordedSsr => _rasterLighting.LastRecordedSsr;
 
     /// <summary>Gets the upload budget for vertex and index data per recorded frame, rounded down to four bytes.</summary>
     public ulong GeometryUploadBudgetBytes { get; set; } = 16 * 1024 * 1024;
@@ -66,20 +101,68 @@ public sealed partial class World3DScene : IDisposable
     /// <summary>Gets the GPU occlusion culling configuration for this scene.</summary>
     public World3DOcclusionSettings Occlusion { get; } = new();
 
-    /// <summary>Gets the directional CSM, static far cascade, far heightfield, and RSM shadow configuration.</summary>
-    public World3DShadowSettings Shadows { get; } = new();
-
     /// <summary>Gets or sets the diagnostic visualization overlay for deferred lighting.</summary>
     public World3DLightingDebugView LightingDebugView { get; set; } = World3DLightingDebugView.None;
+
+    /// <summary>Requests a full non-blocking RasterGI clipmap re-voxelization and clears temporal history.</summary>
+    public void InvalidateRasterGi()
+    {
+        BeginEdit();
+        _rasterLighting.InvalidateRasterGi();
+    }
+
+    /// <summary>Synchronously reads the GPU RasterGI pool, allocation, fallback, and dispatch counters.</summary>
+    /// <param name="counters">Receives the counter snapshot when a submitted GPU RasterGI frame exists.</param>
+    /// <returns><see langword="true"/> if counters were read back from GPU memory.</returns>
+    public bool TryReadRasterGiCounters(out World3DRasterGiGpuCounters counters)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        counters = default;
+        if (_context == null || _context.IsDisposed || _context.CurrentFrameId != 0 || _system.ActiveBackend == GraphicsBackend.NoGPU)
+            return false;
+        ReconcileFrame();
+        return _rasterLighting.TryReadRasterGiCounters(out counters);
+    }
+
+    /// <summary>Replaces the host-streamed explicit far heightfield centered on the anchor cell.</summary>
+    /// <param name="width">Width of the height grid in texels.</param>
+    /// <param name="height">Height of the height grid in texels.</param>
+    /// <param name="worldCoverageMeters">Square world-space coverage in meters centered on the anchor cell.</param>
+    /// <param name="heights">Row-major height samples in meters (+Z up; values &lt;= -99999 mark empty cells).</param>
+    /// <param name="originAnchorCell">Optional anchor cell; defaults to (0, 0, 0) or active camera anchor.</param>
+    /// <returns>Whether the heightfield parameters were valid and staged for upload.</returns>
+    public bool TrySetFarHeightfield(int width, int height, float worldCoverageMeters, ReadOnlySpan<float> heights,
+        World3DCell? originAnchorCell = null)
+    {
+        BeginEdit();
+        return _rasterLighting.TrySetFarHeightfield(width, height, worldCoverageMeters, heights, originAnchorCell);
+    }
+
+    /// <summary>Streams a rectangular sub-region patch into the existing explicit far heightfield.</summary>
+    /// <param name="x">The left texel coordinate.</param>
+    /// <param name="y">The top texel coordinate.</param>
+    /// <param name="width">Patch width in texels.</param>
+    /// <param name="height">Patch height in texels.</param>
+    /// <param name="heights">Row-major patch height samples matching <paramref name="width"/> * <paramref name="height"/>.</param>
+    /// <returns>Whether an explicit far heightfield was initialized and the region bounds were valid.</returns>
+    public bool TryUpdateFarHeightfieldRegion(int x, int y, int width, int height, ReadOnlySpan<float> heights)
+    {
+        BeginEdit();
+        return _rasterLighting.TryUpdateFarHeightfieldRegion(x, y, width, height, heights);
+    }
+
+    /// <summary>Clears any host-streamed explicit far heightfield and forces a far pyramid rebuild when enabled.</summary>
+    public void ClearFarHeightfield()
+    {
+        BeginEdit();
+        _rasterLighting.ClearFarHeightfield();
+    }
 
     /// <summary>Gets the GBuffer submissions recorded in the most recent frame.</summary>
     public World3DDrawStats LastRecordedDraws { get; private set; }
 
     /// <summary>Gets the occlusion configuration and latest completed async GPU cull readback counters.</summary>
     public World3DOcclusionStats LastRecordedOcclusion { get; private set; }
-
-    /// <summary>Gets the shadow update, cache, and far-field status for the most recently recorded frame.</summary>
-    public World3DShadowStats LastRecordedShadows { get; private set; }
 
     /// <summary>Gets the number of logically live instances.</summary>
     public int InstanceCount => _instances.Count;
@@ -182,9 +265,9 @@ public sealed partial class World3DScene : IDisposable
         }
         MaterialRoute route = new(in description);
         MaterialRoute previousRoute = material.Route;
-        bool affectsVoxelGi = previousRoute.AlphaMode != World3DAlphaMode.Blend || route.AlphaMode != World3DAlphaMode.Blend;
-        bool changesPointDepth = affectsVoxelGi && ChangesPointShadowMaterial(previousRoute, route, material.Gpu, in gpu);
-        if (changesPointDepth)
+        MaterialGpu previousGpu = material.Gpu;
+        bool affectsOpaque = previousRoute.AlphaMode != World3DAlphaMode.Blend || route.AlphaMode != World3DAlphaMode.Blend;
+        if (affectsOpaque && ChangesPointShadowMaterial(previousRoute, route, in previousGpu, in gpu))
             InvalidateMotionSlots(material.Instances);
         if (previousRoute != route)
         {
@@ -193,19 +276,7 @@ public sealed partial class World3DScene : IDisposable
         }
         material.Gpu = gpu;
         _gpu.SetMaterial(handle.Slot, in gpu);
-        if (material.Instances.Count != 0)
-            MarkShadowSceneDirty();
-        if (affectsVoxelGi)
-        {
-            foreach (int slot in material.Instances)
-            {
-                InstanceEntry inst = _instances.GetLive(slot);
-                if (changesPointDepth)
-                    RefreshPointShadowCaster(slot, inst);
-                if (affectsVoxelGi && !inst.Description.Dynamic && inst.Description.AffectsGlobalIllumination)
-                    MarkVoxelGiSpatialDirty(inst.Spatial);
-            }
-        }
+        _lightingPipeline.OnMaterialUpdated(material, previousRoute, route, in previousGpu, in gpu);
         return true;
     }
 
@@ -393,15 +464,11 @@ public sealed partial class World3DScene : IDisposable
             !_instances.TryAdd(instance, out int slot, out uint generation))
             return false;
         LinkInstance(slot, instance);
-        AddPointShadowCaster(slot, instance);
         if (_submittedMotionView.HasValue)
             _motionChanges[slot] = null;
         _dirtyDrawInstances.Add(slot);
         _gpu.SetInstance(slot, in gpu);
-        MarkShadowSceneDirty();
-        if (!description.Dynamic && description.AffectsGlobalIllumination
-            && instance.Material.Route.AlphaMode != World3DAlphaMode.Blend)
-            MarkVoxelGiSpatialDirty(gpu.Spatial);
+        _lightingPipeline.OnInstanceAdded(slot, instance);
         handle = new WorldInstanceHandle(_id, slot, generation);
         return true;
     }
@@ -421,18 +488,11 @@ public sealed partial class World3DScene : IDisposable
         if (drawChanged)
             _dirtyDrawInstances.Add(handle.Slot);
         TrackMotionChange(handle.Slot, previous, instance, resetMotionHistory || drawChanged);
-        if (!previous.Description.Dynamic && previous.Description.AffectsGlobalIllumination
-            && previous.Material.Route.AlphaMode != World3DAlphaMode.Blend)
-            MarkVoxelGiSpatialDirty(previous.Spatial);
         UnlinkInstance(handle.Slot, previous, unlinkSector: true);
         _instances.SetLive(handle.Slot, instance);
         LinkInstance(handle.Slot, instance);
-        UpdatePointShadowCaster(handle.Slot, previous, instance);
         _gpu.SetInstance(handle.Slot, in gpu);
-        MarkShadowSceneDirty();
-        if (!description.Dynamic && description.AffectsGlobalIllumination
-            && instance.Material.Route.AlphaMode != World3DAlphaMode.Blend)
-            MarkVoxelGiSpatialDirty(gpu.Spatial);
+        _lightingPipeline.OnInstanceUpdated(handle.Slot, previous, instance);
         return true;
     }
 
@@ -475,14 +535,8 @@ public sealed partial class World3DScene : IDisposable
         _gbufferPrograms.Dispose();
         _drawLayout.Dispose();
         DisposeOcclusionResources();
-        DisposeShadowResources();
-        DisposeFarShadowResources();
-        DisposePointShadowResources();
-        DisposeLocalLightClusters();
-        DisposeLocalLightTelemetry();
+        _lightingPipeline.Dispose();
         DisposeVolumetricClouds();
-        DisposeVoxelGi();
-        DisposeSsr();
         DisposeForwardPasses();
         _selection?.Dispose();
         _phase2Selection?.Dispose();
@@ -563,7 +617,18 @@ public sealed partial class World3DScene : IDisposable
         return true;
     }
 
-    private void MarkShadowSceneDirty() => ++_shadowSceneRevision;
+    private uint ResolveSurfaceBucket(string? surfaceModule)
+    {
+        string module = string.IsNullOrEmpty(surfaceModule) ? StandardSurfaceModule : surfaceModule;
+        if (_surfaceBucketIds.TryGetValue(module, out uint bucket))
+            return bucket;
+        if (_surfaceBucketModules.Count >= 256)
+            throw new InvalidOperationException("World3D scenes support at most 256 distinct ISurface modules.");
+        bucket = (uint)_surfaceBucketModules.Count;
+        _surfaceBucketModules.Add(module);
+        _surfaceBucketIds.Add(module, bucket);
+        return bucket;
+    }
 
     private static void LinkInstance(int slot, InstanceEntry instance)
     {
@@ -582,16 +647,12 @@ public sealed partial class World3DScene : IDisposable
 
     private void RemoveInstance(int slot, InstanceEntry instance, bool unlinkSector)
     {
-        if (!instance.Description.Dynamic && instance.Description.AffectsGlobalIllumination
-            && instance.Material.Route.AlphaMode != World3DAlphaMode.Blend)
-            MarkVoxelGiSpatialDirty(instance.Spatial);
-        RemovePointShadowCaster(slot, instance);
+        _lightingPipeline.OnInstanceRemoved(slot, instance);
         UnlinkInstance(slot, instance, unlinkSector);
         _instances.Remove(slot);
         _motionChanges.Remove(slot);
         _dirtyDrawInstances.Add(slot);
         _gpu.SetInstance(slot, default);
-        MarkShadowSceneDirty();
         _retireOnSubmit.Add(() => _instances.Reclaim(slot));
     }
 
@@ -622,7 +683,7 @@ public sealed partial class World3DScene : IDisposable
         };
         if (sampler == null)
             return false;
-        string moduleKey = string.IsNullOrEmpty(desc.SurfaceModule) ? StandardVoxelSurfaceModule : desc.SurfaceModule;
+        string moduleKey = string.IsNullOrEmpty(desc.SurfaceModule) ? StandardSurfaceModule : desc.SurfaceModule;
         if (!_surfaceBucketIds.ContainsKey(moduleKey) && _surfaceBucketModules.Count >= 256)
             return false;
         uint surfaceBucket = ResolveSurfaceBucket(moduleKey);

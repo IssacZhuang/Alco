@@ -9,7 +9,7 @@ public sealed partial class TestWorld3DPhase3
 {
     /// <summary>Checks normal-map contrast, temporal stability and flat-wall brightness under indirect light at both trace resolutions.</summary>
     [Test, NonParallelizable, Category("AlcoGpu"), Category("VulkanCompact")]
-    public void VulkanCompactVoxelGiRetainsResolvableNormalMapContrast()
+    public void VulkanCompactRasterGiRetainsResolvableNormalMapContrast()
     {
         const int size = 100, period = 10;
         const int left = 10, right = 90, patternTop = 30, patternBottom = 90;
@@ -18,10 +18,10 @@ public sealed partial class TestWorld3DPhase3
         Assert.That(harness.System.ActiveBackend, Is.EqualTo(GraphicsBackend.VulkanCompact));
         World3DScene scene = harness.Scene;
         scene.Occlusion.Enabled = scene.Shadows.Enabled = false;
-        scene.VoxelGi.Resolution = 32;
-        scene.VoxelGi.StaticBrickPoolCapacity = 256;
-        scene.VoxelGi.DynamicLevelCount = 0;
-        scene.VoxelGi.IndirectSpecularIntensity = 0;
+        scene.RasterGi.Resolution = 32;
+        scene.RasterGi.StaticBrickPoolCapacity = 256;
+        scene.RasterGi.DynamicLevelCount = 0;
+        scene.RasterGi.IndirectSpecularIntensity = 0;
 
         // Constant bright upper hemisphere, black ground. No sun, local lights, emitter, or voxelized blocker.
         World3DLighting sky = new()
@@ -74,11 +74,11 @@ public sealed partial class TestWorld3DPhase3
 
         (double Flat, double PatternMean, double Contrast)[] Measure(bool halfResolution, out double deltaRms)
         {
-            scene.VoxelGi.HalfResolutionTrace = halfResolution;
+            scene.RasterGi.HalfResolutionTrace = halfResolution;
             scene.Lighting = sky;
             // Exposure drift from reapplying a normal gain to history can take several phase cycles to appear.
             for (int i = 0; i < 32; i++) harness.SubmitFrame(output, camera);
-            Assert.That(scene.LastRecordedVoxelGi.Enabled, Is.True);
+            Assert.That(scene.LastRecordedRasterGi.Enabled, Is.True);
             var result = new (double Flat, double PatternMean, double Contrast)[4];
             byte[]? previous = null;
             double sumSquared = 0;

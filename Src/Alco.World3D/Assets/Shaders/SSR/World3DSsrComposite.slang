@@ -26,7 +26,7 @@ public struct SsrCompositeRoot
     public float MaxRoughness;
     public float GiSpecularScale;
     public uint GiSpecularValid;
-    public uint DisableVoxelFallback;
+    public uint DisableGiFallback;
 };
 
 float ssrLuma(float3 c)
@@ -193,7 +193,7 @@ public void csMain(uint3 id : SV_DispatchThreadID)
 
     float3 ssrContrib = ssr.rgb * envBrdf * mat.z * root.Intensity * conf;
     float3 replaceGi = float3(0.0);
-    if (root.DisableVoxelFallback == 0u && root.GiSpecularValid != 0u && root.GiSpecularTex.index != 0u)
+    if (root.DisableGiFallback == 0u && root.GiSpecularValid != 0u && root.GiSpecularTex.index != 0u)
     {
         float3 giSpec = gpu_texture<Texture2D<float4>>(root.GiSpecularTex.index).Load(int3(id.xy, 0)).rgb;
         replaceGi = giSpec * root.GiSpecularScale * envBrdf * mat.z * conf;

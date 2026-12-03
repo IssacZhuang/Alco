@@ -673,7 +673,7 @@ public sealed class TestWorld3DPhase1
                 Scene = new World3DScene(System);
                 Scene.Occlusion.Enabled = false;
                 Scene.Shadows.Enabled = false;
-                Scene.VoxelGi.Enabled = false;
+                Scene.RasterGi.Enabled = false;
                 Scene.Forward.Enabled = false;
                 Scene.VolumetricClouds.Enabled = false;
                 Scene.VolumetricLight.Enabled = false;

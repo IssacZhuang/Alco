@@ -44,7 +44,7 @@ public sealed class World3DFarShadowSettings
     public int StaticFarRefreshIntervalFrames { get; set; } = 60;
 }
 
-/// <summary>Configures the Reflective Shadow Map pass feeding Phase 3 VoxelGI injection and sun bounce.</summary>
+/// <summary>Configures the Reflective Shadow Map pass feeding RasterGI injection and sun bounce.</summary>
 public sealed class World3DRsmSettings
 {
     /// <summary>Gets or sets whether the RSM pass executes.</summary>
@@ -111,13 +111,13 @@ public enum World3DLightingDebugView
     HiZMip0 = 5,
     /// <summary>Visualizes the optional RSM radiant flux target when RSM is enabled.</summary>
     RsmFlux = 6,
-    /// <summary>Visualizes resolved VoxelGI indirect diffuse irradiance.</summary>
+    /// <summary>Visualizes resolved RasterGI indirect diffuse irradiance.</summary>
     GiDiffuse = 7,
-    /// <summary>Visualizes resolved VoxelGI indirect glossy specular radiance.</summary>
+    /// <summary>Visualizes resolved RasterGI indirect glossy specular radiance.</summary>
     GiSpecular = 8,
-    /// <summary>Visualizes resolved VoxelGI directional ambient visibility.</summary>
+    /// <summary>Visualizes resolved RasterGI directional ambient visibility.</summary>
     GiVisibility = 9,
-    /// <summary>Visualizes raw noisy VoxelGI diffuse trace output prior to spatial demosaic.</summary>
+    /// <summary>Visualizes raw noisy RasterGI diffuse trace output prior to spatial demosaic.</summary>
     GiRawDiffuseTrace = 10,
     /// <summary>Visualizes volumetric cloud column opacity and cloud shadow density.</summary>
     CloudOpacity = 11,

@@ -7,7 +7,7 @@ using NUnit.Framework;
 
 namespace Alco.World3D.Test;
 
-/// <summary>Exercises Phase 3 zero-CPU-BVH GPU-driven VoxelGI: clipmap math, shaders, Cornell bounce, custom surfaces, dynamic geo, RSM/lights, 500 km stability, and fly stress.</summary>
+/// <summary>Exercises Phase 3 zero-CPU-BVH GPU-driven RasterGI: clipmap math, shaders, Cornell bounce, custom surfaces, dynamic geo, RSM/lights, 500 km stability, and fly stress.</summary>
 [TestFixture]
 public sealed partial class TestWorld3DPhase3
 {
@@ -77,9 +77,9 @@ public sealed partial class TestWorld3DPhase3
             "World3DVoxelMip",
             "World3DVoxelMipChain",
             "World3DVoxelPropagate",
-            "World3DVoxelTrace",
-            "World3DVoxelDemosaic",
-            "World3DVoxelUpsample",
+            "World3DRasterGiTrace",
+            "World3DRasterGiDemosaic",
+            "World3DRasterGiUpsample",
         ];
         foreach (string module in modules)
         {
@@ -113,9 +113,9 @@ public sealed partial class TestWorld3DPhase3
             ("World3DVoxelMip", 24),
             ("World3DVoxelMipChain", 32),
             ("World3DVoxelPropagate", 88),
-            ("World3DVoxelTrace", 64),
-            ("World3DVoxelDemosaic", 84),
-            ("World3DVoxelUpsample", 88),
+            ("World3DRasterGiTrace", 64),
+            ("World3DRasterGiDemosaic", 84),
+            ("World3DRasterGiUpsample", 88),
         ];
         foreach ((string module, uint rootBytes) in kernels)
             Assert.That(compiler.Compile(module, ShaderPipelineKind.Compute).Reflection.Root?.SizeBytes, Is.EqualTo(rootBytes), module);
@@ -189,12 +189,12 @@ public sealed partial class TestWorld3DPhase3
         using Texture output = harness.CreateOutput(192, 192);
         World3DScene scene = harness.Scene;
         scene.Shadows.Enabled = false;
-        scene.VoxelGi.Resolution = 64;
-        scene.VoxelGi.BaseVoxelSize = 0.5f;
-        scene.VoxelGi.StaticBrickPoolCapacity = 1024;
-        scene.VoxelGi.DynamicBrickPoolCapacity = 256;
-        scene.VoxelGi.StaticBrickBudgets = [256, 128, 64, 64];
-        scene.VoxelGi.BootstrapFullVolumeOnReset = false;
+        scene.RasterGi.Resolution = 64;
+        scene.RasterGi.BaseVoxelSize = 0.5f;
+        scene.RasterGi.StaticBrickPoolCapacity = 1024;
+        scene.RasterGi.DynamicBrickPoolCapacity = 256;
+        scene.RasterGi.StaticBrickBudgets = [256, 128, 64, 64];
+        scene.RasterGi.BootstrapFullVolumeOnReset = false;
 
         Assert.That(scene.TryAttachSector(out WorldSectorHandle sector), Is.True);
         Assert.That(scene.TryRegisterGeometry(s_boxMin, s_boxMax, out WorldGeometryHandle boxGeom), Is.True);
@@ -210,7 +210,7 @@ public sealed partial class TestWorld3DPhase3
         for (int f = 0; f < 6; ++f)
             harness.SubmitFrame(output, LookAt(new Vector3(-6f + f * 3.5f, 0f, 3f), new Vector3(f * 3.5f + 4f, 0f, 0f)));
 
-        Assert.That(scene.TryReadVoxelGiCounters(out World3DVoxelGiGpuCounters initialCounters), Is.True);
+        Assert.That(scene.TryReadRasterGiCounters(out World3DRasterGiGpuCounters initialCounters), Is.True);
         Assert.That(initialCounters.StaticUsedBricks, Is.GreaterThan(0u));
         Assert.That(initialCounters.StaticUsedBricks, Is.LessThan(512u), "Empty sky bricks must be reclaimed to freelist.");
         Assert.That(initialCounters.StaticFallbackBricks, Is.EqualTo(0u));
@@ -224,7 +224,7 @@ public sealed partial class TestWorld3DPhase3
         for (int f = 0; f < 16; ++f)
         {
             harness.SubmitFrame(output, LookAt(new Vector3(f * 3.0f, 0f, 3f), new Vector3(f * 3.0f + 8f, 0f, 0f)));
-            Assert.That(scene.TryReadVoxelGiCounters(out World3DVoxelGiGpuCounters c), Is.True);
+            Assert.That(scene.TryReadRasterGiCounters(out World3DRasterGiGpuCounters c), Is.True);
             totalReclaimed += c.StaticReclaimedThisFrame;
             Assert.That(c.StaticFallbackBricks, Is.EqualTo(0u));
             Assert.That(c.StaticUsedBricks, Is.LessThan(512u));
@@ -248,28 +248,28 @@ public sealed partial class TestWorld3DPhase3
         using Texture outHalfRes = harness.CreateOutput(size, size);
 
         World3DScene scene = harness.Scene;
-        Assert.That(scene.VoxelGi.HalfResolutionTrace, Is.True, "VoxelGI should default to half-resolution tracing.");
-        scene.VoxelGi.HalfResolutionTrace = false;
+        Assert.That(scene.RasterGi.HalfResolutionTrace, Is.True, "RasterGI should default to half-resolution tracing.");
+        scene.RasterGi.HalfResolutionTrace = false;
         scene.Shadows.Enabled = false;
         scene.Lighting = scene.Lighting with { SunIntensity = 0f, SkyExposure = 0f, AmbientFloor = 0f };
-        scene.VoxelGi.Resolution = 64;
-        scene.VoxelGi.BaseVoxelSize = 0.25f;
-        scene.VoxelGi.StaticBrickPoolCapacity = 2048;
-        scene.VoxelGi.DynamicBrickPoolCapacity = 512;
-        scene.VoxelGi.BootstrapFullVolumeOnReset = true;
-        scene.VoxelGi.IndirectDiffuseIntensity = 1.5f;
+        scene.RasterGi.Resolution = 64;
+        scene.RasterGi.BaseVoxelSize = 0.25f;
+        scene.RasterGi.StaticBrickPoolCapacity = 2048;
+        scene.RasterGi.DynamicBrickPoolCapacity = 512;
+        scene.RasterGi.BootstrapFullVolumeOnReset = true;
+        scene.RasterGi.IndirectDiffuseIntensity = 1.5f;
 
         BuildCornellScene(scene, Vector3.Zero, includeInteriorCrate: true);
         World3DCamera cam = LookAt(new Vector3(-2.6f, 0f, 2.2f), new Vector3(2.0f, 0f, 1.8f));
 
         // 1. GI disabled reference: shadowed dark interior without emissive GI bounce.
-        scene.VoxelGi.Enabled = false;
+        scene.RasterGi.Enabled = false;
         harness.SubmitFrame(outGiOff, cam);
         byte[] giOffPx = ReadPixels(harness.System, outGiOff, size);
 
         // 2. GI enabled (multi-bounce): settle 3 frames for temporal accumulation.
-        scene.VoxelGi.Enabled = true;
-        scene.VoxelGi.PropagationDecay = 0.9f;
+        scene.RasterGi.Enabled = true;
+        scene.RasterGi.PropagationDecay = 0.9f;
         for (int i = 0; i < 3; ++i)
             harness.SubmitFrame(outGiOn, cam);
         byte[] giOnPx = ReadPixels(harness.System, outGiOn, size);
@@ -286,7 +286,7 @@ public sealed partial class TestWorld3DPhase3
         Assert.That(rightR, Is.GreaterThan(rightG + 8.0), "Right white region next to red wall must show red bounce.");
 
         // 3. Compare single-bounce (decay = 0) vs multi-bounce (decay = 0.9).
-        scene.VoxelGi.PropagationDecay = 0f;
+        scene.RasterGi.PropagationDecay = 0f;
         for (int i = 0; i < 3; ++i)
             harness.SubmitFrame(outNoBounce, cam);
         byte[] noBouncePx = ReadPixels(harness.System, outNoBounce, size);
@@ -294,7 +294,7 @@ public sealed partial class TestWorld3DPhase3
         Assert.That(avgFloorOn, Is.GreaterThan(avgNoBounce + 1.0), "Multi-bounce propagation must increase indirect illumination.");
 
         // 4. Verify GI debug views produce non-trivial output.
-        scene.VoxelGi.PropagationDecay = 0.9f;
+        scene.RasterGi.PropagationDecay = 0.9f;
         scene.LightingDebugView = World3DLightingDebugView.GiDiffuse;
         harness.SubmitFrame(outDbgDiff, cam);
         scene.LightingDebugView = World3DLightingDebugView.GiSpecular;
@@ -311,16 +311,16 @@ public sealed partial class TestWorld3DPhase3
 
         // 5. Verify opt-in half-resolution tracing and runtime toggling back to full resolution.
         scene.LightingDebugView = World3DLightingDebugView.None;
-        scene.VoxelGi.HalfResolutionTrace = true;
+        scene.RasterGi.HalfResolutionTrace = true;
         for (int i = 0; i < 3; ++i)
             harness.SubmitFrame(outHalfRes, cam);
         double avgFloorHalf = AverageRegionLuma(ReadPixels(harness.System, outHalfRes, size), size, size / 2 - 12, size / 2 + 12, (int)(size * 0.72), (int)(size * 0.85));
-        Assert.That(avgFloorHalf, Is.GreaterThan(avgFloorOff + 18.0), "Opt-in half-res VoxelGI must still illuminate shaded Cornell floor.");
+        Assert.That(avgFloorHalf, Is.GreaterThan(avgFloorOff + 18.0), "Opt-in half-res RasterGI must still illuminate shaded Cornell floor.");
 
-        scene.VoxelGi.HalfResolutionTrace = false;
+        scene.RasterGi.HalfResolutionTrace = false;
         harness.SubmitFrame(outGiOn, cam);
         double avgFloorFullBack = AverageRegionLuma(ReadPixels(harness.System, outGiOn, size), size, size / 2 - 12, size / 2 + 12, (int)(size * 0.72), (int)(size * 0.85));
-        Assert.That(avgFloorFullBack, Is.GreaterThan(avgFloorOff + 18.0), "Toggling back to full-res VoxelGI must continue illuminating shaded Cornell floor.");
+        Assert.That(avgFloorFullBack, Is.GreaterThan(avgFloorOff + 18.0), "Toggling back to full-res RasterGI must continue illuminating shaded Cornell floor.");
     }
 
     /// <summary>Checks that a sub-voxel emitter does not get brighter when sampled from a coarser cascade.</summary>
@@ -335,10 +335,10 @@ public sealed partial class TestWorld3DPhase3
         scene.Shadows.Enabled = false;
         scene.Lighting = scene.Lighting with { SunIntensity = 0f, SkyExposure = 0f, AmbientFloor = 0f, NightFloor = 0f };
         scene.LightingDebugView = World3DLightingDebugView.GiDiffuse;
-        scene.VoxelGi.Resolution = 64;
-        scene.VoxelGi.StaticBrickPoolCapacity = 512;
-        scene.VoxelGi.DynamicBrickPoolCapacity = 128;
-        scene.VoxelGi.BootstrapFullVolumeOnReset = true;
+        scene.RasterGi.Resolution = 64;
+        scene.RasterGi.StaticBrickPoolCapacity = 512;
+        scene.RasterGi.DynamicBrickPoolCapacity = 128;
+        scene.RasterGi.BootstrapFullVolumeOnReset = true;
 
         Assert.That(scene.TryAttachSector(out WorldSectorHandle sector), Is.True);
         Assert.That(scene.TryRegisterGeometry(s_boxMin, s_boxMax, out WorldGeometryHandle geometry), Is.True);
@@ -391,13 +391,13 @@ public sealed partial class TestWorld3DPhase3
         World3DScene scene = harness.Scene;
         scene.Shadows.Enabled = false;
         scene.Lighting = scene.Lighting with { SunIntensity = 0f, SkyExposure = 0f, AmbientFloor = 0f };
-        scene.VoxelGi.Resolution = 64;
-        scene.VoxelGi.BaseVoxelSize = 0.25f;
-        scene.VoxelGi.StaticBrickPoolCapacity = 2048;
-        scene.VoxelGi.DynamicBrickPoolCapacity = 512;
-        scene.VoxelGi.BootstrapFullVolumeOnReset = true;
-        scene.VoxelGi.IndirectDiffuseIntensity = 2.0f;
-        scene.VoxelGi.TemporalBlendSpeed = 20f;
+        scene.RasterGi.Resolution = 64;
+        scene.RasterGi.BaseVoxelSize = 0.25f;
+        scene.RasterGi.StaticBrickPoolCapacity = 2048;
+        scene.RasterGi.DynamicBrickPoolCapacity = 512;
+        scene.RasterGi.BootstrapFullVolumeOnReset = true;
+        scene.RasterGi.IndirectDiffuseIntensity = 2.0f;
+        scene.RasterGi.TemporalBlendSpeed = 20f;
 
         harness.System.Shaders.Compiler.RegisterVirtualModule(CustomSurfaceModule, CustomSurfaceModule + ".slang", CustomSurfaceSource);
 
@@ -421,7 +421,7 @@ public sealed partial class TestWorld3DPhase3
         for (int i = 0; i < 4; ++i)
             harness.SubmitFrame(outLeft, cam);
 
-        Assert.That(scene.TryReadVoxelGiCounters(out World3DVoxelGiGpuCounters dynCounters), Is.True);
+        Assert.That(scene.TryReadRasterGiCounters(out World3DRasterGiGpuCounters dynCounters), Is.True);
         Assert.That(dynCounters.DynamicUsedBricks, Is.GreaterThan(0u));
         byte[] pxLeft = ReadPixels(harness.System, outLeft, size);
 
@@ -451,7 +451,7 @@ public sealed partial class TestWorld3DPhase3
     [NonParallelizable]
     [Category("AlcoGpu")]
     [Category("VulkanCompact")]
-    public void VulkanCompactVoxelGiHistoryFollowsTheMovingOccluderButNotTheRevealedWall(bool halfResolution)
+    public void VulkanCompactRasterGiHistoryFollowsTheMovingOccluderButNotTheRevealedWall(bool halfResolution)
     {
         const int size = 96, oldX = 24, newX = 72, staticX = 41;
         using SceneHarness harness = new(GraphicsBackend.VulkanCompact);
@@ -461,12 +461,12 @@ public sealed partial class TestWorld3DPhase3
         scene.Occlusion.Enabled = false;
         scene.Shadows.Enabled = false;
         scene.LightingDebugView = World3DLightingDebugView.GiDiffuse;
-        scene.VoxelGi.Resolution = 32;
-        scene.VoxelGi.StaticBrickPoolCapacity = 256;
-        scene.VoxelGi.DynamicLevelCount = 0;
-        scene.VoxelGi.HalfResolutionTrace = halfResolution;
-        scene.VoxelGi.TemporalBlendSpeed = 0.25f;
-        scene.VoxelGi.IndirectDiffuseIntensity = 16f;
+        scene.RasterGi.Resolution = 32;
+        scene.RasterGi.StaticBrickPoolCapacity = 256;
+        scene.RasterGi.DynamicLevelCount = 0;
+        scene.RasterGi.HalfResolutionTrace = halfResolution;
+        scene.RasterGi.TemporalBlendSpeed = 0.25f;
+        scene.RasterGi.IndirectDiffuseIntensity = 16f;
         scene.Lighting = new World3DLighting
         {
             AmbientFloor = 0.0625f, SkyExposure = 0f, SunIntensity = 0f, StarIntensity = 0f, SunDiscBrightness = 0f,
@@ -519,7 +519,7 @@ public sealed partial class TestWorld3DPhase3
 
         // Both viewports trace at 48x48, but the 95x95 history cannot be reprojected into a 96x96 viewport.
         using Texture oddOutput = harness.CreateOutput(size - 1, size - 1);
-        scene.VoxelGi.HalfResolutionTrace = true;
+        scene.RasterGi.HalfResolutionTrace = true;
         scene.Lighting = scene.Lighting with { AmbientFloor = 0.0625f };
         Assert.That(Probe(Capture(oddOutput), staticX, size - 1), Is.GreaterThan(30), "Seed half-resolution history on the wall.");
         scene.Lighting = scene.Lighting with { AmbientFloor = 0f };
@@ -548,11 +548,11 @@ public sealed partial class TestWorld3DPhase3
         using Texture outWithPoint = harness.CreateOutput(size, size);
 
         World3DScene scene = harness.Scene;
-        scene.VoxelGi.Resolution = 64;
-        scene.VoxelGi.BaseVoxelSize = 0.25f;
-        scene.VoxelGi.StaticBrickPoolCapacity = 2048;
-        scene.VoxelGi.DynamicBrickPoolCapacity = 512;
-        scene.VoxelGi.BootstrapFullVolumeOnReset = true;
+        scene.RasterGi.Resolution = 64;
+        scene.RasterGi.BaseVoxelSize = 0.25f;
+        scene.RasterGi.StaticBrickPoolCapacity = 2048;
+        scene.RasterGi.DynamicBrickPoolCapacity = 512;
+        scene.RasterGi.BootstrapFullVolumeOnReset = true;
         scene.Shadows.Enabled = true;
         scene.Shadows.CascadeResolution = 512;
 
@@ -610,7 +610,7 @@ public sealed partial class TestWorld3DPhase3
         Assert.That(litLuma, Is.GreaterThan(darkLuma + 25.0), "Point light must illuminate scene directly and through GI bounce.");
     }
 
-    /// <summary>Verifies identical VoxelGI radiance output at origin and 500 km world coordinates.</summary>
+    /// <summary>Verifies identical RasterGI radiance output at origin and 500 km world coordinates.</summary>
     [Test]
     public void VulkanGpu500KmConsistency_MatchesOriginCornellGi()
     {
@@ -655,12 +655,12 @@ public sealed partial class TestWorld3DPhase3
         {
             s.Shadows.Enabled = false;
             s.Lighting = s.Lighting with { SunIntensity = 0f, SkyExposure = 0f, AmbientFloor = 0f };
-            s.VoxelGi.Resolution = 64;
-            s.VoxelGi.BaseVoxelSize = 0.25f;
-            s.VoxelGi.StaticBrickPoolCapacity = 2048;
-            s.VoxelGi.DynamicBrickPoolCapacity = 512;
-            s.VoxelGi.BootstrapFullVolumeOnReset = true;
-            s.VoxelGi.IndirectDiffuseIntensity = 1.5f;
+            s.RasterGi.Resolution = 64;
+            s.RasterGi.BaseVoxelSize = 0.25f;
+            s.RasterGi.StaticBrickPoolCapacity = 2048;
+            s.RasterGi.DynamicBrickPoolCapacity = 512;
+            s.RasterGi.BootstrapFullVolumeOnReset = true;
+            s.RasterGi.IndirectDiffuseIntensity = 1.5f;
             BuildCornellScene(s, o, includeInteriorCrate: false);
         }
     }
@@ -673,12 +673,12 @@ public sealed partial class TestWorld3DPhase3
         using Texture output = harness.CreateOutput(256, 256);
         World3DScene scene = harness.Scene;
         scene.Shadows.Enabled = false;
-        scene.VoxelGi.Resolution = 64;
-        scene.VoxelGi.BaseVoxelSize = 0.5f;
-        scene.VoxelGi.StaticBrickPoolCapacity = 2048;
-        scene.VoxelGi.DynamicBrickPoolCapacity = 256;
-        scene.VoxelGi.StaticBrickBudgets = [512, 256, 128, 128];
-        scene.VoxelGi.BootstrapFullVolumeOnReset = false;
+        scene.RasterGi.Resolution = 64;
+        scene.RasterGi.BaseVoxelSize = 0.5f;
+        scene.RasterGi.StaticBrickPoolCapacity = 2048;
+        scene.RasterGi.DynamicBrickPoolCapacity = 256;
+        scene.RasterGi.StaticBrickBudgets = [512, 256, 128, 128];
+        scene.RasterGi.BootstrapFullVolumeOnReset = false;
 
         Assert.That(scene.TryAttachSector(out WorldSectorHandle sector), Is.True);
         Assert.That(scene.TryRegisterGeometry(s_boxMin, s_boxMax, out WorldGeometryHandle geom), Is.True);
@@ -706,7 +706,7 @@ public sealed partial class TestWorld3DPhase3
                 msSamples.Add(elapsedMs);
         }
 
-        Assert.That(scene.TryReadVoxelGiCounters(out World3DVoxelGiGpuCounters counters), Is.True);
+        Assert.That(scene.TryReadRasterGiCounters(out World3DRasterGiGpuCounters counters), Is.True);
         Assert.That(counters.StaticFallbackBricks, Is.EqualTo(0u));
 
         msSamples.Sort();
@@ -728,11 +728,11 @@ public sealed partial class TestWorld3DPhase3
         World3DScene scene = harness.Scene;
         scene.Shadows.Enabled = false;
         scene.Lighting = scene.Lighting with { SunIntensity = 0f, SkyExposure = 1.0f, AmbientFloor = 0.25f };
-        scene.VoxelGi.Resolution = 64;
-        scene.VoxelGi.BaseVoxelSize = 0.25f;
-        scene.VoxelGi.StaticBrickPoolCapacity = 2048;
-        scene.VoxelGi.DynamicBrickPoolCapacity = 256;
-        scene.VoxelGi.BootstrapFullVolumeOnReset = true;
+        scene.RasterGi.Resolution = 64;
+        scene.RasterGi.BaseVoxelSize = 0.25f;
+        scene.RasterGi.StaticBrickPoolCapacity = 2048;
+        scene.RasterGi.DynamicBrickPoolCapacity = 256;
+        scene.RasterGi.BootstrapFullVolumeOnReset = true;
 
         Assert.That(scene.TryAttachSector(out WorldSectorHandle sector), Is.True);
         Assert.That(scene.TryRegisterGeometry(s_boxMin, s_boxMax, out WorldGeometryHandle boxGeom), Is.True);

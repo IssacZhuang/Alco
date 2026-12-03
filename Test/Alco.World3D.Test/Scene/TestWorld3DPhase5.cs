@@ -10,7 +10,7 @@ namespace Alco.World3D.Test;
 
 /// <summary>
 /// Phase 5 acceptance tests: external texture ownership, <see cref="World3DSceneAssets"/> end-to-end asset loading,
-/// custom disk <c>ISurface</c> composition, LOD switching, material hot-reload, distant sector VoxelGI isolation,
+/// custom disk <c>ISurface</c> composition, LOD switching, material hot-reload, distant sector RasterGI isolation,
 /// and multi-kilometer streaming churn zero-leak verification.
 /// </summary>
 [TestFixture]
@@ -216,18 +216,18 @@ public sealed class TestWorld3DPhase5
     }
 
     /// <summary>
-    /// Verifies that attaching/detaching distant sectors or >48 local static GI instances does not force a global VoxelGI reset.
+    /// Verifies that attaching/detaching distant sectors or >48 local static GI instances does not force a global RasterGI reset.
     /// </summary>
     [Test]
     [NonParallelizable]
     [Category("AlcoGpu")]
     [Category("VulkanCompact")]
-    public void VulkanCompactDistantSectorStreaming_DoesNotResetVoxelGiClipmap()
+    public void VulkanCompactDistantSectorStreaming_DoesNotResetRasterGiClipmap()
     {
         using Phase5Harness harness = new(GraphicsBackend.VulkanCompact, assetsRoot: null);
         using Texture output = harness.CreateOutput();
         World3DScene scene = harness.Scene;
-        scene.VoxelGi.Enabled = true;
+        scene.RasterGi.Enabled = true;
 
         World3DCamera camera = new(new World3DPosition(120_000.0, -80_000.0, 10.0), Quaternion.Identity, MathF.PI / 2, 0.125f);
         Assert.That(scene.TryRegisterGeometry(new Vector3(-2f), new Vector3(2f), out WorldGeometryHandle boxGeom), Is.True);
@@ -237,10 +237,10 @@ public sealed class TestWorld3DPhase5
         Assert.That(scene.TryAddInstance(new World3DInstanceDesc(nearSector, boxGeom, mat,
             new World3DTransform(new World3DPosition(120_008.0, -80_000.0, 8.0), Quaternion.Identity, Vector3.One)), out _), Is.True);
 
-        // Commit initial VoxelGI clipmap cascades.
+        // Commit initial RasterGI clipmap cascades.
         harness.SubmitFrame(output, camera);
         harness.SubmitFrame(output, camera);
-        Assert.That(scene.LastRecordedVoxelGi.ResetCascadeMask, Is.Zero, "Steady camera after commit must have zero resets.");
+        Assert.That(scene.LastRecordedRasterGi.ResetCascadeMask, Is.Zero, "Steady camera after commit must have zero resets.");
 
         // Add a distant sector 600 m away (> Cascade 3 +/-128m range) with 80 static GI instances (> 48).
         Assert.That(scene.TryAttachSector(out WorldSectorHandle farSector), Is.True);
@@ -254,14 +254,14 @@ public sealed class TestWorld3DPhase5
         harness.SubmitFrame(output, camera);
         Assert.Multiple(() =>
         {
-            Assert.That(scene.LastRecordedVoxelGi.ResetCascadeMask, Is.Zero,
-                "Attaching >48 static instances outside VoxelGI range must NOT wipe clipmap cascades.");
-            Assert.That(scene.LastRecordedVoxelGi.EvictedStaticBricksThisFrame, Is.Zero);
+            Assert.That(scene.LastRecordedRasterGi.ResetCascadeMask, Is.Zero,
+                "Attaching >48 static instances outside RasterGI range must NOT wipe clipmap cascades.");
+            Assert.That(scene.LastRecordedRasterGi.EvictedStaticBricksThisFrame, Is.Zero);
         });
 
         Assert.That(scene.TryDetachSector(farSector), Is.True);
         harness.SubmitFrame(output, camera);
-        Assert.That(scene.LastRecordedVoxelGi.ResetCascadeMask, Is.Zero,
+        Assert.That(scene.LastRecordedRasterGi.ResetCascadeMask, Is.Zero,
             "Detaching distant sector must NOT wipe clipmap cascades.");
 
         // Add 60 in-range static instances (exceeds 48 cap -> should merge dirty bounds rather than reset all cascades).
@@ -273,7 +273,7 @@ public sealed class TestWorld3DPhase5
             Assert.That(scene.TryAddInstance(new World3DInstanceDesc(denseLocalSector, boxGeom, mat, xform), out _), Is.True);
         }
         harness.SubmitFrame(output, camera);
-        Assert.That(scene.LastRecordedVoxelGi.ResetCascadeMask, Is.Zero,
+        Assert.That(scene.LastRecordedRasterGi.ResetCascadeMask, Is.Zero,
             "Overflowing >48 local dirty bounds should merge cleanly without forcing a global cascade reset.");
     }
 
@@ -315,7 +315,7 @@ public sealed class TestWorld3DPhase5
             scene.Occlusion.Enabled = true;
             scene.Occlusion.TwoPhase = true;
             scene.Shadows.Enabled = true;
-            scene.VoxelGi.Enabled = true;
+            scene.RasterGi.Enabled = true;
             scene.Forward.Enabled = true;
             scene.Ssr.Enabled = true;
 
@@ -608,7 +608,7 @@ public sealed class TestWorld3DPhase5
                 Scene = scene = new World3DScene(system);
                 scene.Occlusion.Enabled = false;
                 scene.Shadows.Enabled = false;
-                scene.VoxelGi.Enabled = false;
+                scene.RasterGi.Enabled = false;
                 scene.Forward.Enabled = false;
                 scene.VolumetricClouds.Enabled = false;
                 scene.VolumetricLight.Enabled = false;

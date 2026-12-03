@@ -1,6 +1,6 @@
-using System.Diagnostics;
 using System.Numerics;
 using Alco.Graphics;
+using Alco.Rendering;
 using GpuBuffer = Alco.Graphics.Buffer;
 
 namespace Alco.World3D;
@@ -14,6 +14,109 @@ public sealed partial class World3DScene
     private World3DView _recordedView;
     private World3DView? _submittedView;
     private bool _recordingSucceeded;
+    private RGNode_AutoExposure? _autoExposureNode;
+
+    /// <summary>Gets the histogram-based automatic exposure configuration for this scene.</summary>
+    public World3DAutoExposureSettings AutoExposure { get; } = new();
+
+    /// <summary>Gets the recorded automatic exposure status and latest async telemetry for the latest frame.</summary>
+    public World3DAutoExposureStats LastRecordedAutoExposure { get; private set; }
+
+    /// <summary>Gets the latest async 256-bin log2 luminance histogram weights when telemetry is enabled.</summary>
+    public ReadOnlySpan<uint> LastAutoExposureHistogram =>
+        _autoExposureNode != null ? _autoExposureNode.LastHistogram : ReadOnlySpan<uint>.Empty;
+
+    /// <summary>Enables per-pass GPU timestamp collection when the backend supports it.</summary>
+    public bool GpuProfilingEnabled
+    {
+        get => _graph.ProfilingEnabled;
+        set
+        {
+            _graph.ProfilingEnabled = value;
+            if (value)
+                _graph.MaxTimestampPasses = 128;
+        }
+    }
+
+    /// <summary>Gets the render-context frame ID of the latest timestamp result, or zero when unavailable.</summary>
+    public ulong GpuPassReportFrame => _graph.CompletedGpuFrameId;
+
+    /// <summary>Gets the timestamped pass names and durations for <see cref="GpuPassReportFrame"/>.</summary>
+    public ReadOnlySpan<RenderGraphPassReport> GpuPassReports => _graph.CompletedGpuPasses;
+
+    /// <summary>Forces the next rendered frame to snap immediately to the metered exposure without temporal lag.</summary>
+    public void ResetAutoExposure() => _autoExposureNode?.Reset();
+
+    /// <summary>Synchronously reads the latest GPU automatic exposure state from the last submitted world frame.</summary>
+    /// <param name="state">Receives the GPU exposure state on success.</param>
+    /// <returns>True when a submitted GPU world frame with initialized exposure state was available.</returns>
+    public bool TryReadAutoExposureState(out AutoExposureState state)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        state = default;
+        if (_context == null || _context.IsDisposed || _context.CurrentFrameId != 0 || _system.ActiveBackend == GraphicsBackend.NoGPU)
+            return false;
+        ReconcileFrame();
+        if (!_submittedWorld || _autoExposureNode == null || !_autoExposureNode.TryReadState(out state))
+            return false;
+        LastRecordedAutoExposure = new World3DAutoExposureStats(
+            AutoExposure.Enabled && LightingDebugView == World3DLightingDebugView.None,
+            true,
+            state.Exposure,
+            state.AdaptedEV,
+            state.TargetEV,
+            state.AverageLuminance);
+        return true;
+    }
+
+    private void UpdateAutoExposureStats(bool active)
+    {
+        if (_autoExposureNode != null && _autoExposureNode.HasTelemetry)
+        {
+            AutoExposureState s = _autoExposureNode.LastState;
+            LastRecordedAutoExposure = new World3DAutoExposureStats(
+                active,
+                true,
+                s.Exposure,
+                s.AdaptedEV,
+                s.TargetEV,
+                s.AverageLuminance);
+        }
+        else
+        {
+            LastRecordedAutoExposure = new World3DAutoExposureStats(active, false, 1f, 0f, 0f, 0f);
+        }
+    }
+
+    private void BuildRenderGraph()
+    {
+        RenderChain chain = new();
+        RGNode_AutoExposure autoExposure = new(_system, chain, name: "World3D.AutoExposure");
+        _autoExposureNode = autoExposure;
+        RGNode_Bloom bloom = new(_system, chain, name: "World3D.Bloom")
+        {
+            Threshold = 1.0f,
+            ExposureProvider = _ => AutoExposure.ExposureAwareBloom ? autoExposure.OutputBuffer : default,
+        };
+        RGNode_Tonemap tonemap = new(_system, chain, name: "World3D.Tonemap")
+        {
+            Operator = TonemapType.ACES,
+            ExposureProvider = _ => autoExposure.OutputBuffer,
+        };
+        RGNode_FXAA fxaa = new(_system, _ => chain.Current, name: "World3D.FXAA");
+
+        _graph.Use(new SyncNode(_gpu))
+            .Use(new ClearNode(this))
+            .Use(new GeometryPasses(this))
+            .Use(new VolumetricCloudsPreNode(this));
+        _lightingPipeline.RegisterPreLightingNodes(_graph, chain);
+        _graph.Use(new VolumetricCloudsPostNode(this, chain))
+            .Use(new VolumetricLightNode(this, chain));
+        _lightingPipeline.RegisterPostAtmosphereNodes(_graph, chain);
+        _graph.Use(new ForwardPasses(this, chain))
+            .Use(new PostProcessConfigureNode(this, autoExposure, bloom, tonemap, fxaa))
+            .Use(autoExposure).Use(bloom).Use(tonemap).Use(fxaa);
+    }
 
     /// <summary>Records incremental scene updates and writes color and motion vectors when rendering the world.</summary>
     /// <param name="context">The same active render context for every frame, recording on queue zero.</param>
@@ -59,21 +162,12 @@ public sealed partial class World3DScene
         LastRecordedSync = default;
         LastRecordedDraws = default;
         LastRecordedOcclusion = default;
-        LastRecordedShadows = default;
         ulong geometryBytes = PrepareGeometryCopies(context);
         PrepareOcclusion(context, viewport);
         PrepareVolumetricClouds(context, in camera, viewport, in view, deltaTime);
         PrepareGeometryPasses(context);
-        long localLightsStart = GpuProfilingEnabled ? Stopwatch.GetTimestamp() : 0;
-        SelectLocalLights(in view, camera.Eye);
-        PreparePointShadows(context, deltaTime);
-        StageLocalLightCandidates(context);
-        PrepareLocalLightClusters();
-        LastRecordedLocalLightCpuMilliseconds = localLightsStart != 0 ? Stopwatch.GetElapsedTime(localLightsStart).TotalMilliseconds : 0;
-        PrepareLocalLightTelemetry(context);
-        PrepareVoxelGi(context, in camera, viewport, in view, deltaTime);
+        _lightingPipeline.PrepareFrame(context, in camera, viewport, in view, deltaTime);
         PrepareVolumetricLight(viewport, in camera);
-        PrepareSsr(context, viewport, in view);
         PrepareForwardPasses(context);
         _gpu.PrepareTables(context);
         _graph.Execute(context, output, deltaTime, outputFinalUsage: outputFinalUsage);
@@ -97,13 +191,8 @@ public sealed partial class World3DScene
         CompleteGeometryCopies(submitted);
         ReconcileOcclusion(submitted);
         ReconcileVolumetricClouds(submitted);
-        ReconcileShadows(submitted);
-        ReconcileFarShadow(submitted);
-        ReconcilePointShadows(submitted);
-        ReconcileLocalLightTelemetry(submitted);
         ReconcileMotionVectors(submitted);
-        ReconcileVoxelGi(submitted);
-        ReconcileSsr(submitted);
+        _lightingPipeline.ReconcileFrame(submitted);
         ReconcileForwardPasses(submitted);
         _stagedDrawLods.Clear();
         if (_recordedWorld)
@@ -263,5 +352,72 @@ public sealed partial class World3DScene
             };
             using var render = context.RenderContext.BeginRenderPass(clear);
         }
+    }
+
+    private sealed class PostProcessConfigureNode(World3DScene scene, RGNode_AutoExposure autoExposure,
+        RGNode_Bloom bloom, RGNode_Tonemap tonemap, RGNode_FXAA fxaa) : IRenderGraphNode
+    {
+        private readonly World3DScene _scene = scene;
+        private readonly RGNode_AutoExposure _autoExposure = autoExposure;
+        private readonly RGNode_Bloom _bloom = bloom;
+        private readonly RGNode_Tonemap _tonemap = tonemap;
+        private readonly RGNode_FXAA _fxaa = fxaa;
+        private bool _wasAutoExposureActive;
+
+        void IRenderGraphNode.Setup(RenderGraphBuilder builder)
+        {
+            GBufferTargets gbuffer = _scene._gbufferTargets;
+            BufferSlice views = _scene._frameViews;
+            bool active = builder.HasOutput && gbuffer.Depth.IsValid && !views.IsEmpty;
+            // Setup runs in registration order, before the post nodes inspect IsEnabled.
+            // A skipped frame must not let them read the previous frame's chain handles.
+            bool autoExposureActive = active && _scene.AutoExposure.Enabled && _scene.LightingDebugView == World3DLightingDebugView.None;
+            if (autoExposureActive && !_wasAutoExposureActive)
+                _autoExposure.Reset();
+            _wasAutoExposureActive = autoExposureActive;
+
+            _autoExposure.IsEnabled = autoExposureActive;
+            if (autoExposureActive)
+            {
+                World3DAutoExposureSettings ae = _scene.AutoExposure;
+                _autoExposure.Settings = new AutoExposureSettings
+                {
+                    MinEV = ae.MinEV,
+                    MaxEV = ae.MaxEV,
+                    ExposureCompensation = ae.ExposureCompensation,
+                    KeyValue = ae.KeyValue,
+                    LowPercent = ae.LowPercent,
+                    HighPercent = ae.HighPercent,
+                    MinLogLuminance = ae.MinLogLuminance,
+                    MaxLogLuminance = ae.MaxLogLuminance,
+                    SpeedUp = ae.SpeedUp,
+                    SpeedDown = ae.SpeedDown,
+                    MeteringMode = ae.MeteringMode,
+                    CenterWeightRadius = ae.CenterWeightRadius,
+                    IgnoreDarkFloor = ae.IgnoreDarkFloor,
+                    HalfResolution = ae.HalfResolution,
+                };
+                _autoExposure.TelemetryEnabled = ae.TelemetryEnabled;
+            }
+            else
+            {
+                _autoExposure.TelemetryEnabled = false;
+            }
+
+            _bloom.IsEnabled = active;
+            _tonemap.IsEnabled = active;
+            _fxaa.IsEnabled = active;
+            if (!active)
+                return;
+
+            // FXAA writes directly to the graph output. An sRGB attachment encodes on write.
+            bool srgbOutput = builder.GetFormat(builder.Output) is Format.Rgba8Srgb or Format.Bgra8Srgb;
+            _tonemap.ACESData = ACESTonemapData.Default with { Gamma = srgbOutput ? 1.0f : 2.2f };
+            _tonemap.OutputFormat = srgbOutput ? Format.Rgba16Float : Format.Rgba8Unorm;
+            _tonemap.DitherEnabled = !srgbOutput;
+            _fxaa.ColorSpace = srgbOutput ? FXAAColorSpace.Linear : FXAAColorSpace.Gamma;
+        }
+
+        void IRenderGraphNode.Execute(in RenderGraphContext context, int passId) { }
     }
 }

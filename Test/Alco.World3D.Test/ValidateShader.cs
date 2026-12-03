@@ -46,7 +46,7 @@ public sealed class ValidateShader
         ("World3DShadowMinMaxDilate", 24u),
         ("World3DFarHeightBuild", 48u),
         ("World3DPointShadowCull", 72u),
-        // VoxelGI
+        // RasterGI
         ("World3DVoxelInit", 80u),
         ("World3DVoxelBlueNoise", 16u),
         ("World3DVoxelPageManage", 16u),
@@ -58,9 +58,9 @@ public sealed class ValidateShader
         ("World3DVoxelMip", 24u),
         ("World3DVoxelMipChain", 32u),
         ("World3DVoxelPropagate", 88u),
-        ("World3DVoxelTrace", 64u),
-        ("World3DVoxelDemosaic", 84u),
-        ("World3DVoxelUpsample", 88u),
+        ("World3DRasterGiTrace", 64u),
+        ("World3DRasterGiDemosaic", 84u),
+        ("World3DRasterGiUpsample", 88u),
         // Volumetric Clouds & Light
         ("World3DCloudNoise", 20u),
         ("World3DCloudShadow", 36u),
@@ -147,30 +147,30 @@ public sealed class ValidateShader
                 ?? throw new AssertionException($"Kernel '{kernel}' ({target}) did not reflect a [GPURoot].");
             Assert.That(root.SizeBytes, Is.EqualTo(rootBytes), $"{kernel} ({target}) root size");
             Assert.That(root.Fields, Is.Not.Empty, $"{kernel} ({target}) root fields");
-            if (kernel == "World3DVoxelDemosaic")
+            if (kernel == "World3DRasterGiDemosaic")
             {
-                AssertTextureId(nameof(World3DScene.VoxelDemosaicRoot.OutDiffuseTex), 36);
-                AssertTextureId(nameof(World3DScene.VoxelDemosaicRoot.OutSpecularTex), 40);
-                AssertTextureId(nameof(World3DScene.VoxelDemosaicRoot.EmissiveTex), 76);
-                AssertTextureId(nameof(World3DScene.VoxelDemosaicRoot.OutNormalResponseTex), 80);
+                AssertTextureId(nameof(RasterGiDemosaicRoot.OutDiffuseTex), 36);
+                AssertTextureId(nameof(RasterGiDemosaicRoot.OutSpecularTex), 40);
+                AssertTextureId(nameof(RasterGiDemosaicRoot.EmissiveTex), 76);
+                AssertTextureId(nameof(RasterGiDemosaicRoot.OutNormalResponseTex), 80);
             }
-            else if (kernel == "World3DVoxelUpsample")
+            else if (kernel == "World3DRasterGiUpsample")
             {
-                AssertTextureId(nameof(World3DScene.VoxelUpsampleRoot.EmissiveTex), 44);
-                AssertTextureId(nameof(World3DScene.VoxelUpsampleRoot.NormalResponseTex), 48);
-                AssertTextureId(nameof(World3DScene.VoxelUpsampleRoot.MotionTex), 52);
-                AssertTextureId(nameof(World3DScene.VoxelUpsampleRoot.MaterialTex), 56);
-                AssertTextureId(nameof(World3DScene.VoxelUpsampleRoot.PrevHistoryDiffuseTex), 60);
-                AssertTextureId(nameof(World3DScene.VoxelUpsampleRoot.PrevHistorySpecularTex), 64);
-                AssertTextureId(nameof(World3DScene.VoxelUpsampleRoot.PrevGeometryTex), 68);
-                AssertTextureId(nameof(World3DScene.VoxelUpsampleRoot.OutGeometryTex), 72);
+                AssertTextureId(nameof(RasterGiUpsampleRoot.EmissiveTex), 44);
+                AssertTextureId(nameof(RasterGiUpsampleRoot.NormalResponseTex), 48);
+                AssertTextureId(nameof(RasterGiUpsampleRoot.MotionTex), 52);
+                AssertTextureId(nameof(RasterGiUpsampleRoot.MaterialTex), 56);
+                AssertTextureId(nameof(RasterGiUpsampleRoot.PrevHistoryDiffuseTex), 60);
+                AssertTextureId(nameof(RasterGiUpsampleRoot.PrevHistorySpecularTex), 64);
+                AssertTextureId(nameof(RasterGiUpsampleRoot.PrevGeometryTex), 68);
+                AssertTextureId(nameof(RasterGiUpsampleRoot.OutGeometryTex), 72);
                 ShaderFieldLayout alpha = root.Fields[^2];
                 Assert.That((alpha.Name, alpha.OffsetBytes, alpha.Type.ScalarType),
-                    Is.EqualTo((nameof(World3DScene.VoxelUpsampleRoot.TemporalBlendAlpha), 76u, ShaderScalarType.Float32)),
+                    Is.EqualTo((nameof(RasterGiUpsampleRoot.TemporalBlendAlpha), 76u, ShaderScalarType.Float32)),
                     $"{kernel} ({target}) temporal blend alpha");
                 ShaderFieldLayout views = root.Fields[^1];
                 Assert.That((views.Name, views.OffsetBytes, views.SizeBytes, views.Semantic),
-                    Is.EqualTo((nameof(World3DScene.VoxelUpsampleRoot.Views), 80u, 8u, ShaderFieldSemantic.BufferView)),
+                    Is.EqualTo((nameof(RasterGiUpsampleRoot.Views), 80u, 8u, ShaderFieldSemantic.BufferView)),
                     $"{kernel} ({target}) receiver view buffer");
             }
 

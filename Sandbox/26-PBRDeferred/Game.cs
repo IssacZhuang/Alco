@@ -45,7 +45,7 @@ internal sealed class Game : GameEngine
     private int _selectedPointLight;
     private bool _pointLightsEnabled;
     private bool _pointLightsCastShadows;
-    private bool _pointLightsAffectVoxelGi;
+    private bool _pointLightsAffectRasterGi;
     private bool _pointLightsDirty;
     private WorldGeometryHandle _proceduralGeometry;
     private WorldInstanceHandle _motionBox;
@@ -97,15 +97,15 @@ internal sealed class Game : GameEngine
             scene = new World3DScene(RenderingSystem);
             scene.GpuProfilingEnabled = options.ProfileGpu;
             scene.LocalLights.EnableOverflowTelemetry = options.LocalLightsMode.HasValue && GraphicsDevice.ActiveBackend != GraphicsBackend.NoGPU;
-            scene.VoxelGi.Enabled = options.GiEnabled;
+            scene.RasterGi.Enabled = options.GiEnabled;
             if (options.HalfResolutionTrace is bool halfResolutionTrace)
-                scene.VoxelGi.HalfResolutionTrace = halfResolutionTrace;
+                scene.RasterGi.HalfResolutionTrace = halfResolutionTrace;
             scene.VolumetricClouds.Enabled = options.CloudsEnabled;
             scene.VolumetricLight.Enabled = options.VolLightEnabled;
             scene.Ssr.Enabled = options.SsrEnabled;
             scene.Forward.Enabled = options.ForwardEnabled;
             scene.AutoExposure.Enabled = options.AutoExposureEnabled;
-            scene.VoxelGi.BootstrapFullVolumeOnReset = options.BootstrapGi || (options.Frames.HasValue && !options.FlyStress);
+            scene.RasterGi.BootstrapFullVolumeOnReset = options.BootstrapGi || (options.Frames.HasValue && !options.FlyStress);
             if (options.RsmEnabled.HasValue)
                 scene.Shadows.Rsm.Enabled = options.RsmEnabled.Value;
             scene.LightingDebugView = options.MotionDemo ? World3DLightingDebugView.MotionVectors : options.GiDebugView;
@@ -122,8 +122,8 @@ internal sealed class Game : GameEngine
             if (bistroDirectory != null)
                 scene.LocalLights.MaxWideViewLights = presets.Length;
             _pointLightsEnabled = options.PointLightsEnabled;
-            // Bistro's emissive shades already contribute to VoxelGI.
-            _pointLightsAffectVoxelGi = options.Procedural;
+            // Bistro's emissive shades already contribute to RasterGI.
+            _pointLightsAffectRasterGi = options.Procedural;
             _pointLightsDirty = _pointLightsEnabled;
         }
         catch
@@ -188,7 +188,7 @@ internal sealed class Game : GameEngine
     private static World3DPointLight FixtureLight(World3DPosition position, Vector3 color, float intensity, float range,
         float sourceRadius) => new(position, color, intensity, range) { SourceRadius = sourceRadius };
 
-    private string GiTraceMode => _scene.VoxelGi.HalfResolutionTrace ? "half" : "full";
+    private string GiTraceMode => _scene.RasterGi.HalfResolutionTrace ? "half" : "full";
 
     /// <summary>Gets the process result, including incomplete requested verification.</summary>
     public int ExitCode => _failed || !_ready || _renderedFrames == 0 || (_options.Frames.HasValue && !_completed) ? 1 : 0;
@@ -199,7 +199,7 @@ internal sealed class Game : GameEngine
         bool nativeBc = TextureUtility.IsBcSupported(RenderingSystem);
         bool softwareBc = _options.SoftwareBc || !nativeBc;
         Log.Info($"World3D backend: requested={_options.Backend}, active={GraphicsDevice.ActiveBackend}, " +
-            $"BC-supported={nativeBc}, output={(_offscreen != null ? "offscreen" : "swapchain")}, giEnabled={_scene.VoxelGi.Enabled}, giTrace={GiTraceMode}");
+            $"BC-supported={nativeBc}, output={(_offscreen != null ? "offscreen" : "swapchain")}, giEnabled={_scene.RasterGi.Enabled}, giTrace={GiTraceMode}");
         if (GraphicsDevice.ActiveBackend == GraphicsBackend.NoGPU && (_options.RequireBistro || _options.CapturePath != null))
         {
             Fail("The active backend has no GPU; Bistro verification and capture require a real backend.");
@@ -409,8 +409,8 @@ internal sealed class Game : GameEngine
                 DrawMaterialControls();
             if (ImGui.CollapsingHeader("Auto Exposure", ImGuiTreeNodeFlags.DefaultOpen))
                 DrawAutoExposureControls();
-            if (ImGui.CollapsingHeader("VoxelGI (Clipmap)", ImGuiTreeNodeFlags.DefaultOpen))
-                DrawVoxelGiControls();
+            if (ImGui.CollapsingHeader("RasterGI (Clipmap)", ImGuiTreeNodeFlags.DefaultOpen))
+                DrawRasterGiControls();
             if (ImGui.CollapsingHeader("Occlusion (Hi-Z)", ImGuiTreeNodeFlags.DefaultOpen))
                 DrawOcclusionControls();
             if (ImGui.CollapsingHeader("Shadows & Far Field", ImGuiTreeNodeFlags.DefaultOpen))
@@ -618,9 +618,9 @@ internal sealed class Game : GameEngine
         ImGui.Text($"MinMax: {stats.MinMaxActive}  StaticFar: {stats.StaticFarCascadeActive}  FarHeight: {stats.FarHeightfieldActive}  RSM: {stats.RsmUpdated}");
     }
 
-    private void DrawVoxelGiControls()
+    private void DrawRasterGiControls()
     {
-        World3DVoxelGiSettings gi = _scene.VoxelGi;
+        World3DRasterGiSettings gi = _scene.RasterGi;
         bool enabled = gi.Enabled;
         bool bootstrap = gi.BootstrapFullVolumeOnReset;
         bool halfRes = gi.HalfResolutionTrace;
@@ -647,15 +647,15 @@ internal sealed class Game : GameEngine
             gi.PropagationDecay = decay;
 
         if (ImGui.Button("Reset GI"))
-            _scene.InvalidateVoxelGi();
+            _scene.InvalidateRasterGi();
         ImGui.SameLine();
         if (ImGui.Button("Sample GPU GI Counters"))
-            _scene.TryReadVoxelGiCounters(out _);
+            _scene.TryReadRasterGiCounters(out _);
 
-        World3DVoxelGiStats stats = _scene.LastRecordedVoxelGi;
+        World3DRasterGiStats stats = _scene.LastRecordedRasterGi;
         ImGui.Text($"Res: {stats.Resolution}  Voxel: {stats.BaseVoxelSize:F2}m  Pool: {stats.StaticPoolCapacity}/{stats.DynamicPoolCapacity}  Lights: {stats.PointLightCount}");
         ImGui.Text($"Shift: 0x{stats.ShiftedCascadeMask:X}  Reset: 0x{stats.ResetCascadeMask:X}  Evicted: {stats.EvictedStaticBricksThisFrame}");
-        World3DVoxelGiGpuCounters c = stats.LastReadbackCounters;
+        World3DRasterGiGpuCounters c = stats.LastReadbackCounters;
         ImGui.Text($"Used(S/D): {c.StaticUsedBricks}/{c.DynamicUsedBricks}  Fallback: {c.StaticFallbackBricks}/{c.DynamicFallbackBricks}  Chunks: {c.BrickDispatchChunks}");
     }
 
@@ -732,12 +732,12 @@ internal sealed class Game : GameEngine
         World3DSsrSettings ssr = _scene.Ssr;
         bool enabled = ssr.Enabled;
         bool half = ssr.HalfResolution;
-        bool disableFallback = ssr.DisableVoxelSpecularFallback;
+        bool disableFallback = ssr.DisableRasterGiSpecularFallback;
         if (ImGui.Checkbox("SSR enabled", ref enabled)) ssr.Enabled = enabled;
         ImGui.SameLine();
         if (ImGui.Checkbox("SSR half-res", ref half)) ssr.HalfResolution = half;
-        if (ImGui.Checkbox("Disable VoxelGI spec fallback", ref disableFallback))
-            ssr.DisableVoxelSpecularFallback = disableFallback;
+        if (ImGui.Checkbox("Disable RasterGI spec fallback", ref disableFallback))
+            ssr.DisableRasterGiSpecularFallback = disableFallback;
         float intensity = ssr.Intensity;
         float maxRough = ssr.MaxRoughness;
         float thickness = ssr.ThicknessMeters;
@@ -770,7 +770,7 @@ internal sealed class Game : GameEngine
             _pointLights[i] = _pointLights[i] with
             {
                 CastsShadow = _pointLightsCastShadows,
-                AffectsGlobalIllumination = _pointLightsAffectVoxelGi,
+                AffectsGlobalIllumination = _pointLightsAffectRasterGi,
             };
         }
         _scene.SetPointLights(_pointLights);
@@ -782,7 +782,7 @@ internal sealed class Game : GameEngine
         ImGui.SameLine();
         ImGui.TextDisabled($"{_pointLights.Length} lights");
         bool flagsChanged = ImGui.Checkbox("Cast shadows (all lights)", ref _pointLightsCastShadows);
-        flagsChanged |= ImGui.Checkbox("Affect Voxel GI (all lights)", ref _pointLightsAffectVoxelGi);
+        flagsChanged |= ImGui.Checkbox("Affect Raster GI (all lights)", ref _pointLightsAffectRasterGi);
         _pointLightsDirty |= flagsChanged && _pointLightsEnabled;
         ImGui.PushItemWidth(-145f);
         try
@@ -1126,7 +1126,7 @@ internal sealed class Game : GameEngine
 
     private static bool IsComparisonPass(string name) =>
         name is "World3D.DeferredLighting" or "World3D.Forward.Draw" or
-            "World3D.Voxel.Trace" or "World3D.Voxel.Demosaic" or "World3D.Voxel.Upsample" ||
+            "World3D.RasterGi.Trace" or "World3D.RasterGi.Demosaic" or "World3D.RasterGi.Upsample" ||
         name.StartsWith("World3D.SceneSync.", StringComparison.Ordinal) ||
         name.StartsWith("World3D.LocalLights.", StringComparison.Ordinal) ||
         name.StartsWith("World3D.LocalLightClusters.", StringComparison.Ordinal) ||
@@ -1192,10 +1192,10 @@ internal sealed class Game : GameEngine
             Fail("Required Bistro verification did not read back any visible draw commands.");
             return;
         }
-        if (GraphicsDevice.ActiveBackend != GraphicsBackend.NoGPU && _scene.VoxelGi.Enabled &&
-            _scene.TryReadVoxelGiCounters(out World3DVoxelGiGpuCounters giCounters))
+        if (GraphicsDevice.ActiveBackend != GraphicsBackend.NoGPU && _scene.RasterGi.Enabled &&
+            _scene.TryReadRasterGiCounters(out World3DRasterGiGpuCounters giCounters))
         {
-            Log.Info($"World3D VoxelGI counters: staticUsed={giCounters.StaticUsedBricks}, dynUsed={giCounters.DynamicUsedBricks}, " +
+            Log.Info($"World3D RasterGI counters: staticUsed={giCounters.StaticUsedBricks}, dynUsed={giCounters.DynamicUsedBricks}, " +
                 $"reclaimed={giCounters.StaticReclaimedThisFrame}, fallback={giCounters.StaticFallbackBricks}/{giCounters.DynamicFallbackBricks}, chunks={giCounters.BrickDispatchChunks}");
         }
         World3DForwardStats fwdStats = _scene.LastRecordedForward;

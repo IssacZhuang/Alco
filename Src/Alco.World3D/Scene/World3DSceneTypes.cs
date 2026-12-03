@@ -112,12 +112,12 @@ public readonly record struct World3DMaterialDesc
 /// <param name="Fade">The authored opacity multiplier in [0, 1].</param>
 /// <param name="CastsShadow">Whether the instance renders into sun and point shadow maps and far-field capture.</param>
 /// <param name="Dynamic">Whether the instance moves frequently and feeds dynamic GI clipmap levels instead of static bricks.</param>
-/// <param name="AffectsGlobalIllumination">Whether the instance contributes albedo, emissive, and opacity to VoxelGI.</param>
+/// <param name="AffectsGlobalIllumination">Whether the instance contributes albedo, emissive, and opacity to global illumination.</param>
 public readonly record struct World3DInstanceDesc(WorldSectorHandle Sector, WorldGeometryHandle Geometry,
     WorldMaterialHandle Material, World3DTransform Transform, float Fade = 1, bool CastsShadow = true,
     bool Dynamic = false, bool AffectsGlobalIllumination = true);
 
-/// <summary>Describes a point light contributing to direct lighting and VoxelGI radiance injection.</summary>
+/// <summary>Describes a point light contributing to direct lighting and global illumination radiance injection.</summary>
 /// <param name="Position">The double-precision light position in world coordinates.</param>
 /// <param name="Color">The linear RGB tint.</param>
 /// <param name="Intensity">The luminous intensity multiplier.</param>
@@ -130,11 +130,11 @@ public readonly record struct World3DPointLight(World3DPosition Position, Vector
     public bool CastsShadow { get; init; }
     /// <summary>The nonnegative relative priority for shadow updates.</summary>
     public float ShadowPriority { get; init; } = 1f;
-    /// <summary>Whether this light can feed the independent VoxelGI light list.</summary>
+    /// <summary>Whether this light feeds global illumination.</summary>
     public bool AffectsGlobalIllumination { get; init; } = true;
 }
 
-/// <summary>Controls the camera's direct point-light selection independently of VoxelGI.</summary>
+/// <summary>Controls the camera's direct point-light selection independently of global illumination.</summary>
 public sealed class World3DLocalLightSettings
 {
     /// <summary>The candidate budget per view, clamped to [0, 4096].</summary>

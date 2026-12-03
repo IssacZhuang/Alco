@@ -48,7 +48,7 @@ public struct World3DVoxelChunkGpu
     public uint StartTriangle;
 };
 
-// Matches World3DVoxelGiGpuCounters (40 bytes / 10 uints).
+// Matches World3DRasterGiGpuCounters (40 bytes / 10 uints).
 public struct World3DVoxelCountersGpu
 {
     public uint StaticUsedBricks;
