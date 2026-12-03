@@ -31,6 +31,7 @@ public struct RasterGiTraceRoot
     public uint SsrtgiFlags; // bit 0: enabled; bit 1: screen only; bit 2: eight-direction reference.
     public float SsrtgiMaxDistance; // Meters.
     public uint HiZMipCount;
+    public GPUBufferView WorkCounters;
 };
 
 float3 evaluateSkyFallback(float3 dir, float3 horizon, float3 zenith, float ambientFloor)
@@ -225,49 +226,40 @@ float3 sampleDiffusePair(uint i, uint count, float2 phase, float3 normal, float3
     return tangent * disk.x + bitangent * disk.y + normal * sqrt(1.0 - radiusSq);
 }
 
-struct DiffuseScreenSample
+// Word indices in the optional World3DSsrtgiWork readback.
+enum SsrtgiCounter : uint
 {
-    float4 light; // Confidence-weighted surface radiance and independent sky visibility.
-    float resolved;
-    float clearDistance;
+    Receivers, ScreenReceivers, HemisphereRejected, MarchedRays, FullSurfaceHits, PartialSurfaceHits,
+    IneligibleSurfaceHits, FrustumExits, BudgetExits, SkyProofs, SkyHits, HiZLoads, DepthLoads, PlaneTests,
+    ScreenFallbackCones, DirectVoxelCones, ClearRays, InvalidRays, OccludedRays, CellAdvances
 };
 
-DiffuseScreenSample traceDiffuseScreen(RasterGiTraceRoot root, DiffuseScreenReceiver screen, World3DView view,
-    Texture2D<float> depthTex, uint2 fullSize, uint2 fullPixel, float3 geomNormal, float3 dir, bool only)
+void countWork(GPUBufferView counters, SsrtgiCounter counter, uint count)
 {
-    DiffuseScreenSample result = (DiffuseScreenSample)0;
-    // The diffuse horizon follows the material normal before normal mapping, not the camera-facing ray offset.
-    if (dot(dir, geomNormal) <= 0.0)
-    {
-        result.resolved = 1.0;
-        return result;
-    }
+    if (count != 0u)
+        gpu_atomic_add_u32(gpu_offset_bytes(counters, uint(counter) * 4u), count);
+}
 
-    World3DScreenHit hit;
-    uint kind = world3d_trace_diffuse_screen_ray(screen.clipOrigin, dir, root.SsrtgiMaxDistance, fullSize,
-        screen.march, view, depthTex, root.HiZ, root.NormalTex, root.EmissiveTex, int2(fullPixel), hit);
-    if (kind == WORLD3D_SCREEN_SURFACE)
+void countScreenResult(GPUBufferView counters, World3DDiffuseScreenSample sample)
+{
+    SsrtgiCounter outcome = SsrtgiCounter.InvalidRays;
+    switch (sample.reason)
     {
-        float4 source = gpu_texture<Texture2D<float4>>(root.BounceSource.index).Load(int3(hit.pixel, 0));
-        if (source.a >= 0.5)
-        {
-            result.resolved = hit.confidence;
-            result.light.rgb = source.rgb * result.resolved;
-        }
+    case WORLD3D_SCREEN_END_HORIZON: outcome = SsrtgiCounter.HemisphereRejected; break;
+    case WORLD3D_SCREEN_END_HIT:
+        outcome = sample.resolved == 1.0 ? SsrtgiCounter.FullSurfaceHits : SsrtgiCounter.PartialSurfaceHits;
+        break;
+    case WORLD3D_SCREEN_END_INELIGIBLE: outcome = SsrtgiCounter.IneligibleSurfaceHits; break;
+    case WORLD3D_SCREEN_END_SKY: outcome = SsrtgiCounter.SkyHits; break;
+    case WORLD3D_SCREEN_END_FRUSTUM:
+        countWork(counters, SsrtgiCounter.FrustumExits, 1u);
+        outcome = SsrtgiCounter.ClearRays;
+        break;
+    case WORLD3D_SCREEN_END_RANGE: outcome = SsrtgiCounter.ClearRays; break;
+    case WORLD3D_SCREEN_END_OCCLUDED: outcome = SsrtgiCounter.OccludedRays; break;
+    case WORLD3D_SCREEN_END_BUDGET: outcome = SsrtgiCounter.BudgetExits; break;
     }
-    else if (kind == WORLD3D_SCREEN_SKY || kind == WORLD3D_SCREEN_CLEAR)
-    {
-        result.clearDistance = hit.clearDistance;
-        bool sky = kind == WORLD3D_SCREEN_SKY;
-        result.resolved = sky ? hit.confidence : 0.0;
-        if (sky || only)
-        {
-            // A clear finite segment has an unknown far field. Only uses the environment at that
-            // boundary, not a voxel or a guessed surface. An immediate frustum exit offers no support.
-            result.light.a = sky ? result.resolved : smoothstep(screen.bias, screen.bias * 8.0, hit.clearDistance);
-        }
-    }
-    return result;
+    countWork(counters, outcome, 1u);
 }
 
 float4 traceSpecularCone(
@@ -439,7 +431,7 @@ float3 filterHalfRateRsm(uint lane, float3 position, float3 normal, float3 geomN
 
 [shader("compute")]
 [numthreads(8, 8, 1)]
-public void csMain(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex)
+public void csMain<let collectWork : bool>(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex)
 {
     RasterGiTraceRoot root = gpu_load_root<RasterGiTraceRoot>();
     World3DVoxelFrameGpu frame = gpu_load<World3DVoxelFrameGpu>(root.Frame, 0u);
@@ -560,16 +552,27 @@ public void csMain(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex)
     const float coneUp = 0.57357644;   // cos(55 deg)
     const float tanHalfDiffuse = 0.57735027;
 
+    World3DDiffuseScreenWork work = (World3DDiffuseScreenWork)0;
+    uint diffuseCones = 0u;
     uint lobeCount = useScreen ? ((root.SsrtgiFlags & 4u) != 0u ? 8u : 4u) : (screenOnly ? 0u : 5u);
     for (uint i = 0u; i < lobeCount; ++i)
     {
         float weight = useScreen ? rcp(float(lobeCount)) : (i == 0u ? 0.28 : 0.18);
         float3 dir = shadingNormal;
-        DiffuseScreenSample sample = (DiffuseScreenSample)0;
+        World3DDiffuseScreenSample sample = (World3DDiffuseScreenSample)0;
+        float4 tap = float4(0.0);
         if (useScreen)
         {
             dir = sampleDiffusePair(i, lobeCount, screenPhase, shadingNormal, tangent, bitangent);
-            sample = traceDiffuseScreen(root, screen, view, depthTex, fullSize, fullPixel, geomNormal, dir, screenOnly);
+            sample = world3d_trace_diffuse_screen_ray<collectWork>(screen.clipOrigin, dir, geomNormal,
+                root.SsrtgiMaxDistance, fullSize, screen.march, view, depthTex, root.HiZ, root.NormalTex,
+                root.EmissiveTex, root.BounceSource, int2(fullPixel), work);
+            if (collectWork) countScreenResult(root.WorkCounters, sample);
+            tap.rgb = sample.radiance * sample.resolved;
+            if (sample.kind == WORLD3D_SCREEN_SKY)
+                tap.a = sample.resolved;
+            else if (screenOnly && sample.kind == WORLD3D_SCREEN_CLEAR)
+                tap.a = smoothstep(screen.bias, screen.bias * 8.0, sample.hit.clearDistance);
         }
         else if (i != 0u)
         {
@@ -578,15 +581,15 @@ public void csMain(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex)
             dir = tangent * localDir.x + bitangent * localDir.y + shadingNormal * localDir.z;
         }
 
-        float4 tap = sample.light;
         [branch]
         if (!screenOnly && sample.resolved < 1.0)
         {
+            if (collectWork) ++diffuseCones;
             float minDist = diffuseClearance / max(0.25, dot(dir, biasNormal));
-            if (sample.clearDistance > 0.0)
+            if (sample.kind == WORLD3D_SCREEN_CLEAR)
             {
                 // A pencil ray certifies the axis, not the full voxel cone. Overlap one cone radius at the join.
-                float start = sample.clearDistance * (1.0 - tanHalfDiffuse) - dot(diffuseOrigin - anchorRelPos, dir);
+                float start = sample.hit.clearDistance * (1.0 - tanHalfDiffuse) - dot(diffuseOrigin - anchorRelPos, dir);
                 minDist = max(minDist, start - voxelSize0);
             }
             float4 voxel = traceCone(frame, root.Vol0, root.Vol1, root.Vol2, root.Vol3,
@@ -618,6 +621,18 @@ public void csMain(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex)
         diffAccum += sky * saturate(visibleSky / max(sampledSky, 1e-6));
     }
 
+    if (collectWork)
+    {
+        countWork(root.WorkCounters, SsrtgiCounter.Receivers, 1u);
+        countWork(root.WorkCounters, SsrtgiCounter.ScreenReceivers, uint(useScreen));
+        countWork(root.WorkCounters, SsrtgiCounter.MarchedRays, work.marchedRays);
+        countWork(root.WorkCounters, SsrtgiCounter.SkyProofs, work.skyProofs);
+        countWork(root.WorkCounters, SsrtgiCounter.HiZLoads, work.hiZLoads);
+        countWork(root.WorkCounters, SsrtgiCounter.DepthLoads, work.depthLoads);
+        countWork(root.WorkCounters, SsrtgiCounter.PlaneTests, work.planeTests);
+        countWork(root.WorkCounters, SsrtgiCounter.CellAdvances, work.cellAdvances);
+        countWork(root.WorkCounters, useScreen ? SsrtgiCounter.ScreenFallbackCones : SsrtgiCounter.DirectVoxelCones, diffuseCones);
+    }
     coverage = saturate(coverage);
     if (root.OutCoverage.index != WORLD3D_VOXEL_INVALID_INDEX)
         gpu_texture<RWTexture2D<float>>(root.OutCoverage.index)[id.xy] = coverage;

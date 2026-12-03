@@ -52,6 +52,7 @@ public sealed partial class World3DScene
         private Texture? _giRawDiffuse;
         private Texture? _giRawSpecular;
         private Texture? _ssrtgiCoverage;
+        private GpuBuffer? _ssrtgiWorkCounters;
 
         private GpuBuffer? _voxelDummyBuffer;
         private GpuBuffer? _voxelPoolState;
@@ -86,7 +87,8 @@ public sealed partial class World3DScene
         private Shader? _voxelMipShader;
         private Shader? _voxelMipChainShader;
         private Shader? _voxelPropagateShader;
-        private Shader? _rasterGiTraceShader;
+        private Material? _rasterGiTraceMaterial;
+        private Material? _rasterGiWorkTraceMaterial;
         private Shader? _rasterGiDemosaicShader;
         private Shader? _rasterGiUpsampleShader;
 
@@ -200,6 +202,17 @@ public sealed partial class World3DScene
             }
         }
 
+        /// <summary>Reads work counters only if the submitted frame recorded the diagnostic trace.</summary>
+        public bool TryReadSsrtgiWork(out World3DSsrtgiWork work)
+        {
+            work = default;
+            if (!_scene._submittedWorld || !_frameGiRawDiffuseRG.IsValid || _ssrtgiWorkCounters == null)
+                return false;
+
+            _scene._system.ReadBuffer(_ssrtgiWorkCounters, MemoryMarshal.AsBytes(MemoryMarshal.CreateSpan(ref work, 1)));
+            return true;
+        }
+
         private void MarkRasterGiSpatialDirty(World3DInstanceSpatialGpu spatial)
         {
             if (!_voxelClipmap.TryGetCoarsestCommittedWorldBounds(out World3DPosition clipMin, out World3DPosition clipMax))
@@ -271,12 +284,18 @@ public sealed partial class World3DScene
             _framePointLights = default;
             _recordedPointLightCount = 0;
             _voxelMipDispatches.Clear();
-            bool collectCoverage = _scene._recordedWorld && RasterGi.Enabled && RasterGi.SsrtgiEnabled
-                && _scene.LightingDebugView == World3DLightingDebugView.SsrtgiCoverage;
+            bool renderGi = _scene._recordedWorld && RasterGi.Enabled;
+            bool collectCoverage = renderGi && RasterGi.SsrtgiEnabled && _scene.LightingDebugView == World3DLightingDebugView.SsrtgiCoverage;
+            bool collectWork = renderGi && RasterGi.SsrtgiWorkDiagnostics && _scene._system.ActiveBackend != GraphicsBackend.NoGPU;
             if (!collectCoverage)
             {
                 _ssrtgiCoverage?.Dispose();
                 _ssrtgiCoverage = null;
+            }
+            if (!collectWork)
+            {
+                _ssrtgiWorkCounters?.Dispose();
+                _ssrtgiWorkCounters = null;
             }
 
             if (!_scene._recordedWorld)
@@ -319,6 +338,14 @@ public sealed partial class World3DScene
                     Extent = _giRawDiffuse!.Extent, Format = Format.R32Float,
                     Usage = TextureUsage.Sampled | TextureUsage.Storage | TextureUsage.TransferSource,
                 });
+            }
+
+            if (collectWork)
+            {
+                _rasterGiWorkTraceMaterial ??= CreateRasterGiTraceMaterial(_rasterGiTraceMaterial!.Shader, collectWork: true);
+                BufferSlice zeros = context.UploadTransient(default(World3DSsrtgiWork));
+                _ssrtgiWorkCounters ??= _scene._system.CreateBuffer(zeros.SizeBytes, MemoryType.GpuOnly);
+                _scene._gpu.AddCopy(zeros, _ssrtgiWorkCounters);
             }
 
             _recordedRasterGiEnabled = true;
@@ -649,10 +676,20 @@ public sealed partial class World3DScene
             _voxelMipShader = _scene.LoadSceneCompute<VoxelMipRoot>("World3DVoxelMip");
             _voxelMipChainShader = _scene.LoadSceneCompute<VoxelMipChainRoot>("World3DVoxelMipChain");
             _voxelPropagateShader = _scene.LoadSceneCompute<VoxelPropagateRoot>("World3DVoxelPropagate");
-            _rasterGiTraceShader = _scene.LoadSceneCompute<RasterGiTraceRoot>("World3DRasterGiTrace");
+            const string traceModule = "World3DRasterGiTrace";
+            Shader traceShader = shaders.GetShaderFromSource(traceModule, traceModule + ".slang", ReadWorldShader(traceModule), ShaderKind.Compute);
+            _rasterGiTraceMaterial = CreateRasterGiTraceMaterial(traceShader, collectWork: false);
             _rasterGiDemosaicShader = _scene.LoadSceneCompute<RasterGiDemosaicRoot>("World3DRasterGiDemosaic");
             _rasterGiUpsampleShader = _scene.LoadSceneCompute<RasterGiUpsampleRoot>("World3DRasterGiUpsample");
             _voxelShadersLoaded = true;
+        }
+
+        private static Material CreateRasterGiTraceMaterial(Shader shader, bool collectWork)
+        {
+            Material material = shader.CreateMaterial(collectWork ? shader.Name + ":Work" : shader.Name, collectWork);
+            ValidateRoot<RasterGiTraceRoot>(material.Reflection.Root
+                ?? throw new InvalidOperationException($"{material.Name} did not reflect a root layout."));
+            return material;
         }
 
         private Shader GetVoxelSurfaceShader(string surfaceModule)
@@ -840,6 +877,9 @@ public sealed partial class World3DScene
             }
             _voxelBlueNoise?.Dispose(); _voxelBlueNoise = null;
             DisposeGiScreenTextures();
+            _ssrtgiWorkCounters?.Dispose(); _ssrtgiWorkCounters = null;
+            _rasterGiTraceMaterial = null;
+            _rasterGiWorkTraceMaterial = null;
             _voxelDummyBuffer?.Dispose(); _voxelDummyBuffer = null;
             _voxelPoolState?.Dispose(); _voxelPoolState = null;
             _voxelCounters?.Dispose(); _voxelCounters = null;
@@ -1212,6 +1252,8 @@ public sealed partial class World3DScene
 
                 {
                     RenderGraphPassBuilder p = builder.AddPass("World3D.RasterGi.Trace", PassTrace);
+                    if (_pipeline._ssrtgiWorkCounters is { } counters)
+                        p.ReadWrite(builder.ImportBuffer(counters, "World3D.Ssrtgi.WorkCounters"), RGUsage.ComputeReadWrite);
                     p.Read(builder.ImportBuffer(scene._frameViews.Buffer!, "World3D.Views"), RGUsage.ComputeRead);
                     if (!_pipeline._frameShadowData.IsEmpty)
                         p.Read(builder.ImportBuffer(_pipeline._frameShadowData.Buffer!, "World3D.ShadowFrame"), RGUsage.ComputeRead);
@@ -1689,10 +1731,12 @@ public sealed partial class World3DScene
                     _pipeline._recordedSsrtgi.Enabled ? context.GetTexture(scene._frameCurrHiZ).SampledId : GPUTextureId.Invalid,
                     _pipeline._frameSsrtgiCoverageRG.IsValid ? context.GetTexture(_pipeline._frameSsrtgiCoverageRG).StorageId : GPUTextureId.Invalid,
                     _pipeline._recordedSsrtgi.Flags, _pipeline._recordedSsrtgi.MaxDistanceMeters,
-                    _pipeline._recordedSsrtgi.Enabled ? scene._recordedHiZMipCount : 0u);
+                    _pipeline._recordedSsrtgi.Enabled ? scene._recordedHiZMipCount : 0u,
+                    _pipeline._ssrtgiWorkCounters?.View ?? default);
 
+                Material trace = _pipeline._ssrtgiWorkCounters == null ? _pipeline._rasterGiTraceMaterial! : _pipeline._rasterGiWorkTraceMaterial!;
                 using RenderContext.ComputeScope compute = context.RenderContext.BeginCompute();
-                compute.Dispatch(_pipeline._rasterGiTraceShader!, in root, new Extent3D((traceExt.X + 7u) / 8u, (traceExt.Y + 7u) / 8u, 1u));
+                compute.Dispatch(trace, in root, new Extent3D((traceExt.X + 7u) / 8u, (traceExt.Y + 7u) / 8u, 1u));
             }
 
             private void ExecuteDemosaic(in RenderGraphContext context)
@@ -1881,14 +1925,14 @@ public sealed partial class World3DScene
             public uint InterleavedDiffuse => Enabled ? 1u : 0u;
         }
 
-        [StructLayout(LayoutKind.Sequential, Size = 88)]
+        [StructLayout(LayoutKind.Sequential, Size = 96)]
         private readonly record struct RasterGiTraceRoot(
             GPUBufferView Frame, GPUBufferView Views, GPUBufferView ShadowFrame,
             GPUTextureId DepthTex, GPUTextureId NormalTex, GPUTextureId EmissiveTex, GPUTextureId MaterialTex,
             GPUTextureId Vol0, GPUTextureId Vol1, GPUTextureId Vol2, GPUTextureId Vol3,
             GPUTextureId OutDiffuseTex, GPUTextureId OutSpecularTex,
             GPUTextureId BounceSource, GPUTextureId HiZ, GPUTextureId OutCoverage,
-            uint SsrtgiFlags, float SsrtgiMaxDistance, uint HiZMipCount);
+            uint SsrtgiFlags, float SsrtgiMaxDistance, uint HiZMipCount, GPUBufferView WorkCounters);
 
         [StructLayout(LayoutKind.Explicit, Size = 496)]
         private readonly record struct VoxelFrameGpu(

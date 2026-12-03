@@ -137,6 +137,19 @@ public sealed partial class World3DScene : IDisposable
         return _rasterLighting.TryReadSsrtgiCoverage(out screenWeight);
     }
 
+    /// <summary>Synchronously reads diffuse trace work if the last submitted scene frame collected it.</summary>
+    /// <param name="work">Receives the counters, or the default value when unavailable.</param>
+    /// <returns>Whether a diagnostic RasterGI trace was submitted and no frame is being recorded.</returns>
+    public bool TryReadSsrtgiWork(out World3DSsrtgiWork work)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        work = default;
+        if (_context == null || _context.IsDisposed || _context.CurrentFrameId != 0 || _system.ActiveBackend == GraphicsBackend.NoGPU)
+            return false;
+        ReconcileFrame();
+        return _rasterLighting.TryReadSsrtgiWork(out work);
+    }
+
     /// <summary>Replaces the host-streamed explicit far heightfield centered on the anchor cell.</summary>
     /// <param name="width">Width of the height grid in texels.</param>
     /// <param name="height">Height of the height grid in texels.</param>

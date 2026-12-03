@@ -93,7 +93,7 @@ internal sealed record SandboxOptions
     public const string Usage = "26-PBRDeferred [--backend=VulkanCompact] [--interior | --procedural | --motion-demo | --large-world] " +
         "[--large-world-offset=X,Y,Z] [--streaming-radius=N] " +
         "[--asset-root=<parent of Bistro>] [--require-bistro] [--bistro-legacy-metallic] [--software-bc] " +
-        "[--no-gi] [--gi-trace=full|half] [--ssrtgi=off|hybrid|only] [--ssrtgi-reference] [--ssrtgi-range=M] " +
+        "[--no-gi] [--gi-trace=full|half] [--ssrtgi=off|hybrid|only] [--ssrtgi-reference] [--ssrtgi-range=M] [--ssrtgi-work] " +
         "[--no-clouds] [--no-vollight] [--no-ssr] [--no-forward] [--no-auto-exposure] [--rsm=on|off] " +
         "[--gi-debug=<view|0..15>] [--bootstrap-gi] [--fly-stress] [--point-lights | --no-point-lights] [--gpu-timings | --no-gpu-timings] " +
         "[--pos=x,y,z] [--look=x,y,z] [--size=1280x720] [--headless] [--frames=N] [--warmup-frames=N] [--capture=<path.png>]\n" +
@@ -101,6 +101,7 @@ internal sealed record SandboxOptions
         "--motion-demo animates a box in the procedural scene and displays signed motion vectors.\n" +
         "Hybrid traces voxels for unresolved directions. Only shows screen-space bounce and occluded environment light without voxels or RSM.\n" +
         "--ssrtgi-reference traces 8 directions instead of 4; --ssrtgi-range=M sets ray length (0.05..32 m, default 32). --gi-debug=SsrtgiCoverage or 15 shows screen weight.\n" +
+        "--ssrtgi-work reports actual trace and voxel-cone counts for the final submitted frame, independently of the debug view. Leave it off for normal GPU timings.\n" +
         "For A/B use the same --pos, --look, --gi-trace, --frames and --warmup-frames. Headless uses a fixed 1/60 s step.\n" +
         "--gpu-timings reports headless whole-graph GPU p95 separately from the timed-pass sum, DeferredDirect, DeferredLighting, RasterGi.Trace, Demosaic and half-rate Upsample.\n" +
         "Bistro enables its hand-placed fixture lights by default. --point-lights enables demo lights in the procedural scene.\n" +
@@ -139,6 +140,8 @@ internal sealed record SandboxOptions
     public SsrtgiMode? Ssrtgi { get; private init; }
     /// <summary>Gets whether to request the eight-direction screen trace.</summary>
     public bool SsrtgiReference { get; private init; }
+    /// <summary>Gets whether to collect and report final-frame RasterGI trace work.</summary>
+    public bool SsrtgiWork { get; private init; }
     /// <summary>Gets the optional maximum screen-ray distance in meters.</summary>
     public float? SsrtgiRange { get; private init; }
     /// <summary>Gets whether volumetric clouds are enabled.</summary>
@@ -243,6 +246,7 @@ internal sealed record SandboxOptions
                 case "--ssrtgi" when value.Equals("hybrid", StringComparison.OrdinalIgnoreCase): options = options with { Ssrtgi = SsrtgiMode.Hybrid }; break;
                 case "--ssrtgi" when value.Equals("only", StringComparison.OrdinalIgnoreCase): options = options with { Ssrtgi = SsrtgiMode.Only }; break;
                 case "--ssrtgi-reference" when equals < 0: options = options with { SsrtgiReference = true }; break;
+                case "--ssrtgi-work" when equals < 0: options = options with { SsrtgiWork = true }; break;
                 case "--ssrtgi-range" when float.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out float range) &&
                     range is >= MinSsrtgiDistance and <= MaxSsrtgiDistance:
                     options = options with { SsrtgiRange = range };

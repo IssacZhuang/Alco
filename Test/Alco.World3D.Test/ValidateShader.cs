@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Runtime.InteropServices;
 using Alco.Graphics;
 using Alco.Rendering;
 using NUnit.Framework;
@@ -59,7 +60,7 @@ public sealed class ValidateShader
         ("World3DVoxelMip", 24u),
         ("World3DVoxelMipChain", 32u),
         ("World3DVoxelPropagate", 88u),
-        ("World3DRasterGiTrace", 88u),
+        ("World3DRasterGiTrace", 96u),
         ("World3DRasterGiDemosaic", 88u),
         ("World3DRasterGiUpsample", 92u),
         // Volumetric Clouds & Light
@@ -143,7 +144,19 @@ public sealed class ValidateShader
 
         foreach ((string kernel, uint rootBytes) in s_computeKernels)
         {
-            CompiledShader compiled = compiler.Compile(kernel, ShaderPipelineKind.Compute);
+            if (kernel == "World3DRasterGiTrace")
+            {
+                ValidateKernel(kernel, rootBytes, "false");
+                ValidateKernel(kernel, rootBytes, "true");
+                continue;
+            }
+            ValidateKernel(kernel, rootBytes);
+        }
+
+        void ValidateKernel(string kernel, uint rootBytes, string? collectWork = null)
+        {
+            ShaderCompileOptions? options = collectWork == null ? null : new() { SpecializationArgs = [collectWork] };
+            CompiledShader compiled = compiler.Compile(kernel, ShaderPipelineKind.Compute, options);
             ShaderRootLayout root = compiled.Reflection.Root
                 ?? throw new AssertionException($"Kernel '{kernel}' ({target}) did not reflect a [GPURoot].");
             Assert.That(root.SizeBytes, Is.EqualTo(rootBytes), $"{kernel} ({target}) root size");
@@ -163,6 +176,15 @@ public sealed class ValidateShader
                 AssertTextureId("BounceSource", 64);
                 AssertTextureId("HiZ", 68);
                 AssertTextureId("OutCoverage", 72);
+                AssertScalar("SsrtgiFlags", 76, ShaderScalarType.UInt32);
+                AssertScalar("SsrtgiMaxDistance", 80, ShaderScalarType.Float32);
+                AssertScalar("HiZMipCount", 84, ShaderScalarType.UInt32);
+                ShaderFieldLayout counters = root.Fields[^1];
+                Assert.That((counters.Name, counters.OffsetBytes, counters.SizeBytes, counters.Semantic),
+                    Is.EqualTo(("WorkCounters", 88u, 8u, ShaderFieldSemantic.BufferView)), $"{kernel} ({target}, collectWork={collectWork})");
+                if (target is ShaderTarget.Spirv or ShaderTarget.SpirvCompact)
+                    Assert.That(HasSpirvAtomicAdd(compiled.GetStage(ShaderStageKind.Compute).Code.Span), Is.EqualTo(collectWork == "true"),
+                        $"{kernel} ({target}, collectWork={collectWork}): only the instrumented kernel may contain OpAtomicIAdd.");
             }
             else if (kernel == "World3DRasterGiDemosaic")
             {
@@ -233,6 +255,27 @@ public sealed class ValidateShader
             CompiledShader forward = compiler.CompileComposed("World3DForward", surface, ShaderPipelineKind.Graphics);
             Assert.That(forward.Reflection.Root?.SizeBytes, Is.EqualTo(128u), $"World3DForward+{surface} ({target})");
         }
+    }
+
+    private static bool HasSpirvAtomicAdd(ReadOnlySpan<byte> code)
+    {
+        const int headerWords = 5;
+        const uint opAtomicIAdd = 234;
+        ReadOnlySpan<uint> words = MemoryMarshal.Cast<byte, uint>(code);
+        Assert.That(code.Length % sizeof(uint), Is.Zero);
+        Assert.That(words.Length, Is.GreaterThanOrEqualTo(headerWords));
+        Assert.That(words[0], Is.EqualTo(0x0723_0203u));
+        for (int i = headerWords; i < words.Length;)
+        {
+            uint instruction = words[i];
+            int wordCount = (int)(instruction >> 16);
+            if (wordCount == 0 || wordCount > words.Length - i)
+                throw new AssertionException($"Invalid SPIR-V instruction length at word {i}.");
+            if ((instruction & 0xffffu) == opAtomicIAdd)
+                return true;
+            i += wordCount;
+        }
+        return false;
     }
 
     private static void RegisterAllWorld3DModules(ShaderCompiler compiler)

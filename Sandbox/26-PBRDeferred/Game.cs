@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Numerics;
 using Alco;
 using Alco.Engine;
@@ -117,6 +118,7 @@ internal sealed class Game : GameEngine
             }
             if (options.SsrtgiReference)
                 scene.RasterGi.SsrtgiReference = true;
+            scene.RasterGi.SsrtgiWorkDiagnostics = options.SsrtgiWork;
             if (options.SsrtgiRange is float range)
                 scene.RasterGi.SsrtgiMaxDistanceMeters = range;
             scene.VolumetricClouds.Enabled = options.CloudsEnabled;
@@ -354,8 +356,12 @@ internal sealed class Game : GameEngine
     protected override void OnStop()
     {
         ReleaseMouseLook();
-        // The presenter has already submitted the final recorded frame.
-        if (!_failed && _renderedFrames == _options.Frames)
+        // Read the final submission before verification drains any retirement frames.
+        if (_failed)
+            return;
+        if (_options.SsrtgiWork && _renderedFrames > 0)
+            LogSsrtgiWork();
+        if (_renderedFrames == _options.Frames)
             CompleteVerification();
     }
 
@@ -1267,6 +1273,22 @@ internal sealed class Game : GameEngine
         double p95 = samples[(int)Math.Ceiling(samples.Count * 0.95) - 1];
         double p99 = samples[(int)Math.Ceiling(samples.Count * 0.99) - 1];
         Log.Info(FormattableString.Invariant($"[{label}] samples={samples.Count}, mean={mean:F3}ms, p95={p95:F3}ms, p99={p99:F3}ms, max={samples[^1]:F3}ms"));
+    }
+
+    private void LogSsrtgiWork()
+    {
+        if (!_scene.TryReadSsrtgiWork(out World3DSsrtgiWork work))
+        {
+            Log.Info("[SSRTGI work] available=false");
+            return;
+        }
+        Log.Info(string.Create(CultureInfo.InvariantCulture,
+            $"[SSRTGI work] receivers={work.Receivers}, screenReceivers={work.ScreenReceivers}, hemisphereRejected={work.HemisphereRejected}, " +
+            $"marchedRays={work.MarchedRays}, fullSurfaceHits={work.FullSurfaceHits}, partialSurfaceHits={work.PartialSurfaceHits}, " +
+            $"ineligibleSurfaceHits={work.IneligibleSurfaceHits}, frustumExits={work.FrustumExits}, budgetExits={work.BudgetExits}, " +
+            $"skyProofs={work.SkyProofs}, skyHits={work.SkyHits}, hiZLoads={work.HiZLoads}, depthLoads={work.DepthLoads}, planeTests={work.PlaneTests}, " +
+            $"screenFallbackCones={work.ScreenFallbackCones}, directVoxelCones={work.DirectVoxelCones}, clearRays={work.ClearRays}, " +
+            $"invalidRays={work.InvalidRays}, occludedRays={work.OccludedRays}, cellAdvances={work.CellAdvances}"));
     }
 
     private void CompleteVerification()

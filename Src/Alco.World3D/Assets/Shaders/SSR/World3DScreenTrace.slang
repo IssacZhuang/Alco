@@ -24,6 +24,17 @@ public static const uint WORLD3D_SCREEN_UNRESOLVED = 0u;
 public static const uint WORLD3D_SCREEN_SURFACE = 1u;
 public static const uint WORLD3D_SCREEN_SKY = 2u;
 public static const uint WORLD3D_SCREEN_CLEAR = 3u; // A verified finite interval, not an environment hit.
+public static const uint WORLD3D_SCREEN_REJECTED = 4u; // Below the receiver horizon: known black without tracing.
+
+public static const uint WORLD3D_SCREEN_END_INVALID = 0u;
+public static const uint WORLD3D_SCREEN_END_HORIZON = 1u;
+public static const uint WORLD3D_SCREEN_END_HIT = 2u;
+public static const uint WORLD3D_SCREEN_END_INELIGIBLE = 3u;
+public static const uint WORLD3D_SCREEN_END_SKY = 4u;
+public static const uint WORLD3D_SCREEN_END_RANGE = 5u;
+public static const uint WORLD3D_SCREEN_END_FRUSTUM = 6u;
+public static const uint WORLD3D_SCREEN_END_OCCLUDED = 7u;
+public static const uint WORLD3D_SCREEN_END_BUDGET = 8u;
 
 public struct World3DScreenHit
 {
@@ -32,7 +43,29 @@ public struct World3DScreenHit
     public float linearDepth;
     public float3 eyeRelative; // SURFACE: contact; CLEAR/SKY: the observed finite endpoint, never a point at infinity.
     public float confidence; // Geometric support, independent of the radiance or eligibility of the sample.
-    public float clearDistance; // For CLEAR/SKY: observed finite flight from the biased origin, in meters.
+    public float clearDistance; // Verified pencil-ray prefix from the biased origin in meters; zero if unobserved.
+};
+
+/// Diffuse screen evidence before any world-space continuation or environment boundary condition.
+public struct World3DDiffuseScreenSample
+{
+    public uint kind;
+    public uint reason;
+    public float3 direction;
+    public World3DScreenHit hit;
+    public float3 radiance; // Unweighted incident light from an eligible SURFACE, including opaque black.
+    public float resolved; // Screen contribution; the world-space tracer owns 1 - resolved.
+};
+
+/// Logical texture reads and traversal work; excludes receiver preparation and world-space fallback.
+public struct World3DDiffuseScreenWork
+{
+    public uint marchedRays;
+    public uint hiZLoads;
+    public uint depthLoads;
+    public uint planeTests;
+    public uint cellAdvances;
+    public uint skyProofs;
 };
 
 // World3DHiZBuild stores full-resolution level k in mip k-1. Its last cell owns the odd tail on each axis.
@@ -290,6 +323,7 @@ struct DiffuseScreenGeometry
     float3 eyeStepY;
     float3 dir;
     float pixelFootprint;
+    float maxRelativeSlope;
     float maxThickness;
     float2 thicknessOverNear;
     World3DScreenMarch march;
@@ -306,16 +340,17 @@ bool definitelyHidden(float rayZ, float farthest, DiffuseScreenGeometry g)
 // Depth within a projected plane is affine in screen coordinates, just like the ray's reverse-Z.
 // Use the G-buffer geometric normal, not a normal map. Limit its extrapolation to depth variation actually
 // supported by the leaf's 2x2 HiZ cell: interpolated vertex normals need not be triangle-plane normals.
-uint resolveDiffusePixel(DiffuseScreenGeometry g, World3DView view, GPUTextureId normalTex, GPUTextureId emissiveTex,
-    int2 pixel, float sceneZ, float halfRange, float2 entryPx, float2 exitPx, float entryZ, float exitZ,
-    inout World3DScreenHit hit)
+uint resolveDiffusePixel<let collectWork : bool>(DiffuseScreenGeometry g, World3DView view, GPUTextureId normalTex,
+    GPUTextureId emissiveTex, int2 pixel, float sceneZ, float halfRange, float2 entryPx, float2 exitPx,
+    float entryZ, float exitZ, inout World3DScreenHit hit, inout World3DDiffuseScreenWork work)
 {
-    float support = min(halfRange, 0.5 * sceneZ);
+    float support = min(halfRange, g.maxRelativeSlope * sceneZ);
     if (sceneZ == 0.0 || min(entryZ, exitZ) > sceneZ + support)
         return WORLD3D_SCREEN_CLEAR;
     if (definitelyHidden(entryZ, sceneZ - support, g))
         return WORLD3D_SCREEN_UNRESOLVED;
 
+    if (collectWork) ++work.planeTests;
     int3 p = int3(pixel, 0);
     float nx = gpu_texture<Texture2D<float4>>(normalTex.index).Load(p).a;
     float ny = gpu_texture<Texture2D<float4>>(emissiveTex.index).Load(p).a;
@@ -371,9 +406,9 @@ uint resolveDiffusePixel(DiffuseScreenGeometry g, World3DView view, GPUTextureId
 
 // Walk a complete interval in order. Charge the budget for traversed cells, not empty hierarchy descents;
 // after advancing, only the largest newly entered node needs testing (an already refined parent is still valid).
-uint traceDiffuseSpan(float3 a, float3 b, DiffuseScreenGeometry g, World3DView view, Texture2D<float> depthTex,
-    Texture2D<float2> hizTex, GPUTextureId normalTex, GPUTextureId emissiveTex, inout uint remaining,
-    inout World3DScreenHit hit)
+uint traceDiffuseSpan<let collectWork : bool>(float3 a, float3 b, DiffuseScreenGeometry g, World3DView view,
+    Texture2D<float> depthTex, Texture2D<float2> hizTex, GPUTextureId normalTex, GPUTextureId emissiveTex,
+    inout uint remaining, inout World3DScreenHit hit, out float t, inout World3DDiffuseScreenWork work)
 {
     float2 origin = a.xy * float2(g.dims);
     float2 endPx = b.xy * float2(g.dims);
@@ -386,11 +421,32 @@ uint traceDiffuseSpan(float3 a, float3 b, DiffuseScreenGeometry g, World3DView v
     float2 invDelta = rcp(max(walkDelta, 1e-30));
     int2 walk = clamp(directedPixel(origin, delta), int2(0), g.dims - 1) ^ flip;
     int2 stopPixel = clamp(directedPixel(endPx, -delta), int2(0), g.dims - 1);
-    int2 stop = stopPixel ^ flip;
     int maxLevel = min(g.march.hiZMipCount, 16);
-    int level = min(2, maxLevel);
+    int2 stop = stopPixel ^ flip;
+    t = 0.0;
+    if (all(walk == stop) && remaining != 0u)
+    {
+        if (collectWork) ++work.depthLoads;
+        float sceneZ = depthTex.Load(int3(stopPixel, 0));
+        if (min(a.z, b.z) <= (1.0 + g.maxRelativeSlope) * sceneZ && sceneZ > 0.0)
+        {
+            if (definitelyHidden(a.z, (1.0 - g.maxRelativeSlope) * sceneZ, g))
+                return WORLD3D_SCREEN_UNRESOLVED;
+            if (collectWork) ++work.hiZLoads;
+            int2 cell = min(stopPixel >> 1, screenLevelDims(g.dims, 1) - 1);
+            float2 bounds = hizTex.Load(int3(cell, 0));
+            uint result = resolveDiffusePixel<collectWork>(g, view, normalTex, emissiveTex, stopPixel, sceneZ,
+                0.5 * (bounds.y - bounds.x), origin, endPx, a.z, b.z, hit, work);
+            if (result != WORLD3D_SCREEN_CLEAR)
+                return result;
+        }
+        --remaining;
+        if (collectWork) ++work.cellAdvances;
+        return WORLD3D_SCREEN_CLEAR;
+    }
+    int2 spanBits = walk ^ stop;
+    int level = min(min(2, maxLevel), max(1, int(firstbithigh(uint(spanBits.x | spanBits.y))) + 1));
     float inverseZTravel = rcp(max(a.z - b.z, 1e-30));
-    float t = 0.0;
     float entryZ = a.z;
     float halfRange = 0.0;
     while (remaining != 0u)
@@ -402,14 +458,13 @@ uint traceDiffuseSpan(float3 a, float3 b, DiffuseScreenGeometry g, World3DView v
         float pad = 0.0;
         if (level > 0)
         {
+            if (collectWork) ++work.hiZLoads;
             float2 bounds = hizTex.Load(int3(cell, level - 1));
             pad = 0.5 * (bounds.y - bounds.x);
-            upper = bounds.y > 0.0 ? bounds.y + pad : -1.0;
-            // At an already ambiguous entry we must descend regardless of the cell exit. Do not compute its
-            // DDA boundary at every intermediate mip. An entry behind *all* supported slabs stops, never skips.
+            upper = bounds.y > 0.0 ? bounds.y + min(pad, bounds.y * g.maxRelativeSlope) : -1.0;
             if (entryZ <= upper)
             {
-                if (definitelyHidden(entryZ, max(0.5 * bounds.x, bounds.x - pad), g))
+                if (definitelyHidden(entryZ, max(bounds.x * (1.0 - g.maxRelativeSlope), bounds.x - pad), g))
                     return WORLD3D_SCREEN_UNRESOLVED;
                 if (level == 1) halfRange = pad;
                 --level;
@@ -439,12 +494,14 @@ uint traceDiffuseSpan(float3 a, float3 b, DiffuseScreenGeometry g, World3DView v
         }
         if (level == 0 && exitT > t)
         {
-            uint result = resolveDiffusePixel(g, view, normalTex, emissiveTex, pixel, depthTex.Load(int3(pixel, 0)),
-                halfRange, origin + delta * t, origin + delta * exitT, entryZ, exitZ, hit);
+            if (collectWork) ++work.depthLoads;
+            uint result = resolveDiffusePixel<collectWork>(g, view, normalTex, emissiveTex, pixel,
+                depthTex.Load(int3(pixel, 0)), halfRange, origin + delta * t, origin + delta * exitT, entryZ, exitZ, hit, work);
             if (result != WORLD3D_SCREEN_CLEAR)
                 return result;
         }
         --remaining;
+        if (collectWork) ++work.cellAdvances;
         if (all(done))
             return WORLD3D_SCREEN_CLEAR;
         int2 next = clamp(int2(floor(walkOrigin + walkDelta * exitT)), walk, lastInside);
@@ -459,19 +516,28 @@ uint traceDiffuseSpan(float3 a, float3 b, DiffuseScreenGeometry g, World3DView v
     return WORLD3D_SCREEN_UNRESOLVED;
 }
 
-/// Traces a unit diffuse direction from its biased clip-space origin. SURFACE identifies the first supported front
-/// face, CLEAR only a verified finite flight, and SKY an unobstructed continuation to a visible zero-depth direction.
-/// A hidden layer, unobserved start or exhausted finite march has no visibility evidence (UNRESOLVED).
-public uint world3d_trace_diffuse_screen_ray(float4 clipOrigin, float3 dir, float maxDistance, uint2 fullDims,
-    World3DScreenMarch march, World3DView view, Texture2D<float> depthTex, GPUTextureId hiZ, GPUTextureId normalTex,
-    GPUTextureId emissiveTex, int2 receiverPixel, out World3DScreenHit hit)
+/// Traces a unit diffuse direction from its biased origin, independently of the world-space tracer.
+/// CLEAR certifies only the observed interval; neither a frustum exit nor a failed sky proof implies an open far field.
+public World3DDiffuseScreenSample world3d_trace_diffuse_screen_ray<let collectWork : bool>(float4 clipOrigin,
+    float3 dir, float3 geomNormal, float maxDistance, uint2 fullDims, World3DScreenMarch march, World3DView view,
+    Texture2D<float> depthTex, GPUTextureId hiZ, GPUTextureId normalTex, GPUTextureId emissiveTex,
+    GPUTextureId bounceSource, int2 receiverPixel, inout World3DDiffuseScreenWork work)
 {
-    hit = (World3DScreenHit)0;
+    World3DDiffuseScreenSample sample = (World3DDiffuseScreenSample)0;
+    sample.direction = dir;
+    // The material normal before normal mapping defines the horizon, not the camera-facing offset normal.
+    if (dot(dir, geomNormal) <= 0.0)
+    {
+        sample.kind = WORLD3D_SCREEN_REJECTED;
+        sample.reason = WORLD3D_SCREEN_END_HORIZON;
+        sample.resolved = 1.0;
+        return sample;
+    }
     if (!(maxDistance > 0.0 && march.nearPlane > 0.0 && clipOrigin.w >= march.nearPlane) || any(fullDims == 0u)
         || !all(isfinite(clipOrigin)) || !all(isfinite(float4(dir, maxDistance))) || !(dot(dir, dir) > 0.0)
         || any(abs(clipOrigin.xy) >= clipOrigin.w) || hiZ.index == 0u || march.hiZMipCount <= 0
-        || normalTex.index == 0u || emissiveTex.index == 0u)
-        return WORLD3D_SCREEN_UNRESOLVED;
+        || normalTex.index == 0u || emissiveTex.index == 0u || bounceSource.index == 0u)
+        return sample;
 
     // Clip in homogeneous space before division. In particular, extending a ray from 3 to 32 meters cannot
     // send a behind-camera endpoint through the perspective divide or change the first pixel inspected.
@@ -481,12 +547,12 @@ public uint world3d_trace_diffuse_screen_ray(float4 clipOrigin, float3 dir, floa
     float4 rates = -(d.w + float4(d.xy, -d.xy)) * rcp(clearance);
     float nearGap = clipOrigin.w - march.nearPlane;
     if (nearGap == 0.0 && d.w < 0.0)
-        return WORLD3D_SCREEN_UNRESOLVED;
+        return sample;
     float invFlight = max(max(rates.x, rates.y), max(rates.z, rates.w));
     invFlight = max(invFlight, -d.w / max(nearGap, 1e-30));
     float flight = rcp(max(rcp(maxDistance), invFlight));
     if (!(flight > 0.0))
-        return WORLD3D_SCREEN_UNRESOLVED;
+        return sample;
     float4 clipEnd = clipOrigin + d * flight;
     float endW = max(march.nearPlane, clipEnd.w);
     float2 uvScale = float2(0.5, -0.5);
@@ -500,38 +566,63 @@ public uint world3d_trace_diffuse_screen_ray(float4 clipOrigin, float3 dir, floa
     g.eyeStepX = 2.0 * g.invDims.x * view.CameraInvVP[0].xyz;
     g.eyeStepY = -2.0 * g.invDims.y * view.CameraInvVP[1].xyz;
     g.pixelFootprint = length(g.eyeStepY); // World3D's perspective aspect matches the viewport: pixels are square.
+    // One pixel of a discontinuity is not evidence for a plane extending dozens of pixel footprints in depth.
+    g.maxRelativeSlope = min(0.5, 8.0 * g.pixelFootprint);
     g.dir = dir;
     g.maxThickness = 0.1 * maxDistance;
     g.thicknessOverNear = float2(march.thickness, g.maxThickness) / march.nearPlane;
     g.march = march;
     Texture2D<float2> hizTex = gpu_texture<Texture2D<float2>>(hiZ.index);
     uint remaining = march.maxSteps;
+    if (collectWork) ++work.marchedRays;
     // One generated walk loop for both the real ray and the optional sky proof, not two inlined marchers.
     [loop]
     for (uint pass = 0u; pass < 2u; ++pass)
     {
         World3DScreenHit candidate = (World3DScreenHit)0;
-        uint result = traceDiffuseSpan(a, b, g, view, depthTex, hizTex, normalTex, emissiveTex, remaining, candidate);
+        float clearT;
+        uint result = traceDiffuseSpan<collectWork>(a, b, g, view, depthTex, hizTex, normalTex, emissiveTex,
+            remaining, candidate, clearT, work);
         if (pass != 0u)
         {
             // A failed optional sky proof cannot erase the already established finite CLEAR interval.
-            if (result != WORLD3D_SCREEN_CLEAR)
-                return WORLD3D_SCREEN_CLEAR;
-            hit.uv = b.xy;
-            hit.pixel = clamp(int2(b.xy * float2(g.dims)), int2(0), g.dims - 1);
-            return WORLD3D_SCREEN_SKY;
+            if (result == WORLD3D_SCREEN_CLEAR)
+            {
+                sample.kind = WORLD3D_SCREEN_SKY;
+                sample.reason = WORLD3D_SCREEN_END_SKY;
+                sample.hit.uv = b.xy;
+                sample.hit.pixel = clamp(int2(b.xy * float2(g.dims)), int2(0), g.dims - 1);
+                sample.resolved = 1.0;
+            }
+            break;
         }
+        sample.kind = result;
         if (result != WORLD3D_SCREEN_CLEAR)
         {
-            hit = candidate;
-            return result;
+            sample.hit = candidate;
+            // The entry of the first unverified cell, not its exit or an approximate contact. Projected t is not meters.
+            sample.hit.clearDistance = flight * (clearT * clipOrigin.w / lerp(endW, clipOrigin.w, clearT));
+            sample.reason = remaining == 0u ? WORLD3D_SCREEN_END_BUDGET : WORLD3D_SCREEN_END_OCCLUDED;
+            if (result == WORLD3D_SCREEN_SURFACE)
+            {
+                float4 source = gpu_texture<Texture2D<float4>>(bounceSource.index).Load(int3(candidate.pixel, 0));
+                sample.reason = WORLD3D_SCREEN_END_INELIGIBLE;
+                if (source.a >= 0.5)
+                {
+                    sample.reason = WORLD3D_SCREEN_END_HIT;
+                    sample.radiance = source.rgb;
+                    sample.resolved = candidate.confidence;
+                }
+            }
+            break;
         }
-        hit.uv = b.xy;
-        hit.pixel = clamp(directedPixel(b.xy * float2(g.dims), a.xy - b.xy), int2(0), g.dims - 1);
-        hit.linearDepth = endW;
-        hit.eyeRelative = screenEyeRay(b.xy, view) * endW;
-        hit.clearDistance = flight;
-        hit.confidence = 1.0;
+        sample.reason = invFlight > rcp(maxDistance) ? WORLD3D_SCREEN_END_FRUSTUM : WORLD3D_SCREEN_END_RANGE;
+        sample.hit.uv = b.xy;
+        sample.hit.pixel = clamp(directedPixel(b.xy * float2(g.dims), a.xy - b.xy), int2(0), g.dims - 1);
+        sample.hit.linearDepth = endW;
+        sample.hit.eyeRelative = screenEyeRay(b.xy, view) * endW;
+        sample.hit.clearDistance = flight;
+        sample.hit.confidence = 1.0;
 
         // A finite sky pixel is not necessarily this ray's sky. Test the actual vanishing point, then verify
         // the remaining corridor. The coarsest HiZ tile cheaply rules out a frame/region with no sky anywhere.
@@ -541,10 +632,15 @@ public uint world3d_trace_diffuse_screen_ray(float4 clipOrigin, float3 dir, floa
         int2 skyPixel = clamp(int2(skyUv * float2(g.dims)), int2(0), g.dims - 1);
         int top = min(march.hiZMipCount, 16);
         int2 tile = min(skyPixel >> uint(top), screenLevelDims(g.dims, top) - 1);
-        if (hizTex.Load(int3(tile, top - 1)).x > 0.0 || depthTex.Load(int3(skyPixel, 0)) > 0.0)
+        if (collectWork) ++work.hiZLoads;
+        if (hizTex.Load(int3(tile, top - 1)).x > 0.0)
             break;
+        if (collectWork) ++work.depthLoads;
+        if (depthTex.Load(int3(skyPixel, 0)) > 0.0)
+            break;
+        if (collectWork) ++work.skyProofs;
         a = b;
         b = float3(skyUv, 0.0);
     }
-    return WORLD3D_SCREEN_CLEAR;
+    return sample;
 }

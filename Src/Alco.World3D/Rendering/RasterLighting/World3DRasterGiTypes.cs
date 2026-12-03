@@ -17,6 +17,9 @@ public sealed class World3DRasterGiSettings
     /// <summary>Gets or sets whether SSRTGI integrates eight hemisphere directions instead of four.</summary>
     public bool SsrtgiReference { get; set; }
 
+    /// <summary>Gets or sets whether to count diffuse trace work, including voxel-only tracing, for on-demand readback.</summary>
+    public bool SsrtgiWorkDiagnostics { get; set; }
+
     /// <summary>Gets or sets the maximum screen-space ray length in meters, clamped to [0.05, 32].</summary>
     public float SsrtgiMaxDistanceMeters { get; set; } = 32f;
 
@@ -62,6 +65,34 @@ public sealed class World3DRasterGiSettings
     /// <summary>Gets or sets the maximum number of point lights injected into RasterGI, clamped to [0, 256].</summary>
     public int MaxPointLights { get; set; } = 64;
 }
+
+/// <summary>Counts diffuse screen-space traversal and voxel cone work for one RasterGI trace dispatch.</summary>
+/// <param name="Receivers">Trace samples with a receiver, excluding sky and padding.</param>
+/// <param name="ScreenReceivers">Receivers that selected screen-space tracing.</param>
+/// <param name="HemisphereRejected">Directions rejected by the receiver's geometric horizon before marching.</param>
+/// <param name="MarchedRays">Directions passed to the screen-space marcher.</param>
+/// <param name="FullSurfaceHits">Eligible surface hits with full screen weight.</param>
+/// <param name="PartialSurfaceHits">Eligible surface hits with partial screen weight.</param>
+/// <param name="IneligibleSurfaceHits">Surface hits that cannot supply diffuse bounce.</param>
+/// <param name="FrustumExits">Finite clear intervals ending at the viewport or near plane instead of the requested range.</param>
+/// <param name="BudgetExits">Unresolved finite rays that ran out of cell advances, excluding optional sky proofs.</param>
+/// <param name="SkyProofs">Additional corridors actually marched after a clear finite interval and a zero-depth vanishing point.</param>
+/// <param name="SkyHits">Rays that reached verified sky.</param>
+/// <param name="HiZLoads">Hierarchical depth samples read during traversal.</param>
+/// <param name="DepthLoads">Full-resolution depth samples read during traversal.</param>
+/// <param name="PlaneTests">Surface plane intersection tests.</param>
+/// <param name="ScreenFallbackCones">Actual diffuse cone calls after screen selection, including invalid ray origins.</param>
+/// <param name="DirectVoxelCones">Actual diffuse cone calls on receivers that did not select screen tracing.</param>
+/// <param name="ClearRays">Rays with a verified finite clear segment but no surface or sky hit.</param>
+/// <param name="InvalidRays">Rays reported invalid by the screen-space marcher.</param>
+/// <param name="OccludedRays">Rays reported occluded by the screen-space marcher.</param>
+/// <param name="CellAdvances">Traversal steps that advanced past a screen-space cell.</param>
+[StructLayout(LayoutKind.Sequential, Size = 80)]
+public readonly record struct World3DSsrtgiWork(
+    uint Receivers, uint ScreenReceivers, uint HemisphereRejected, uint MarchedRays,
+    uint FullSurfaceHits, uint PartialSurfaceHits, uint IneligibleSurfaceHits, uint FrustumExits, uint BudgetExits,
+    uint SkyProofs, uint SkyHits, uint HiZLoads, uint DepthLoads, uint PlaneTests,
+    uint ScreenFallbackCones, uint DirectVoxelCones, uint ClearRays, uint InvalidRays, uint OccludedRays, uint CellAdvances);
 
 /// <summary>Stores the GPU-driven RasterGI brick pool, fallback, and indirect dispatch counters read back with low frequency.</summary>
 [StructLayout(LayoutKind.Sequential, Size = 40)]

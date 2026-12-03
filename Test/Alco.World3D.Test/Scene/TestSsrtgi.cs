@@ -1,4 +1,6 @@
 using System.Numerics;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using Alco.Graphics;
 using NUnit.Framework;
 
@@ -9,6 +11,119 @@ public sealed partial class TestWorld3DPhase3
     private const int SsrtgiSize = 128;
     private static readonly World3DCamera s_ssrtgiCamera = new(new(0, 0, 0.95), Quaternion.Identity, MathF.PI / 2, 0.1f);
     private static readonly (int X0, int X1, int Y0, int Y1) s_ssrtgiShelfPatch = (44, 84, 40, 48);
+
+    /// <summary>Checks the named readback fields against the twenty consecutive GPU counter slots.</summary>
+    [Test, Category("NoGPU")]
+    public void NoGpuSsrtgiWork_MatchesCounterBufferLayout()
+    {
+        uint[] slots = Enumerable.Range(1, 20).Select(i => (uint)i).ToArray();
+        Assert.That(Unsafe.SizeOf<World3DSsrtgiWork>(), Is.EqualTo(slots.Length * sizeof(uint)));
+        var work = MemoryMarshal.Read<World3DSsrtgiWork>(MemoryMarshal.AsBytes(slots.AsSpan()));
+        uint[] decoded =
+        [
+            work.Receivers, work.ScreenReceivers, work.HemisphereRejected, work.MarchedRays, work.FullSurfaceHits,
+            work.PartialSurfaceHits, work.IneligibleSurfaceHits, work.FrustumExits, work.BudgetExits, work.SkyProofs,
+            work.SkyHits, work.HiZLoads, work.DepthLoads, work.PlaneTests, work.ScreenFallbackCones, work.DirectVoxelCones,
+            work.ClearRays, work.InvalidRays, work.OccludedRays, work.CellAdvances,
+        ];
+        Assert.That(decoded, Is.EqualTo(slots));
+    }
+
+    /// <summary>Checks opt-in, submission lifetime, and four-direction Only work without requiring a coverage view.</summary>
+    [Test, NonParallelizable, Category("AlcoGpu"), Category("VulkanCompact")]
+    public void VulkanCompactSsrtgi_WorkRequiresAnOptedInSubmission()
+    {
+        using SceneHarness harness = new(GraphicsBackend.VulkanCompact);
+        using Texture output = harness.CreateOutput(SsrtgiSize, SsrtgiSize);
+        ConfigureSsrtgi(harness, reference: false);
+        World3DScene scene = harness.Scene;
+        var gi = scene.RasterGi;
+        gi.SsrtgiOnly = true;
+        // Tilt the shading normal toward +X without tilting the floor. Both below-horizon directions
+        // and verified sky are now common, and neither may count as an unresolved voxel fallback.
+        Assert.That(scene.TryCreateTexture(new TextureDesc { Extent = new(1, 1, 1), Format = Format.Rg8Unorm },
+            [240, 128], out var tilted), Is.True);
+        AddSsrtgiFloor(scene, new World3DMaterialDesc { NormalTexture = tilted });
+        Assert.That(gi.SsrtgiWorkDiagnostics, Is.False);
+        scene.LightingDebugView = World3DLightingDebugView.SsrtgiCoverage;
+        harness.SubmitFrame(output, s_ssrtgiCamera); // Make the floor resident.
+        harness.SubmitFrame(output, s_ssrtgiCamera);
+        Assert.That(scene.TryReadSsrtgiCoverage(out float weight), Is.True);
+        Assert.That(weight, Is.Positive);
+        Assert.That(scene.TryReadSsrtgiWork(out _), Is.False, "Coverage must not enable work collection.");
+
+        gi.SsrtgiWorkDiagnostics = true;
+        scene.LightingDebugView = World3DLightingDebugView.None;
+        harness.RecordFrame(output, s_ssrtgiCamera);
+        Assert.That(scene.TryReadSsrtgiWork(out _), Is.False, "Recording is not submission.");
+        harness.Context.DiscardFrame();
+        Assert.That(scene.TryReadSsrtgiWork(out _), Is.False, "A discarded trace cannot publish counters.");
+        World3DSsrtgiWork work = SubmitSsrtgiWork(harness, output, 4);
+        Assert.That(scene.TryReadSsrtgiCoverage(out _), Is.False, "Work collection must not enable the coverage view.");
+        Assert.That(work.Receivers, Is.InRange(1u, (uint)(SsrtgiSize * SsrtgiSize - 1)), "Sky pixels are not receivers.");
+        Assert.That(work.HemisphereRejected, Is.Positive);
+        Assert.That(work.SkyHits, Is.Positive);
+        Assert.That(work.FrustumExits, Is.Positive);
+        Assert.That(work.ScreenFallbackCones, Is.Zero, "Even a real frustum miss cannot run a voxel cone in Only.");
+        Assert.That(work.DirectVoxelCones, Is.Zero);
+
+        gi.SsrtgiWorkDiagnostics = false;
+        harness.SubmitFrame(output, s_ssrtgiCamera);
+        Assert.That(scene.TryReadSsrtgiWork(out _), Is.False, "Do not return stale work from the last diagnostic frame.");
+    }
+
+    /// <summary>Checks eight-direction Hybrid cone calls, including fractional black hits, rejected sources, and bypassed screen tracing.</summary>
+    [Test, NonParallelizable, Category("AlcoGpu"), Category("VulkanCompact")]
+    public void VulkanCompactSsrtgi_HybridWorkCountsConeCallsNotUncoveredWeight()
+    {
+        const uint directions = 8;
+        using SceneHarness harness = new(GraphicsBackend.VulkanCompact);
+        using Texture output = harness.CreateOutput(SsrtgiSize, SsrtgiSize);
+        ConfigureSsrtgi(harness, reference: true);
+        World3DScene scene = harness.Scene;
+        WorldInstanceHandle wall = BuildSsrtgiCorner(scene, Vector3.Zero, dynamicWall: true);
+        var gi = scene.RasterGi;
+        gi.SsrtgiOnly = false;
+        gi.SsrtgiWorkDiagnostics = true;
+        scene.LightingDebugView = World3DLightingDebugView.SsrtgiCoverage;
+        harness.SubmitFrame(output, s_ssrtgiCamera);
+        World3DSsrtgiWork hit = SubmitSsrtgiWork(harness, output, directions);
+        Assert.That(scene.TryReadSsrtgiCoverage(out float weight), Is.True);
+        Assert.That(hit.Receivers, Is.EqualTo((uint)(SsrtgiSize * SsrtgiSize)), "The floor and wall fill this one full-rate frame.");
+        Assert.That(hit.ScreenReceivers, Is.EqualTo(hit.Receivers), "The nearby corner is entirely within screening range.");
+        Assert.That(hit.InvalidRays, Is.Positive, "Biasing the front wall toward the eye puts its outermost rays outside the frustum before marching.");
+        Assert.That(hit.FullSurfaceHits, Is.Positive, "A fully supported black surface is a hit.");
+        Assert.That(hit.PartialSurfaceHits, Is.Positive, "Grazing/edge hits must retain their partial confidence.");
+        Assert.That(hit.HiZLoads, Is.Positive);
+        Assert.That(hit.DepthLoads, Is.Positive);
+        Assert.That(hit.PlaneTests, Is.Positive);
+        Assert.That(hit.CellAdvances, Is.Positive);
+        Assert.That(hit.DirectVoxelCones, Is.Zero);
+
+        uint fullyResolved = hit.FullSurfaceHits + hit.HemisphereRejected + hit.SkyHits;
+        uint attempted = hit.ScreenReceivers * directions;
+        Assert.That(hit.ScreenFallbackCones, Is.EqualTo(attempted - fullyResolved), "Each partial hit still invokes one diffuse cone.");
+        double resolvedWeightInRays = (double)weight * attempted;
+        Assert.That(resolvedWeightInRays, Is.GreaterThan(fullyResolved).And.LessThan(fullyResolved + hit.PartialSurfaceHits),
+            $"Coverage sums fractional weights; it is not the fraction of avoided calls. weight={weight:R}, work={hit}");
+
+        // The floor already opts out as a source. Opt out the wall without changing any depth or normals.
+        Assert.That(scene.TryGetInstance(wall, out var desc), Is.True);
+        Assert.That(scene.TryUpdateInstance(wall, desc with { AffectsGlobalIllumination = false }), Is.True);
+        World3DSsrtgiWork excluded = SubmitSsrtgiWork(harness, output, directions);
+        Assert.That(scene.TryReadSsrtgiCoverage(out float excludedWeight), Is.True);
+        Assert.That(excludedWeight, Is.Zero);
+        Assert.That(excluded.FullSurfaceHits + excluded.PartialSurfaceHits, Is.Zero);
+        Assert.That(excluded.IneligibleSurfaceHits, Is.Positive, "Rejected surfaces must not be reclassified as partial hits.");
+        Assert.That(excluded.ScreenFallbackCones, Is.EqualTo(attempted), "Zero coverage coexists with real traversal and fallback work.");
+
+        var direct = new World3DSsrtgiWork { Receivers = hit.Receivers, DirectVoxelCones = 5u * hit.Receivers };
+        gi.SsrtgiEnabled = false;
+        Assert.That(SubmitSsrtgiWork(harness, output, directions), Is.EqualTo(direct), "Legacy diffuse traces five direct cones per receiver.");
+        gi.SsrtgiEnabled = true;
+        gi.SsrtgiMaxDistanceMeters = 0.05f; // Less than eight pixel footprints even on the nearest floor.
+        Assert.That(SubmitSsrtgiWork(harness, output, directions), Is.EqualTo(direct), "Screened-out receivers have no marcher loads or screen fallback calls.");
+    }
 
     /// <summary>Checks screen-only emissive color transfer to a different, non-emitting surface with no other Hi-Z consumer.</summary>
     [TestCase(false, false), TestCase(true, true), NonParallelizable, Category("AlcoGpu"), Category("VulkanCompact")]
@@ -489,6 +604,21 @@ public sealed partial class TestWorld3DPhase3
         Assert.That(FloorRed(), Is.LessThanOrEqualTo(1), "Disabling SSRTGI leaked the lit screen-only result into legacy voxels.");
 
         double FloorRed(int frames = 1) => SsrtgiFloor(CaptureSsrtgi(harness, output, s_ssrtgiCamera, World3DLightingDebugView.GiDiffuse, frames)).R;
+    }
+
+    private static World3DSsrtgiWork SubmitSsrtgiWork(SceneHarness harness, Texture output, uint directions)
+    {
+        harness.SubmitFrame(output, s_ssrtgiCamera);
+        Assert.That(harness.Scene.TryReadSsrtgiWork(out World3DSsrtgiWork work), Is.True);
+        Assert.That(work.Receivers, Is.Positive);
+        Assert.That(work.ScreenReceivers, Is.LessThanOrEqualTo(work.Receivers));
+        Assert.That(work.HemisphereRejected + work.MarchedRays + work.InvalidRays, Is.EqualTo(directions * work.ScreenReceivers),
+            "Only rays past the hemisphere and valid-geometry guards enter the finite span.");
+        Assert.That(work.MarchedRays, Is.EqualTo(work.FullSurfaceHits + work.PartialSurfaceHits + work.IneligibleSurfaceHits +
+            work.SkyHits + work.ClearRays + work.BudgetExits + work.OccludedRays), "Each marched ray has exactly one terminal result.");
+        Assert.That(work.FrustumExits, Is.LessThanOrEqualTo(work.ClearRays), "Clipping is a reason for a finite clear exit, not another ray.");
+        Assert.That(work.SkyProofs, Is.InRange(work.SkyHits, work.ClearRays + work.SkyHits), "Only a verified finite span can start a sky proof.");
+        return work;
     }
 
     private static void ConfigureSsrtgi(SceneHarness harness, bool half = false, bool reference = true)

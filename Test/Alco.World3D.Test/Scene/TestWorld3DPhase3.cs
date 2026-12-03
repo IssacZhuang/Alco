@@ -115,12 +115,19 @@ public sealed partial class TestWorld3DPhase3
             ("World3DVoxelMip", 24),
             ("World3DVoxelMipChain", 32),
             ("World3DVoxelPropagate", 88),
-            ("World3DRasterGiTrace", 88),
             ("World3DRasterGiDemosaic", 88),
             ("World3DRasterGiUpsample", 92),
         ];
         foreach ((string module, uint rootBytes) in kernels)
             Assert.That(compiler.Compile(module, ShaderPipelineKind.Compute).Reflection.Root?.SizeBytes, Is.EqualTo(rootBytes), module);
+
+        ReadOnlySpan<string> workVariants = ["false", "true"];
+        foreach (string collectWork in workVariants)
+        {
+            CompiledShader trace = compiler.Compile("World3DRasterGiTrace", ShaderPipelineKind.Compute,
+                new ShaderCompileOptions { SpecializationArgs = [collectWork] });
+            Assert.That(trace.Reflection.Root?.SizeBytes, Is.EqualTo(96u), $"World3DRasterGiTrace ({target}, collectWork={collectWork})");
+        }
 
         ReadOnlySpan<string> surfaces = ["World3DPbrStandard", CustomSurfaceModule];
         foreach (string surface in surfaces)
