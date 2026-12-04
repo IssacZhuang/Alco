@@ -13,7 +13,7 @@ namespace Alco.World3D.Test;
 [TestFixture]
 public sealed class ValidateShader
 {
-    private const int ExpectedEmbeddedShaderCount = 71;
+    private const int ExpectedEmbeddedShaderCount = 75;
     private const uint SpirvCapabilityRayQueryKhr = 4472u;
 
     private static readonly string[] s_libraryModules =
@@ -27,6 +27,7 @@ public sealed class ValidateShader
         "World3DShadowSample",
         "World3DLightClusterCommon",
         "World3DPointShadowSample",
+        "World3DGiCommon",
         "World3DVoxelCommon",
         "World3DCloudCommon",
     ];
@@ -40,6 +41,7 @@ public sealed class ValidateShader
     [
         ("World3DRtSunShadow", 112u),
         ("World3DVolumetricLightMarchTracer", 112u),
+        ("World3DTracerGiBvhFallback", 128u),
     ];
 
     private static readonly (string Module, uint RootBytes)[] s_computeKernels =
@@ -60,9 +62,18 @@ public sealed class ValidateShader
         ("World3DShadowMinMaxDilate", 24u),
         ("World3DFarHeightBuild", 48u),
         ("World3DPointShadowCull", 72u),
+        // SharedGI
+        ("World3DGiBlueNoise", 16u),
+        ("World3DGiBounceMip", 32u),
+        ("World3DGiTrace", 104u),
+        ("World3DGiBinRays", 64u),
+        ("World3DGiResolve", 64u),
+        ("World3DGiDemosaic", 100u),
+        ("World3DGiUpsample", 104u),
+        ("World3DGiAtrous", 52u),
+        ("World3DBentCones", 56u),
         // RasterGI
         ("World3DVoxelInit", 80u),
-        ("World3DVoxelBlueNoise", 16u),
         ("World3DVoxelPageManage", 16u),
         ("World3DVoxelCullInstances", 96u),
         ("World3DVoxelPrepareArgs", 96u),
@@ -72,15 +83,8 @@ public sealed class ValidateShader
         ("World3DVoxelMip", 24u),
         ("World3DVoxelMipChain", 32u),
         ("World3DVoxelPropagate", 96u),
-        ("World3DRasterGiBounceMip", 32u),
-        ("World3DRasterGiTrace", 104u),
-        ("World3DRasterGiBinRays", 64u),
         ("World3DRasterGiVoxelFallback", 136u),
         ("World3DRasterGiResolve", 88u),
-        ("World3DRasterGiDemosaic", 100u),
-        ("World3DRasterGiUpsample", 104u),
-        ("World3DRasterGiAtrous", 52u),
-        ("World3DBentCones", 56u),
         // Volumetric Clouds & Light
         ("World3DCloudNoise", 20u),
         ("World3DCloudShadow", 36u),
@@ -103,6 +107,7 @@ public sealed class ValidateShader
         // Tracer (non-RayQuery kernels that compile on all targets)
         ("World3DNormalCone", 48u),
         ("World3DRtSunShadowDenoise", 88u),
+        ("World3DTracerRadianceCache", 64u),
     ];
 
     /// <summary>Verifies that every embedded shader is in the validation inventory without duplicates.</summary>
@@ -169,7 +174,7 @@ public sealed class ValidateShader
 
         foreach ((string kernel, uint rootBytes) in s_computeKernels)
         {
-            if (kernel is "World3DRasterGiTrace" or "World3DRasterGiVoxelFallback")
+            if (kernel is "World3DGiTrace" or "World3DRasterGiVoxelFallback")
             {
                 ValidateKernel(kernel, rootBytes, "false");
                 ValidateKernel(kernel, rootBytes, "true");
@@ -203,13 +208,13 @@ public sealed class ValidateShader
                     Assert.That(HasSpirvCapability(compiled.GetStage(ShaderStageKind.Compute).Code.Span, SpirvCapabilityRayQueryKhr),
                         Is.False, $"{kernel} ({target}) must not emit OpCapability RayQueryKHR.");
             }
-            else if (kernel == "World3DVolumetricLightMarch")
+            else if (kernel is "World3DVolumetricLightMarch" or "World3DTracerRadianceCache")
             {
                 if (target is ShaderTarget.Spirv or ShaderTarget.SpirvCompact)
                     Assert.That(HasSpirvCapability(compiled.GetStage(ShaderStageKind.Compute).Code.Span, SpirvCapabilityRayQueryKhr),
                         Is.False, $"{kernel} ({target}) must not emit OpCapability RayQueryKHR.");
             }
-            else if (kernel == "World3DRasterGiTrace")
+            else if (kernel == "World3DGiTrace")
             {
                 AssertBufferView("WorkCounters", 16);
                 AssertBufferView("MissRequests", 24);
@@ -235,33 +240,33 @@ public sealed class ValidateShader
                     Assert.That(HasSpirvAtomicAdd(compiled.GetStage(ShaderStageKind.Compute).Code.Span), Is.EqualTo(collectWork == "true"),
                         $"{kernel} ({target}, collectWork={collectWork}): only the instrumented kernel may contain OpAtomicIAdd.");
             }
-            else if (kernel == "World3DRasterGiDemosaic")
+            else if (kernel == "World3DGiDemosaic")
             {
-                AssertTextureId(nameof(RasterGiDemosaicRoot.OutDiffuseTex), 36);
-                AssertTextureId(nameof(RasterGiDemosaicRoot.OutSpecularTex), 40);
-                AssertTextureId(nameof(RasterGiDemosaicRoot.EmissiveTex), 76);
-                AssertTextureId(nameof(RasterGiDemosaicRoot.OutNormalResponseTex), 80);
-                AssertScalar(nameof(RasterGiDemosaicRoot.InterleavedDiffuse), 84, ShaderScalarType.UInt32);
-                AssertTextureId(nameof(RasterGiDemosaicRoot.ReceiverOffsets), 88);
-                AssertTextureId(nameof(RasterGiDemosaicRoot.PrevMomentsTex), 92);
-                AssertTextureId(nameof(RasterGiDemosaicRoot.OutMomentsTex), 96);
+                AssertTextureId(nameof(SharedGiDemosaicRoot.OutDiffuseTex), 36);
+                AssertTextureId(nameof(SharedGiDemosaicRoot.OutSpecularTex), 40);
+                AssertTextureId(nameof(SharedGiDemosaicRoot.EmissiveTex), 76);
+                AssertTextureId(nameof(SharedGiDemosaicRoot.OutNormalResponseTex), 80);
+                AssertScalar(nameof(SharedGiDemosaicRoot.InterleavedDiffuse), 84, ShaderScalarType.UInt32);
+                AssertTextureId(nameof(SharedGiDemosaicRoot.ReceiverOffsets), 88);
+                AssertTextureId(nameof(SharedGiDemosaicRoot.PrevMomentsTex), 92);
+                AssertTextureId(nameof(SharedGiDemosaicRoot.OutMomentsTex), 96);
             }
-            else if (kernel == "World3DRasterGiUpsample")
+            else if (kernel == "World3DGiUpsample")
             {
-                AssertTextureId(nameof(RasterGiUpsampleRoot.EmissiveTex), 44);
-                AssertTextureId(nameof(RasterGiUpsampleRoot.NormalResponseTex), 48);
-                AssertTextureId(nameof(RasterGiUpsampleRoot.MotionTex), 52);
-                AssertTextureId(nameof(RasterGiUpsampleRoot.MaterialTex), 56);
-                AssertTextureId(nameof(RasterGiUpsampleRoot.PrevHistoryDiffuseTex), 60);
-                AssertTextureId(nameof(RasterGiUpsampleRoot.PrevHistorySpecularTex), 64);
-                AssertTextureId(nameof(RasterGiUpsampleRoot.PrevGeometryTex), 68);
-                AssertTextureId(nameof(RasterGiUpsampleRoot.OutGeometryTex), 72);
-                AssertScalar(nameof(RasterGiUpsampleRoot.TemporalBlendAlpha), 76, ShaderScalarType.Float32);
-                AssertBufferView(nameof(RasterGiUpsampleRoot.Views), 80);
-                AssertScalar(nameof(RasterGiUpsampleRoot.InterleavedDiffuse), 88, ShaderScalarType.UInt32);
-                AssertTextureId(nameof(RasterGiUpsampleRoot.ReceiverOffsets), 92);
-                AssertTextureId(nameof(RasterGiUpsampleRoot.PrevMomentsTex), 96);
-                AssertTextureId(nameof(RasterGiUpsampleRoot.OutMomentsTex), 100);
+                AssertTextureId(nameof(SharedGiUpsampleRoot.EmissiveTex), 44);
+                AssertTextureId(nameof(SharedGiUpsampleRoot.NormalResponseTex), 48);
+                AssertTextureId(nameof(SharedGiUpsampleRoot.MotionTex), 52);
+                AssertTextureId(nameof(SharedGiUpsampleRoot.MaterialTex), 56);
+                AssertTextureId(nameof(SharedGiUpsampleRoot.PrevHistoryDiffuseTex), 60);
+                AssertTextureId(nameof(SharedGiUpsampleRoot.PrevHistorySpecularTex), 64);
+                AssertTextureId(nameof(SharedGiUpsampleRoot.PrevGeometryTex), 68);
+                AssertTextureId(nameof(SharedGiUpsampleRoot.OutGeometryTex), 72);
+                AssertScalar(nameof(SharedGiUpsampleRoot.TemporalBlendAlpha), 76, ShaderScalarType.Float32);
+                AssertBufferView(nameof(SharedGiUpsampleRoot.Views), 80);
+                AssertScalar(nameof(SharedGiUpsampleRoot.InterleavedDiffuse), 88, ShaderScalarType.UInt32);
+                AssertTextureId(nameof(SharedGiUpsampleRoot.ReceiverOffsets), 92);
+                AssertTextureId(nameof(SharedGiUpsampleRoot.PrevMomentsTex), 96);
+                AssertTextureId(nameof(SharedGiUpsampleRoot.OutMomentsTex), 100);
             }
 
             void AssertScalar(string name, uint offset, ShaderScalarType type)
@@ -333,6 +338,26 @@ public sealed class ValidateShader
 
         foreach ((string kernel, uint rootBytes) in s_tracerComputeKernels)
         {
+            if (kernel == "World3DTracerGiBvhFallback")
+            {
+                foreach (string collectWork in new[] { "false", "true" })
+                {
+                    CompiledShader variant = compiler.Compile(kernel, ShaderPipelineKind.Compute,
+                        new ShaderCompileOptions { SpecializationArgs = [collectWork] });
+                    ShaderRootLayout variantRoot = variant.Reflection.Root
+                        ?? throw new AssertionException($"Tracer kernel '{kernel}' ({target}, collectWork={collectWork}) did not reflect a [GPURoot].");
+                    Assert.That(variantRoot.SizeBytes, Is.EqualTo(rootBytes), $"{kernel} ({target}, collectWork={collectWork}) root size");
+                    Assert.That(variantRoot.Fields, Is.Not.Empty, $"{kernel} ({target}, collectWork={collectWork}) root fields");
+                    if (target == ShaderTarget.Spirv)
+                    {
+                        ReadOnlySpan<byte> code = variant.GetStage(ShaderStageKind.Compute).Code.Span;
+                        Assert.That(HasSpirvCapability(code, SpirvCapabilityRayQueryKhr), Is.True,
+                            $"{kernel} ({target}, collectWork={collectWork}) must emit OpCapability RayQueryKHR.");
+                    }
+                }
+                continue;
+            }
+
             CompiledShader compiled = compiler.Compile(kernel, ShaderPipelineKind.Compute);
             ShaderRootLayout root = compiled.Reflection.Root
                 ?? throw new AssertionException($"Tracer kernel '{kernel}' ({target}) did not reflect a [GPURoot].");
@@ -465,6 +490,13 @@ public sealed class ValidateShader
         IReadOnlyList<ShaderTypeLayout> pointShadowCullTypes = compiler.LoadModule("World3DPointShadowCull").GetTypes();
         AssertStruct(pointShadowCullTypes, "PointShadowCandidateGpu", 8u);
         AssertStruct(pointShadowCullTypes, "PointShadowBatchGpu", 16u);
+
+        IReadOnlyList<ShaderTypeLayout> giTypes = compiler.LoadModule("World3DGiCommon").GetTypes();
+        AssertStruct(giTypes, "World3DSharedGiFrameGpu", 64u);
+
+        IReadOnlyList<ShaderTypeLayout> radCacheTypes = compiler.LoadModule("World3DTracerRadianceCache").GetTypes();
+        AssertStruct(radCacheTypes, "World3DTracerGiFrameGpu", 96u);
+        AssertStruct(radCacheTypes, "World3DTracerRadianceCacheCountersGpu", 32u);
 
         IReadOnlyList<ShaderTypeLayout> voxelTypes = compiler.LoadModule("World3DVoxelCommon").GetTypes();
         AssertStruct(voxelTypes, "World3DVoxelCascadeGpu", 32u);

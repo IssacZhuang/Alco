@@ -16,7 +16,7 @@ public sealed partial class World3DScene
         private const byte MaskAlphaMask = 0x02;
         private const byte MaskDynamic = 0x04;
         private const byte MaskFarProxy = 0x08;
-        private const byte MaskGiOnly = 0x10;
+        private const byte MaskGi = 0x10;
         private const int CompactionChunkCapacity = 64;
 
         private enum BlasState : byte
@@ -1037,13 +1037,19 @@ public sealed partial class World3DScene
 
         private static byte ComputeInstanceMask(in World3DInstanceDesc desc, bool opaque, bool farProxy)
         {
-            if (!desc.CastsShadow)
-                return MaskGiOnly;
-            if (!opaque)
-                return MaskAlphaMask;
-            if (desc.Dynamic)
-                return MaskDynamic;
-            return farProxy ? MaskFarProxy : MaskOpaqueStatic;
+            byte mask = 0;
+            if (desc.CastsShadow)
+            {
+                if (!opaque)
+                    mask |= MaskAlphaMask;
+                else if (desc.Dynamic)
+                    mask |= MaskDynamic;
+                else
+                    mask |= farProxy ? MaskFarProxy : MaskOpaqueStatic;
+            }
+            if (desc.AffectsGlobalIllumination)
+                mask |= MaskGi;
+            return mask;
         }
 
         private static uint PackInstanceId(int instanceSlot, int blasLod)

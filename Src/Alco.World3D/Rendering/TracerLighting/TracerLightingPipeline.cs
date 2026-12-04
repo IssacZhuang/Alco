@@ -11,6 +11,7 @@ public sealed partial class World3DScene
         private readonly World3DScene _scene;
         private readonly TracerAccelerationManager _bvh;
         private readonly Shader _deferredLightingShader;
+        private readonly SharedGiController _sharedGi;
 
         private BufferSlice _frameShadowData;
         private RGAccelerationStructure _frameTlasRG;
@@ -19,6 +20,7 @@ public sealed partial class World3DScene
         {
             _scene = scene;
             _bvh = new TracerAccelerationManager(scene);
+            _sharedGi = new SharedGiController(scene);
 
             ShaderSystem shaders = scene._system.Shaders;
             ShaderCompiler compiler = shaders.Compiler;
@@ -32,10 +34,10 @@ public sealed partial class World3DScene
                 ?? throw new InvalidOperationException($"{lightingModule} did not reflect a root layout."));
         }
 
-        public bool RequiresHiZ => false;
+        public bool RequiresHiZ => _scene.Tracer.Gi.Enabled && (_scene.Tracer.Gi.SsrtgiEnabled || _scene.Tracer.Gi.BentConesEnabled);
         public bool UsesRayQuerySunShadow => true;
         public BufferSlice ShadowFrameData => _frameShadowData;
-        public float IndirectDiffuseIntensity => 0f;
+        public float IndirectDiffuseIntensity => _scene.Tracer.Gi.Enabled ? MathF.Max(0f, _scene.Tracer.Gi.IndirectDiffuseIntensity) : 0f;
         public double LastRecordedLocalLightCpuMilliseconds => 0;
         public World3DTracerStats LastRecordedStats { get; private set; }
 
@@ -44,6 +46,8 @@ public sealed partial class World3DScene
             graph.Use(new TracerBvhPasses(this))
                 .Use(new TracerNormalConePasses(this))
                 .Use(new TracerRtSunShadowPasses(this))
+                .Use(new TracerDeferredLightingNode(this, chain, _deferredLightingShader, directStage: true))
+                .Use(new TracerGiPasses(this))
                 .Use(new TracerDeferredLightingNode(this, chain, _deferredLightingShader));
         }
 
@@ -67,11 +71,11 @@ public sealed partial class World3DScene
         public void PrepareFrame(RenderContext context, in World3DCamera camera, Extent2D viewport,
             in World3DView primaryView, float deltaTime)
         {
-            _ = deltaTime;
             _frameShadowData = default;
             _bvh.PrepareFrame(context, in camera, in primaryView);
             PrepareSunShadow(context, in camera, viewport);
             _frameShadowData = UploadShadowFrame(context);
+            PrepareGi(context, in camera, viewport, in primaryView, deltaTime);
 
             _bvh.CollectStats(out int residentBlas, out int compactedBlas, out int pendingBuilds,
                 out int pendingCompactions, out ulong totalBlasBytes, out ulong totalSavedBytes);
@@ -103,6 +107,7 @@ public sealed partial class World3DScene
         {
             _bvh.ReconcileFrame(submitted);
             ReconcileSunShadow(submitted);
+            ReconcileGi(submitted);
         }
 
         public void OnGeometryLodCompleted(GeometryEntry geometry, int lod) => _bvh.OnGeometryLodCompleted(geometry, lod);
@@ -155,6 +160,8 @@ public sealed partial class World3DScene
                 pass.Read(_frameTlasRG, RGUsage.PixelRead);
                 _scene._gpu.ReadAllGeometryPayloadPages(builder, pass, RGUsage.PixelRead);
             }
+            if (_sharedGi.Enabled && _sharedGi.FrameOutputDiffuseRG.IsValid)
+                pass.Read(_sharedGi.FrameOutputDiffuseRG, RGUsage.PixelRead);
         }
 
         public Tlas? GetActiveRayQueryScene(in RenderGraphContext context)
@@ -171,15 +178,25 @@ public sealed partial class World3DScene
 
         public bool TryGetForwardIndirectDiffuse(in RenderGraphContext context, out GPUTextureId texture)
         {
-            _ = context;
+            if (_sharedGi.Enabled && _sharedGi.FrameOutputDiffuseRG.IsValid)
+            {
+                texture = GPUTextureId.FromSampled(context.GetTexture(_sharedGi.FrameOutputDiffuseRG));
+                return true;
+            }
             texture = GPUTextureId.Invalid;
             return false;
         }
+
+        public bool TryReadSsrtgiCoverage(out float screenWeight) => _sharedGi.TryReadCoverage(out screenWeight);
+
+        public bool TryReadSsrtgiWork(out World3DSsrtgiWork work) => _sharedGi.TryReadWork(out work);
 
         public void Dispose()
         {
             _bvh.Dispose();
             DisposeSunShadowResources();
+            _sharedGi.Dispose();
+            DisposeGi();
         }
 
         private BufferSlice UploadShadowFrame(RenderContext context)

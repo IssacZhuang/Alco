@@ -59,10 +59,16 @@ public sealed partial class World3DScene
             _recordedSunDir = sunDir;
 
             World3DTracerSunShadowSettings settings = _scene.Tracer.SunShadow;
+            bool giDebug = _scene.Tracer.Gi.Enabled && _scene.LightingDebugView is World3DLightingDebugView.GiDiffuse
+                or World3DLightingDebugView.GiSpecular
+                or World3DLightingDebugView.GiVisibility
+                or World3DLightingDebugView.GiRawDiffuseTrace
+                or World3DLightingDebugView.SsrtgiCoverage
+                or World3DLightingDebugView.BentCones;
             bool needPass = _scene._recordedWorld && settings.Enabled && viewport.X > 0 && viewport.Y > 0
-                && _scene.LightingDebugView is World3DLightingDebugView.None
+                && (giDebug || _scene.LightingDebugView is World3DLightingDebugView.None
                     or World3DLightingDebugView.ShadowFactor
-                    or World3DLightingDebugView.CloudOpacity;
+                    or World3DLightingDebugView.CloudOpacity);
             if (!needPass)
                 return;
 

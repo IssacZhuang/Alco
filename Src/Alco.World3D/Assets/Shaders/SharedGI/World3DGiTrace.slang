@@ -1,15 +1,15 @@
 #language slang 2025
-module World3DRasterGiTrace;
+module World3DGiTrace;
 
 import Core;
 import SharedSampler;
 import World3DAtmosphere;
 import World3DSceneData;
 import World3DScreenTrace;
-import World3DVoxelCommon;
+import World3DGiCommon;
 
 [GPURoot]
-public struct RasterGiTraceRoot
+public struct GiTraceRoot
 {
     public GPUBufferView Frame;
     public GPUBufferView Views;
@@ -36,7 +36,7 @@ public struct RasterGiTraceRoot
 
 float3 evaluateSkyFallback(float3 dir, float3 horizon, float3 zenith, float ambientFloor)
 {
-    return voxel_evaluate_sky_fallback(dir, horizon, zenith, ambientFloor);
+    return gi_evaluate_sky_fallback(dir, horizon, zenith, ambientFloor);
 }
 
 struct DiffuseScreenReceiver
@@ -46,12 +46,12 @@ struct DiffuseScreenReceiver
     World3DScreenMarch march;
 };
 
-bool prepareDiffuseScreen(RasterGiTraceRoot root, World3DView view, float depth, uint2 fullSize, bool only,
+bool prepareDiffuseScreen(GiTraceRoot root, World3DView view, float depth, uint2 fullSize, bool only,
     float3 eyeRelPos, float3 biasNormal, out DiffuseScreenReceiver screen)
 {
     screen = (DiffuseScreenReceiver)0;
-    if ((root.SsrtgiFlags & 1u) == 0u || root.BounceSource.index == WORLD3D_VOXEL_INVALID_INDEX
-        || root.HiZ.index == WORLD3D_VOXEL_INVALID_INDEX || root.HiZMipCount == 0u || root.SsrtgiMaxDistance <= 0.0)
+    if ((root.SsrtgiFlags & 1u) == 0u || root.BounceSource.index == WORLD3D_GI_INVALID_INDEX
+        || root.HiZ.index == WORLD3D_GI_INVALID_INDEX || root.HiZMipCount == 0u || root.SsrtgiMaxDistance <= 0.0)
         return false;
 
     float nearPlane = view.EyeLocalNear.w;
@@ -73,13 +73,13 @@ bool prepareDiffuseScreen(RasterGiTraceRoot root, World3DView view, float depth,
 /// Returns the rotation and equal-area radial offset for a trace cell on the submitted frame.
 public float2 diffuseScreenPhase(uint2 cell, uint frameIndex, float2 noise)
 {
-    return voxel_diffuse_screen_phase(cell, frameIndex, noise);
+    return gi_diffuse_screen_phase(cell, frameIndex, noise);
 }
 
 /// Samples opposite azimuths together in equal-area annuli on the projected cosine disk.
 public float3 sampleDiffusePair(uint i, uint count, float2 phase, float3 normal, float3 tangent, float3 bitangent)
 {
-    return voxel_sample_diffuse_pair(i, count, phase, normal, tangent, bitangent);
+    return gi_sample_diffuse_pair(i, count, phase, normal, tangent, bitangent);
 }
 
 void countScreenResult(GPUBufferView counters, World3DDiffuseScreenSample sample)
@@ -94,21 +94,21 @@ void countScreenResult(GPUBufferView counters, World3DDiffuseScreenSample sample
     case WORLD3D_SCREEN_END_INELIGIBLE: outcome = SsrtgiCounter.IneligibleSurfaceHits; break;
     case WORLD3D_SCREEN_END_SKY: outcome = SsrtgiCounter.SkyHits; break;
     case WORLD3D_SCREEN_END_FRUSTUM:
-        voxel_count_work(counters, SsrtgiCounter.FrustumExits, 1u);
+        gi_count_work(counters, SsrtgiCounter.FrustumExits, 1u);
         outcome = SsrtgiCounter.ClearRays;
         break;
     case WORLD3D_SCREEN_END_RANGE: outcome = SsrtgiCounter.ClearRays; break;
     case WORLD3D_SCREEN_END_OCCLUDED: outcome = SsrtgiCounter.OccludedRays; break;
     case WORLD3D_SCREEN_END_BUDGET: outcome = SsrtgiCounter.BudgetExits; break;
     }
-    voxel_count_work(counters, outcome, 1u);
+    gi_count_work(counters, outcome, 1u);
 }
 
-uint resolveAdaptiveLobeCount(RasterGiTraceRoot root, uint baseLobes, float nearPlane, uint2 fullPixel, uint2 fullSize)
+uint resolveAdaptiveLobeCount(GiTraceRoot root, uint baseLobes, float nearPlane, uint2 fullPixel, uint2 fullSize)
 {
     if (baseLobes != 4u || (root.SsrtgiFlags & 8u) == 0u
-        || root.PrevMomentsTex.index == WORLD3D_VOXEL_INVALID_INDEX || root.PrevMomentsTex.index == 0u
-        || root.HiZ.index == WORLD3D_VOXEL_INVALID_INDEX)
+        || root.PrevMomentsTex.index == WORLD3D_GI_INVALID_INDEX || root.PrevMomentsTex.index == 0u
+        || root.HiZ.index == WORLD3D_GI_INVALID_INDEX)
         return baseLobes;
 
     float4 moments = gpu_texture<Texture2D<float4>>(root.PrevMomentsTex.index).Load(int3(fullPixel, 0));
@@ -134,8 +134,8 @@ uint resolveAdaptiveLobeCount(RasterGiTraceRoot root, uint baseLobes, float near
 [numthreads(8, 8, 1)]
 public void csMain<let collectWork : bool>(uint3 id : SV_DispatchThreadID)
 {
-    RasterGiTraceRoot root = gpu_load_root<RasterGiTraceRoot>();
-    World3DVoxelFrameGpu frame = gpu_load<World3DVoxelFrameGpu>(root.Frame, 0u);
+    GiTraceRoot root = gpu_load_root<GiTraceRoot>();
+    World3DSharedGiFrameGpu frame = gpu_load<World3DSharedGiFrameGpu>(root.Frame, 0u);
     uint2 traceSize = uint2(frame.TraceWidth, frame.TraceHeight);
     if (any(id.xy >= traceSize))
         return;
@@ -151,13 +151,13 @@ public void csMain<let collectWork : bool>(uint3 id : SV_DispatchThreadID)
 
     RWTexture2D<float4> outDiff = gpu_texture<RWTexture2D<float4>>(root.OutDiffuseTex.index);
     RWTexture2D<float4> outSpec = gpu_texture<RWTexture2D<float4>>(root.OutSpecularTex.index);
-    bool writeCellFlags = !screenOnly && root.OutCellFlags.index != WORLD3D_VOXEL_INVALID_INDEX;
+    bool writeCellFlags = !screenOnly && root.OutCellFlags.index != WORLD3D_GI_INVALID_INDEX;
 
     if (depth == 0.0)
     {
         outDiff[id.xy] = float4(0.0, 0.0, 0.0, 1.0);
         outSpec[id.xy] = float4(0.0);
-        if (root.OutCoverage.index != WORLD3D_VOXEL_INVALID_INDEX)
+        if (root.OutCoverage.index != WORLD3D_GI_INVALID_INDEX)
             gpu_texture<RWTexture2D<float>>(root.OutCoverage.index)[id.xy] = -1.0;
         if (writeCellFlags)
             gpu_texture<RWTexture2D<uint>>(root.OutCellFlags.index)[id.xy] = WORLD3D_GI_CELL_SKY;
@@ -186,15 +186,15 @@ public void csMain<let collectWork : bool>(uint3 id : SV_DispatchThreadID)
         {
             outDiff[id.xy] = float4(0.0);
             outSpec[id.xy] = float4(0.0);
-            if (root.OutCoverage.index != WORLD3D_VOXEL_INVALID_INDEX)
+            if (root.OutCoverage.index != WORLD3D_GI_INVALID_INDEX)
                 gpu_texture<RWTexture2D<float>>(root.OutCoverage.index)[id.xy] = 0.0;
             if (collectWork)
-                voxel_count_work(root.WorkCounters, SsrtgiCounter.Receivers, 1u);
+                gi_count_work(root.WorkCounters, SsrtgiCounter.Receivers, 1u);
             return;
         }
         if (writeCellFlags)
-            gpu_texture<RWTexture2D<uint>>(root.OutCellFlags.index)[id.xy] = WORLD3D_GI_CELL_LEGACY_VOXEL;
-        if (root.OutCoverage.index != WORLD3D_VOXEL_INVALID_INDEX)
+            gpu_texture<RWTexture2D<uint>>(root.OutCellFlags.index)[id.xy] = WORLD3D_GI_CELL_FALLBACK_DIRECT;
+        if (root.OutCoverage.index != WORLD3D_GI_INVALID_INDEX)
             gpu_texture<RWTexture2D<float>>(root.OutCoverage.index)[id.xy] = 0.0;
         return;
     }
@@ -245,7 +245,7 @@ public void csMain<let collectWork : bool>(uint3 id : SV_DispatchThreadID)
         {
             uint slot = baseSlot + i;
             uint vis16 = uint(round(saturate(tap.a) * 65535.0));
-            gpu_store<uint2>(root.MissResults, slot, uint2(voxel_rgb9e5_encode(tap.rgb), vis16));
+            gpu_store<uint2>(root.MissResults, slot, uint2(gi_rgb9e5_encode(tap.rgb), vis16));
 
             float axialClearDistance;
             float residualWeight = sample.continuationWeight(axialClearDistance);
@@ -257,7 +257,7 @@ public void csMain<let collectWork : bool>(uint3 id : SV_DispatchThreadID)
                 uint clear16 = uint(round(clearNorm * 65535.0));
                 uint w15 = max(1u, uint(round(saturate(residualWeight) * 32767.0)));
                 uint isClearBit = sample.kind == WORLD3D_SCREEN_CLEAR ? 0x80000000u : 0u;
-                gpu_store<uint2>(root.MissRequests, slot, uint2(voxel_oct_pack_u16(dir), clear16 | (w15 << 16u) | isClearBit));
+                gpu_store<uint2>(root.MissRequests, slot, uint2(gi_oct_pack_u16(dir), clear16 | (w15 << 16u) | isClearBit));
             }
             else
             {
@@ -279,19 +279,19 @@ public void csMain<let collectWork : bool>(uint3 id : SV_DispatchThreadID)
     }
 
     coverage = saturate(coverage);
-    if (root.OutCoverage.index != WORLD3D_VOXEL_INVALID_INDEX)
+    if (root.OutCoverage.index != WORLD3D_GI_INVALID_INDEX)
         gpu_texture<RWTexture2D<float>>(root.OutCoverage.index)[id.xy] = coverage;
 
     if (collectWork)
     {
-        voxel_count_work(root.WorkCounters, SsrtgiCounter.Receivers, 1u);
-        voxel_count_work(root.WorkCounters, SsrtgiCounter.ScreenReceivers, 1u);
-        voxel_count_work(root.WorkCounters, SsrtgiCounter.MarchedRays, work.marchedRays);
-        voxel_count_work(root.WorkCounters, SsrtgiCounter.SkyProofs, work.skyProofs);
-        voxel_count_work(root.WorkCounters, SsrtgiCounter.HiZLoads, work.hiZLoads);
-        voxel_count_work(root.WorkCounters, SsrtgiCounter.DepthLoads, work.depthLoads);
-        voxel_count_work(root.WorkCounters, SsrtgiCounter.PlaneTests, work.planeTests);
-        voxel_count_work(root.WorkCounters, SsrtgiCounter.CellAdvances, work.cellAdvances);
+        gi_count_work(root.WorkCounters, SsrtgiCounter.Receivers, 1u);
+        gi_count_work(root.WorkCounters, SsrtgiCounter.ScreenReceivers, 1u);
+        gi_count_work(root.WorkCounters, SsrtgiCounter.MarchedRays, work.marchedRays);
+        gi_count_work(root.WorkCounters, SsrtgiCounter.SkyProofs, work.skyProofs);
+        gi_count_work(root.WorkCounters, SsrtgiCounter.HiZLoads, work.hiZLoads);
+        gi_count_work(root.WorkCounters, SsrtgiCounter.DepthLoads, work.depthLoads);
+        gi_count_work(root.WorkCounters, SsrtgiCounter.PlaneTests, work.planeTests);
+        gi_count_work(root.WorkCounters, SsrtgiCounter.CellAdvances, work.cellAdvances);
     }
 
     if (screenOnly)
@@ -313,6 +313,6 @@ public void csMain<let collectWork : bool>(uint3 id : SV_DispatchThreadID)
         gpu_store<uint2>(root.MissRequests, baseSlot + i, uint2(0u, 0u));
 
     if (writeCellFlags)
-        gpu_texture<RWTexture2D<uint>>(root.OutCellFlags.index)[id.xy] = voxel_encode_lobe_bits(lobeCount);
+        gpu_texture<RWTexture2D<uint>>(root.OutCellFlags.index)[id.xy] = gi_encode_lobe_bits(lobeCount);
     outSpec[id.xy] = float4(coverage, 0.0, 0.0, 0.0);
 }

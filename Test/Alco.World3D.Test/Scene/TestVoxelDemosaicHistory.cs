@@ -208,13 +208,13 @@ public sealed partial class TestWorld3DPhase3
             Enumerable.Repeat(Half4.UnitW, depth.Length).ToArray()) : null;
         using Texture? normalResponse = halfResolution ? CreateVoxelOutput(system, tw, th) : null;
         using Texture? offsets = receiverOffsets == null ? null : CreateVoxelInput(system, tw, th, Format.R8Uint, receiverOffsets);
-        RasterGiDemosaicRoot root = new(GPUTextureId.FromSampled(z), GPUTextureId.FromSampled(n), GPUTextureId.FromSampled(mv), GPUTextureId.FromSampled(mat),
+        SharedGiDemosaicRoot root = new(GPUTextureId.FromSampled(z), GPUTextureId.FromSampled(n), GPUTextureId.FromSampled(mv), GPUTextureId.FromSampled(mat),
             GPUTextureId.FromSampled(rd), GPUTextureId.FromSampled(rs), GPUTextureId.FromSampled(pd), GPUTextureId.FromSampled(ps), GPUTextureId.FromSampled(pg),
             GPUTextureId.FromStorage(resultD), GPUTextureId.FromStorage(resultS), GPUTextureId.FromStorage(resultG),
             (uint)tw, (uint)th, (uint)width, (uint)height, halfResolution ? 1u : 0u, frameIndex, Alpha,
             GPUTextureId.FromSampled(emissive), GPUTextureId.FromStorage(normalResponse), interleavedDiffuse ? 1u : 0u, GPUTextureId.FromSampled(offsets),
             GPUTextureId.Invalid, GPUTextureId.Invalid);
-        DispatchVoxelTestKernel(harness, "World3DRasterGiDemosaic", root, tw, th);
+        DispatchVoxelTestKernel(harness, "World3DGiDemosaic", root, tw, th);
         return (ReadVoxelOutput<Half4>(system, resultD), ReadVoxelOutput<Half4>(system, resultS), ReadVoxelOutput<Half4>(system, resultG));
 
         Texture Radiance(int w, int h, Vector4[] pixels) => CreateVoxelInput(system, w, h, Format.Rgba16Float, Array.ConvertAll(pixels, v => (Half4)v));
@@ -246,7 +246,7 @@ public sealed partial class TestWorld3DPhase3
     private static void DispatchVoxelTestKernel<T>(SceneHarness harness, string module, in T root, int width, int height) where T : unmanaged
     {
         var shaders = harness.System.Shaders;
-        const string common = "World3DVoxelCommon";
+        const string common = "World3DGiCommon";
         using StreamReader library = new(typeof(World3DScene).Assembly.GetManifestResourceStream(common + ".slang")!);
         shaders.Compiler.RegisterVirtualModule(common, common + ".slang", library.ReadToEnd());
         using StreamReader source = new(typeof(World3DScene).Assembly.GetManifestResourceStream(module + ".slang")!);

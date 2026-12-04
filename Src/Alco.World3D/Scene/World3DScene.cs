@@ -159,6 +159,29 @@ public sealed partial class World3DScene : IDisposable
     /// <summary>Gets the BVH residency, compaction, and shadow status for the most recently recorded tracer frame.</summary>
     public World3DTracerStats LastRecordedTracer => _tracerLighting?.LastRecordedStats ?? default;
 
+    /// <summary>Gets the tracer global illumination and radiance cache state for the most recently recorded tracer frame.</summary>
+    public World3DTracerGiStats LastRecordedTracerGi => _tracerLighting?.LastRecordedGi ?? default;
+
+    /// <summary>Requests a non-blocking clear of the world-space radiance cache and resets temporal GI history.</summary>
+    public void InvalidateTracerGi()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        _tracerLighting?.InvalidateGi();
+    }
+
+    /// <summary>Synchronously reads the GPU radiance cache statistics for the most recently submitted tracer GI frame.</summary>
+    /// <param name="counters">Receives the counter snapshot when available.</param>
+    /// <returns>Whether a submitted tracer GI frame with counter collection enabled is available.</returns>
+    public bool TryReadTracerRadianceCacheCounters(out World3DTracerRadianceCacheCounters counters)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        counters = default;
+        if (_tracerLighting == null || _context == null || _context.IsDisposed || _context.CurrentFrameId != 0 || _system.ActiveBackend == GraphicsBackend.NoGPU)
+            return false;
+        ReconcileFrame();
+        return _tracerLighting.TryReadRadianceCacheCounters(out counters);
+    }
+
     /// <summary>Gets the directional CSM, static far cascade, far heightfield, and RSM shadow configuration.</summary>
     public World3DShadowSettings Shadows { get; } = new();
 
@@ -231,23 +254,23 @@ public sealed partial class World3DScene : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         screenWeight = 0f;
-        if (_rasterLighting == null || _context == null || _context.IsDisposed || _context.CurrentFrameId != 0 || _system.ActiveBackend == GraphicsBackend.NoGPU)
+        if (_lightingPipeline == null || _context == null || _context.IsDisposed || _context.CurrentFrameId != 0 || _system.ActiveBackend == GraphicsBackend.NoGPU)
             return false;
         ReconcileFrame();
-        return _rasterLighting.TryReadSsrtgiCoverage(out screenWeight);
+        return _lightingPipeline.TryReadSsrtgiCoverage(out screenWeight);
     }
 
     /// <summary>Synchronously reads diffuse trace work if the last submitted scene frame collected it.</summary>
     /// <param name="work">Receives the counters, or the default value when unavailable.</param>
-    /// <returns>Whether a diagnostic RasterGI trace was submitted and no frame is being recorded.</returns>
+    /// <returns>Whether a diagnostic GI trace was submitted and no frame is being recorded.</returns>
     public bool TryReadSsrtgiWork(out World3DSsrtgiWork work)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         work = default;
-        if (_rasterLighting == null || _context == null || _context.IsDisposed || _context.CurrentFrameId != 0 || _system.ActiveBackend == GraphicsBackend.NoGPU)
+        if (_lightingPipeline == null || _context == null || _context.IsDisposed || _context.CurrentFrameId != 0 || _system.ActiveBackend == GraphicsBackend.NoGPU)
             return false;
         ReconcileFrame();
-        return _rasterLighting.TryReadSsrtgiWork(out work);
+        return _lightingPipeline.TryReadSsrtgiWork(out work);
     }
 
     /// <summary>Replaces the host-streamed explicit far heightfield centered on the anchor cell.</summary>

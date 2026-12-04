@@ -16,7 +16,7 @@ public sealed class TestDiffusePairSampler
         module DiffusePairProbe;
         import Core;
         import World3DSceneData;
-        import World3DRasterGiTrace;
+        import World3DGiTrace;
 
         [GPURoot]
         public struct ProbeRoot { public GPUBufferView Output; public uint Rays; };
@@ -137,7 +137,7 @@ public sealed class TestDiffusePairSampler
         {
             using RenderingSystem system = new(device, textureHeapByteCount: 2 << 20, bufferHeapByteCount: 4 << 20, uploadStagingByteCount: 64 << 10);
             using RenderContext context = new(system, uploadByteCount: 64 << 10);
-            foreach (string module in new[] { "World3DSceneData", "World3DAtmosphere", "World3DScreenTrace", "World3DShadowSample", "World3DVoxelCommon", "World3DRasterGiTrace" })
+            foreach (string module in new[] { "World3DSceneData", "World3DAtmosphere", "World3DScreenTrace", "World3DShadowSample", "World3DGiCommon", "World3DGiTrace" })
             {
                 string file = module + ".slang";
                 using StreamReader library = new(typeof(World3DScene).Assembly.GetManifestResourceStream(file)!);

@@ -292,6 +292,19 @@ public sealed partial class World3DScene
         in World3DVoxelClipmap.FramePlan plan, int maxPointLights, out BufferSlice pointLights, out int pointLightCount,
         out ulong pointLightHash)
     {
+        Vector4 origin = plan.Cascades[^1].OriginVoxelSize;
+        double x = (double)view.OriginAnchorCell.X * World3DSceneCoordinates.CellSize + origin.X;
+        double y = (double)view.OriginAnchorCell.Y * World3DSceneCoordinates.CellSize + origin.Y;
+        double z = (double)view.OriginAnchorCell.Z * World3DSceneCoordinates.CellSize + origin.Z;
+        double side = (double)origin.W * plan.Resolution;
+        World3DPosition center = new(x + side / 2, y + side / 2, z + side / 2);
+        PrepareGiPointLights(context, new RegionalBounds(x, y, z, x + side, y + side, z + side),
+            center, new Vector3((float)(side / 2)), maxPointLights, out pointLights, out pointLightCount, out pointLightHash);
+    }
+
+    private void PrepareGiPointLights(RenderContext context, in RegionalBounds worldBounds, World3DPosition center,
+        Vector3 halfExtent, int maxPointLights, out BufferSlice pointLights, out int pointLightCount, out ulong pointLightHash)
+    {
         pointLights = default;
         pointLightCount = 0;
         pointLightHash = 14695981039346656037UL;
@@ -299,16 +312,9 @@ public sealed partial class World3DScene
         if (budget == 0 || _localLights.Count == 0)
             return;
 
-        Vector4 origin = plan.Cascades[^1].OriginVoxelSize;
-        double x = (double)view.OriginAnchorCell.X * World3DSceneCoordinates.CellSize + origin.X;
-        double y = (double)view.OriginAnchorCell.Y * World3DSceneCoordinates.CellSize + origin.Y;
-        double z = (double)view.OriginAnchorCell.Z * World3DSceneCoordinates.CellSize + origin.Z;
-        double side = (double)origin.W * plan.Resolution;
-        World3DPosition center = new(x + side / 2, y + side / 2, z + side / 2);
         _localLightQuery.Clear();
         _regularLightRanks.Clear();
-        _localLightIndex.OverlapAabb(new RegionalBounds(x, y, z, x + side, y + side, z + side), _localLightQuery);
-        Vector3 halfExtent = new((float)(side / 2));
+        _localLightIndex.OverlapAabb(worldBounds, _localLightQuery);
         foreach (int slot in _localLightQuery)
         {
             PointLightEntry entry = _localLights.GetLive(slot);

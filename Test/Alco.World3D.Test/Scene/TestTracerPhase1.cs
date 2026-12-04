@@ -167,6 +167,7 @@ public sealed class TestTracerPhase1
         scene.VolumetricClouds.Enabled = false;
         scene.VolumetricLight.Enabled = false;
         scene.AutoExposure.Enabled = false;
+        scene.Tracer.Gi.Enabled = false;
         scene.Tracer.Bvh.EnableCompaction = true;
         scene.Tracer.Bvh.CompactionMinTriangles = 64;
         scene.Tracer.SunShadow.EnableTemporalDenoise = false;

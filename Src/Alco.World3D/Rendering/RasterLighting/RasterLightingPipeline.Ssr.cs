@@ -196,7 +196,7 @@ public sealed partial class World3DScene
             // ReconcileFrame rejects discarded work; the frame ID also rules out intervening context frames.
             historyValid = _scene.LastRecordedMotionHistoryValid && _submittedSsrHistoryIndex >= 0
                 && _submittedSsrFrameId == _scene._recordedFrame - 1 && _recordedSsrHalfRes == settings.HalfResolution
-                && _recordedSsrtgi == _submittedSsrtgi;
+                && _sharedGi.SsrtgiMatchesSubmitted;
             prevIdx = historyValid ? _submittedSsrHistoryIndex : -1;
             currIdx = historyValid ? 1 - _submittedSsrHistoryIndex : 0;
         }
@@ -222,8 +222,8 @@ public sealed partial class World3DScene
             private RGTexture _hdrInRG;
             private RGTexture _hdrOutRG;
 
-            private bool UseGiSpecularFallback => _pipeline._frameGiOutputSpecularRG.IsValid
-                && !_pipeline._recordedSsrtgi.Only && !_pipeline.Ssr.DisableRasterGiSpecularFallback;
+            private bool UseGiSpecularFallback => _pipeline._sharedGi.FrameOutputSpecularRG.IsValid
+                && !_pipeline._sharedGi.Ssrtgi.Only && !_pipeline.Ssr.DisableRasterGiSpecularFallback;
 
             void IRenderGraphNode.Setup(RenderGraphBuilder builder)
             {
@@ -326,9 +326,9 @@ public sealed partial class World3DScene
                 compPass.Read(gb.Material, RGUsage.ComputeRead);
                 compPass.Read(gb.Depth, RGUsage.ComputeRead);
                 if (UseGiSpecularFallback)
-                    compPass.Read(_pipeline._frameGiOutputSpecularRG, RGUsage.ComputeRead);
-                if (UseGiSpecularFallback && _pipeline._frameBentConesRG.IsValid)
-                    compPass.Read(_pipeline._frameBentConesRG, RGUsage.ComputeRead);
+                    compPass.Read(_pipeline._sharedGi.FrameOutputSpecularRG, RGUsage.ComputeRead);
+                if (UseGiSpecularFallback && _pipeline._sharedGi.FrameBentConesRG.IsValid)
+                    compPass.Read(_pipeline._sharedGi.FrameBentConesRG, RGUsage.ComputeRead);
                 compPass.Write(_hdrOutRG, RGUsage.ComputeWrite);
 
                 _chain.Advance(_hdrOutRG);
@@ -430,7 +430,7 @@ public sealed partial class World3DScene
 
                 Extent3D full = context.GetExtent(_hdrOutRG);
                 bool giSpecValid = UseGiSpecularFallback;
-                bool useBentCones = giSpecValid && _pipeline._frameBentConesRG.IsValid;
+                bool useBentCones = giSpecValid && _pipeline._sharedGi.FrameBentConesRG.IsValid;
                 SsrCompositeRoot compRoot = new(
                     scene._frameViews.View,
                     _pipeline._frameShadowData.View,
@@ -440,7 +440,7 @@ public sealed partial class World3DScene
                     GPUTextureId.FromSampled(context.GetTexture(gb.Normal)),
                     GPUTextureId.FromSampled(context.GetTexture(gb.Material)),
                     GPUTextureId.FromSampled(context.GetTexture(gb.Depth)),
-                    giSpecValid ? GPUTextureId.FromSampled(context.GetTexture(_pipeline._frameGiOutputSpecularRG)) : GPUTextureId.Invalid,
+                    giSpecValid ? GPUTextureId.FromSampled(context.GetTexture(_pipeline._sharedGi.FrameOutputSpecularRG)) : GPUTextureId.Invalid,
                     GPUTextureId.FromStorage(context.GetTexture(_hdrOutRG)),
                     trace.X,
                     trace.Y,
@@ -450,7 +450,7 @@ public sealed partial class World3DScene
                     MathF.Max(0f, _pipeline.RasterGi.IndirectSpecularIntensity),
                     giSpecValid ? 1u : 0u,
                     settings.DisableRasterGiSpecularFallback ? 1u : 0u,
-                    useBentCones ? GPUTextureId.FromSampled(context.GetTexture(_pipeline._frameBentConesRG)) : GPUTextureId.Invalid,
+                    useBentCones ? GPUTextureId.FromSampled(context.GetTexture(_pipeline._sharedGi.FrameBentConesRG)) : GPUTextureId.Invalid,
                     useBentCones ? Math.Clamp(_pipeline.RasterGi.BentConeSpecularOcclusion, 0f, 1f) : 0f);
                 compute.Dispatch(_pipeline._ssrCompositeShader!, in compRoot, new Extent3D((full.X + 7u) / 8u, (full.Y + 7u) / 8u, 1u));
             }

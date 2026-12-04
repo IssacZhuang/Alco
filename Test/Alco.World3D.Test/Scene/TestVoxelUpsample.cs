@@ -616,13 +616,13 @@ public sealed partial class TestWorld3DPhase3
         using Texture outD = CreateVoxelOutput(system, width, height), outS = CreateVoxelOutput(system, width, height);
         using Texture outG = CreateVoxelInput(system, width, height, Format.Rgba8Unorm,
             Enumerable.Repeat(PackedReceiver(255, 255, 129, 3), depth.Length).ToArray(), TextureUsage.Storage | TextureUsage.TransferSource);
-        RasterGiUpsampleRoot root = new(
+        SharedGiUpsampleRoot root = new(
             GPUTextureId.FromSampled(depthTex), GPUTextureId.FromSampled(normalTex), GPUTextureId.FromSampled(halfDiffuse), GPUTextureId.FromSampled(halfSpecular),
             GPUTextureId.FromStorage(outD), GPUTextureId.FromStorage(outS), (uint)width, (uint)height, (uint)halfWidth, (uint)halfHeight, (uint)phase,
             GPUTextureId.FromSampled(emissiveTex), GPUTextureId.FromSampled(normalResponse), GPUTextureId.FromSampled(motion), GPUTextureId.FromSampled(material),
             GPUTextureId.FromSampled(prevD), GPUTextureId.FromSampled(prevS), GPUTextureId.FromSampled(prevG), GPUTextureId.FromStorage(outG), alpha, views.View,
             interleavedDiffuse ? 1u : 0u, GPUTextureId.FromSampled(offsets), GPUTextureId.Invalid, GPUTextureId.Invalid);
-        DispatchVoxelTestKernel(harness, "World3DRasterGiUpsample", root, width, height);
+        DispatchVoxelTestKernel(harness, "World3DGiUpsample", root, width, height);
         return (ReadVoxelOutput<Half4>(system, outD), ReadVoxelOutput<Half4>(system, outS), ReadVoxelOutput<Color32>(system, outG));
     }
 }

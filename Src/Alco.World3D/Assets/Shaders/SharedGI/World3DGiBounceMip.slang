@@ -1,10 +1,10 @@
 #language slang 2025
-module World3DRasterGiBounceMip;
+module World3DGiBounceMip;
 
 import Core;
 
 [GPURoot]
-public struct RasterGiBounceMipRoot
+public struct GiBounceMipRoot
 {
     public GPUTextureId SrcTex;
     public GPUTextureId DstTex;
@@ -26,7 +26,7 @@ float3 sanitizeBounceRgb(float3 c)
 [numthreads(8, 8, 1)]
 public void csMain(uint3 id : SV_DispatchThreadID)
 {
-    RasterGiBounceMipRoot root = gpu_load_root<RasterGiBounceMipRoot>();
+    GiBounceMipRoot root = gpu_load_root<GiBounceMipRoot>();
     if (id.x >= root.DstWidth || id.y >= root.DstHeight)
         return;
 

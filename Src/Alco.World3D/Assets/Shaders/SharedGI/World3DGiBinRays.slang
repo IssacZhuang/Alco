@@ -1,8 +1,8 @@
 #language slang 2025
-module World3DRasterGiBinRays;
+module World3DGiBinRays;
 
 import Core;
-import World3DVoxelCommon;
+import World3DGiCommon;
 
 // BinMeta layout (uint):
 // [0..7]   OctantCounts[8]
@@ -10,7 +10,7 @@ import World3DVoxelCommon;
 // [16..23] OctantCursors[8]
 // [24]     LegacyCount
 [GPURoot]
-public struct RasterGiBinRaysRoot
+public struct GiBinRaysRoot
 {
     public GPUBufferView MissRequests;
     public GPUBufferView BinMeta;
@@ -34,7 +34,7 @@ groupshared uint sLegacyBase;
 [numthreads(8, 8, 1)]
 public void csMain(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex)
 {
-    RasterGiBinRaysRoot root = gpu_load_root<RasterGiBinRaysRoot>();
+    GiBinRaysRoot root = gpu_load_root<GiBinRaysRoot>();
 
     if (root.Mode == 0u)
     {
@@ -74,9 +74,9 @@ public void csMain(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex)
     bool inBounds = all(id.xy < traceSize);
     uint cellFlags = inBounds ? gpu_texture<Texture2D<uint>>(root.CellFlagsTex.index).Load(int3(id.xy, 0)) : WORLD3D_GI_CELL_SKY;
     bool isSky = (cellFlags & WORLD3D_GI_CELL_SKY) != 0u;
-    bool isLegacy = !isSky && (cellFlags & WORLD3D_GI_CELL_LEGACY_VOXEL) != 0u;
+    bool isLegacy = !isSky && (cellFlags & WORLD3D_GI_CELL_FALLBACK_DIRECT) != 0u;
     uint maxRays = max(2u, min(root.MaxRaysPerCell, 8u));
-    uint lobeCount = (!isSky && !isLegacy) ? min(maxRays, voxel_decode_lobe_count(cellFlags, maxRays)) : 0u;
+    uint lobeCount = (!isSky && !isLegacy) ? min(maxRays, gi_decode_lobe_count(cellFlags, maxRays)) : 0u;
     uint cellIdx = id.y * traceSize.x + id.x;
 
     if (root.Mode == 1u)
@@ -91,7 +91,7 @@ public void csMain(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex)
             uint2 req = gpu_load<uint2>(root.MissRequests, baseSlot + i);
             if ((req.y & 0x7FFF0000u) != 0u)
             {
-                uint oct = voxel_octant_bin(voxel_oct_unpack_u16(req.x));
+                uint oct = gi_octant_bin(gi_oct_unpack_u16(req.x));
                 uint dummy;
                 InterlockedAdd(sOctCount[oct], 1u, dummy);
             }
@@ -120,7 +120,7 @@ public void csMain(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex)
         uint2 req = gpu_load<uint2>(root.MissRequests, baseSlot + i);
         if ((req.y & 0x7FFF0000u) != 0u)
         {
-            uint oct = voxel_octant_bin(voxel_oct_unpack_u16(req.x));
+            uint oct = gi_octant_bin(gi_oct_unpack_u16(req.x));
             localOct[i] = oct;
             uint offset;
             InterlockedAdd(sOctCount[oct], 1u, offset);

@@ -1,12 +1,12 @@
 #language slang 2025
-module World3DRasterGiAtrous;
+module World3DGiAtrous;
 
 import Core;
 import World3DSceneData;
-import World3DVoxelCommon;
+import World3DGiCommon;
 
 [GPURoot]
-public struct RasterGiAtrousRoot
+public struct GiAtrousRoot
 {
     public GPUBufferView Views;
     public GPUTextureId DepthTex;
@@ -34,7 +34,7 @@ float3 reconstructEyeRelative(float2 pixelCenter, float depth, World3DView view)
 [numthreads(8, 8, 1)]
 public void csMain(uint3 id : SV_DispatchThreadID)
 {
-    RasterGiAtrousRoot root = gpu_load_root<RasterGiAtrousRoot>();
+    GiAtrousRoot root = gpu_load_root<GiAtrousRoot>();
     int2 size = int2(root.Width, root.Height);
     int2 p = int2(id.xy);
     if (any(p >= size))
@@ -106,7 +106,7 @@ public void csMain(uint3 id : SV_DispatchThreadID)
 
     float passScale = rcp(float(1u << min(root.PassIndex, 2u)));
     float sigmaL = max(0.035, 3.5 * sqrt(max(variance, 1e-6)) * passScale);
-    float centerLum = voxel_tonemap_luma(voxel_luma(centerDiff.rgb));
+    float centerLum = gi_tonemap_luma(gi_luma(centerDiff.rgb));
 
     int step = max(1, int(root.StepSize));
     float maxPlaneErr = max(0.04, 1.5 * meterPerPx * float(step));
@@ -149,7 +149,7 @@ public void csMain(uint3 id : SV_DispatchThreadID)
                 continue;
 
             float4 tapDiff = srcTex.Load(q3);
-            float tapLum = voxel_tonemap_luma(voxel_luma(tapDiff.rgb));
+            float tapLum = gi_tonemap_luma(gi_luma(tapDiff.rgb));
 
             float kW = kernel1D[dy + 1] * kernel1D[dx + 1];
             float nW = pow(saturate(cosN), 32.0);

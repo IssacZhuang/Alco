@@ -1,32 +1,9 @@
-using System.Buffers;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using Alco.Graphics;
 using GpuBuffer = Alco.Graphics.Buffer;
 
 namespace Alco.World3D;
-
-[StructLayout(LayoutKind.Sequential, Size = 100)]
-internal readonly record struct RasterGiDemosaicRoot(
-    GPUTextureId DepthTex, GPUTextureId NormalTex, GPUTextureId MotionTex, GPUTextureId MaterialTex,
-    GPUTextureId RawDiffuseTex, GPUTextureId RawSpecularTex,
-    GPUTextureId PrevHistoryDiffuseTex, GPUTextureId PrevHistorySpecularTex, GPUTextureId PrevGeometryTex,
-    GPUTextureId OutDiffuseTex, GPUTextureId OutSpecularTex, GPUTextureId OutGeometryTex,
-    uint TraceWidth, uint TraceHeight, uint FullWidth, uint FullHeight,
-    uint HalfResMode, uint FrameIndex, float TemporalBlendAlpha, GPUTextureId EmissiveTex, GPUTextureId OutNormalResponseTex,
-    uint InterleavedDiffuse, GPUTextureId ReceiverOffsets, GPUTextureId PrevMomentsTex, GPUTextureId OutMomentsTex);
-
-[StructLayout(LayoutKind.Sequential, Size = 104)]
-internal readonly record struct RasterGiUpsampleRoot(
-    GPUTextureId DepthTex, GPUTextureId NormalTex,
-    GPUTextureId HalfDiffuseTex, GPUTextureId HalfSpecularTex,
-    GPUTextureId OutDiffuseTex, GPUTextureId OutSpecularTex,
-    uint FullWidth, uint FullHeight, uint HalfWidth, uint HalfHeight,
-    uint FrameIndex, GPUTextureId EmissiveTex, GPUTextureId NormalResponseTex,
-    GPUTextureId MotionTex, GPUTextureId MaterialTex,
-    GPUTextureId PrevHistoryDiffuseTex, GPUTextureId PrevHistorySpecularTex, GPUTextureId PrevGeometryTex,
-    GPUTextureId OutGeometryTex, float TemporalBlendAlpha, GPUBufferView Views, uint InterleavedDiffuse, GPUTextureId ReceiverOffsets,
-    GPUTextureId PrevMomentsTex, GPUTextureId OutMomentsTex);
 
 public sealed partial class World3DScene
 {
@@ -45,16 +22,6 @@ public sealed partial class World3DScene
         private readonly List<uint> _activeSurfaceBuckets = [];
         private readonly Dictionary<string, Shader> _voxelSurfaceShaders = new(StringComparer.Ordinal);
         private readonly Texture?[] _voxelVolumes = new Texture?[World3DVoxelClipmap.CascadeCount];
-        private readonly Texture?[] _giHistoryDiffuse = new Texture?[2];
-        private readonly Texture?[] _giHistorySpecular = new Texture?[2];
-        private readonly Texture?[] _giHistoryGeometry = new Texture?[2];
-        private readonly Texture?[] _giHistoryMoments = new Texture?[2];
-
-        private Texture? _voxelBlueNoise;
-        private Texture? _giRawDiffuse;
-        private Texture? _giRawSpecular;
-        private Texture? _ssrtgiCoverage;
-        private GpuBuffer? _ssrtgiWorkCounters;
 
         private GpuBuffer? _voxelDummyBuffer;
         private GpuBuffer? _voxelPoolState;
@@ -80,7 +47,6 @@ public sealed partial class World3DScene
 
         private bool _voxelShadersLoaded;
         private Shader? _voxelInitShader;
-        private Shader? _voxelBlueNoiseShader;
         private Shader? _voxelPageManageShader;
         private Shader? _voxelCullInstancesShader;
         private Shader? _voxelPrepareArgsShader;
@@ -90,17 +56,9 @@ public sealed partial class World3DScene
         private Shader? _voxelMipShader;
         private Shader? _voxelMipChainShader;
         private Shader? _voxelPropagateShader;
-        private Shader? _rasterGiBounceMipShader;
-        private Material? _rasterGiTraceMaterial;
-        private Material? _rasterGiWorkTraceMaterial;
-        private Shader? _rasterGiBinRaysShader;
         private Material? _rasterGiVoxelFallbackMaterial;
         private Material? _rasterGiWorkVoxelFallbackMaterial;
         private Shader? _rasterGiResolveShader;
-        private Shader? _rasterGiDemosaicShader;
-        private Shader? _rasterGiUpsampleShader;
-        private Shader? _rasterGiAtrousShader;
-        private Shader? _bentConesShader;
 
         private int _voxelAllocResolution;
         private int _voxelAllocStaticCapacity;
@@ -108,26 +66,12 @@ public sealed partial class World3DScene
         private int _voxelAllocDynamicLevels;
         private uint _voxelVolumeMipCount;
         private bool _voxelNeedsInit = true;
-        private bool _voxelBlueNoiseDirty = true;
         private bool _voxelGiForceReset = true;
         private int _voxelBootstrapFramesRemaining;
         private int _pendingVoxelBootstrapFrames;
         private int _voxelStaticFullRefreshCooldown;
-        private ulong _submittedVoxelFrames;
-        private ulong _submittedGiHistoryFrame;
-        private Extent2D _giSubmittedViewport;
-        private bool _giSubmittedHalfRes;
-        private SsrtgiTraceState _submittedSsrtgi;
-        private SsrtgiTraceState _recordedSsrtgi;
-        private RGTexture _frameSsrtgiCoverageRG;
-        private RGTexture _frameBentConesRG;
         private World3DRasterGiGpuCounters _lastVoxelReadbackCounters;
 
-        private bool _recordedRasterGiEnabled;
-        private bool _recordedBentConesEnabled;
-        private uint _recordedBounceMipCount = 1;
-        private bool _recordedVoxelHalfRes;
-        private bool _recordedGiHistoryCompatible;
         private bool _recordedVoxelDynamicActive;
         private bool _recordedVoxelHasRsm;
         private bool _recordedVoxelFullStaticRefresh;
@@ -139,7 +83,6 @@ public sealed partial class World3DScene
         private ulong _submittedVoxelLightingHash;
         private bool _submittedVoxelBuiltRadiance;
         private bool _submittedVoxelHadDynamic;
-        private float _recordedVoxelTemporalAlpha;
         private int _recordedPointLightCount;
         private BufferSlice _framePointLights;
         private BufferSlice _frameVoxelCascades;
@@ -154,20 +97,6 @@ public sealed partial class World3DScene
         private Vector4 _recordedVoxelSunColor;
         private Vector4 _recordedVoxelSunDirIntensity;
         private readonly uint[] _recordedVoxelBudgets = new uint[World3DVoxelClipmap.CascadeCount];
-        private RGTexture _frameGiRawDiffuseRG;
-        private RGTexture _frameGiOutputDiffuseRG;
-        private RGTexture _frameGiOutputSpecularRG;
-
-        // Trace starts at phase one; the phase and history slots advance together on submission.
-        private uint VoxelFrameIndex => (uint)((_submittedVoxelFrames + 1u) & 1023u);
-        private int PreviousGiHistorySlot => 1 - (int)(_submittedVoxelFrames & 1u);
-
-        private void ImportPreviousGiDiffuse(RenderGraphBuilder builder, out RGTexture diffuse, out RGTexture geometry)
-        {
-            int previous = PreviousGiHistorySlot;
-            diffuse = builder.ImportTexture(_giHistoryDiffuse[previous]!, "World3D.Voxel.PrevHistDiff");
-            geometry = builder.ImportTexture(_giHistoryGeometry[previous]!, "World3D.Voxel.PrevGeometry");
-        }
 
         private World3DRasterGiSettings RasterGi => _scene.RasterGi;
         public World3DRasterGiStats LastRecordedRasterGi { get; private set; }
@@ -175,7 +104,7 @@ public sealed partial class World3DScene
         public void InvalidateRasterGi()
         {
             _voxelGiForceReset = true;
-            _submittedGiHistoryFrame = 0;
+            _sharedGi.Invalidate();
             _submittedVoxelBuiltRadiance = false;
         }
 
@@ -193,49 +122,27 @@ public sealed partial class World3DScene
             return true;
         }
 
-        /// <summary>Reads the mean coverage of valid receivers from a submitted diagnostic frame.</summary>
-        public bool TryReadSsrtgiCoverage(out float screenWeight)
-        {
-            screenWeight = 0f;
-            if (!_scene._submittedWorld || _submittedGiHistoryFrame == 0 || !_frameSsrtgiCoverageRG.IsValid || _ssrtgiCoverage == null)
-                return false;
-
-            int length = checked((int)(_ssrtgiCoverage.Extent.X * _ssrtgiCoverage.Extent.Y));
-            float[] buffer = ArrayPool<float>.Shared.Rent(length);
-            try
-            {
-                Span<float> weights = buffer.AsSpan(0, length);
-                _scene._system.ReadTexture(_ssrtgiCoverage, MemoryMarshal.AsBytes(weights));
-                double sum = 0;
-                int receivers = 0;
-                foreach (float weight in weights)
-                {
-                    if (weight < 0f)
-                        continue;
-                    sum += weight;
-                    ++receivers;
-                }
-                if (receivers == 0)
-                    return false;
-                screenWeight = (float)(sum / receivers);
-                return true;
-            }
-            finally
-            {
-                ArrayPool<float>.Shared.Return(buffer);
-            }
-        }
-
-        /// <summary>Reads work counters only if the submitted frame recorded the diagnostic trace.</summary>
-        public bool TryReadSsrtgiWork(out World3DSsrtgiWork work)
-        {
-            work = default;
-            if (!_scene._submittedWorld || !_frameGiRawDiffuseRG.IsValid || _ssrtgiWorkCounters == null)
-                return false;
-
-            _scene._system.ReadBuffer(_ssrtgiWorkCounters, MemoryMarshal.AsBytes(MemoryMarshal.CreateSpan(ref work, 1)));
-            return true;
-        }
+        private SharedGiConfig BuildSharedGiConfig(bool forceHistoryReset) => new(
+            RasterGi.Enabled,
+            RasterGi.SsrtgiEnabled,
+            RasterGi.SsrtgiOnly,
+            RasterGi.SsrtgiReference,
+            RasterGi.SsrtgiWorkDiagnostics,
+            RasterGi.SsrtgiMaxDistanceMeters,
+            RasterGi.SsrtgiRaysPerReceiver,
+            RasterGi.SsrtgiAdaptiveRayBudget,
+            RasterGi.SsrtgiBounceMipEnabled,
+            RasterGi.SsrtgiSvgfEnabled,
+            RasterGi.SsrtgiAtrousIterations,
+            RasterGi.HalfResolutionTrace,
+            RasterGi.BentConesEnabled,
+            RasterGi.BentConeRadiusMeters,
+            RasterGi.BentConeSpecularOcclusion,
+            RasterGi.EmissiveBoost,
+            RasterGi.IndirectDiffuseIntensity,
+            RasterGi.IndirectSpecularIntensity,
+            RasterGi.TemporalBlendSpeed,
+            forceHistoryReset);
 
         private void MarkRasterGiSpatialDirty(World3DInstanceSpatialGpu spatial)
         {
@@ -298,105 +205,50 @@ public sealed partial class World3DScene
         private void PrepareRasterGi(RenderContext context, in World3DCamera camera, Extent2D viewport,
             in World3DView primaryView, float deltaTime)
         {
-            _recordedRasterGiEnabled = false;
-            _recordedBentConesEnabled = false;
-            _recordedBounceMipCount = 1;
-            _recordedGiHistoryCompatible = false;
-            _recordedSsrtgi = default;
-            _frameSsrtgiCoverageRG = default;
-            _frameBentConesRG = default;
-            _frameGiRawDiffuseRG = default;
-            _frameGiOutputDiffuseRG = default;
-            _frameGiOutputSpecularRG = default;
             _framePointLights = default;
             _recordedPointLightCount = 0;
             _voxelMipDispatches.Clear();
-            bool renderGi = _scene._recordedWorld && RasterGi.Enabled;
-            bool collectCoverage = renderGi && RasterGi.SsrtgiEnabled && _scene.LightingDebugView == World3DLightingDebugView.SsrtgiCoverage;
-            bool collectWork = renderGi && RasterGi.SsrtgiWorkDiagnostics && _scene._system.ActiveBackend != GraphicsBackend.NoGPU;
-            if (!collectCoverage)
-            {
-                _ssrtgiCoverage?.Dispose();
-                _ssrtgiCoverage = null;
-            }
-            if (!collectWork)
-            {
-                _ssrtgiWorkCounters?.Dispose();
-                _ssrtgiWorkCounters = null;
-            }
 
-            if (!_scene._recordedWorld)
+            if (!_scene._recordedWorld || !RasterGi.Enabled || viewport.X == 0 || viewport.Y == 0)
             {
-                LastRecordedRasterGi = new World3DRasterGiStats(false, 0, 0, 0f, 0, 0, 0, 0, 0, 0, _lastVoxelReadbackCounters);
+                _sharedGi.PrepareFrame(context, viewport, default, deltaTime);
+                LastRecordedRasterGi = !_scene._recordedWorld
+                    ? new World3DRasterGiStats(false, 0, 0, 0f, 0, 0, 0, 0, 0, 0, _lastVoxelReadbackCounters)
+                    : new World3DRasterGiStats(
+                        false,
+                        RasterGi.Resolution,
+                        World3DVoxelClipmap.CascadeCount,
+                        RasterGi.BaseVoxelSize,
+                        RasterGi.StaticBrickPoolCapacity,
+                        RasterGi.DynamicBrickPoolCapacity,
+                        0,
+                        0,
+                        0,
+                        _recordedPointLightCount,
+                        _lastVoxelReadbackCounters);
                 return;
             }
-
-            if (!RasterGi.Enabled || viewport.X == 0 || viewport.Y == 0)
-            {
-                LastRecordedRasterGi = new World3DRasterGiStats(
-                    false,
-                    RasterGi.Resolution,
-                    World3DVoxelClipmap.CascadeCount,
-                    RasterGi.BaseVoxelSize,
-                    RasterGi.StaticBrickPoolCapacity,
-                    RasterGi.DynamicBrickPoolCapacity,
-                    0,
-                    0,
-                    0,
-                    _recordedPointLightCount,
-                    _lastVoxelReadbackCounters);
-                return;
-            }
-
-            EnsureRasterGiShaders();
 
             int res = World3DVoxelClipmap.NormalizeResolution(RasterGi.Resolution);
             int staticCap = Math.Clamp(RasterGi.StaticBrickPoolCapacity, 256, 32768);
             int dynLevels = Math.Clamp(RasterGi.DynamicLevelCount, 0, World3DVoxelClipmap.CascadeCount);
             int dynCap = dynLevels > 0 ? Math.Clamp(RasterGi.DynamicBrickPoolCapacity, 0, 16384) : 0;
             bool halfRes = RasterGi.HalfResolutionTrace;
-
-            EnsureRasterGiVolumeAndPoolResources(res, staticCap, dynCap, dynLevels);
-            EnsureRasterGiScreenTargets(viewport, halfRes);
-            if (collectCoverage)
-            {
-                _ssrtgiCoverage ??= _scene._system.CreateTexture(new TextureDesc
-                {
-                    Extent = _giRawDiffuse!.Extent, Format = Format.R32Float,
-                    Usage = TextureUsage.Sampled | TextureUsage.Storage | TextureUsage.TransferSource,
-                });
-            }
-
-            if (collectWork)
-            {
-                _rasterGiWorkTraceMaterial ??= CreateCollectWorkMaterial<RasterGiTraceRoot>(_rasterGiTraceMaterial!.Shader, collectWork: true);
-                _rasterGiWorkVoxelFallbackMaterial ??= CreateCollectWorkMaterial<RasterGiVoxelFallbackRoot>(_rasterGiVoxelFallbackMaterial!.Shader, collectWork: true);
-                BufferSlice zeros = context.UploadTransient(default(World3DSsrtgiWork));
-                _ssrtgiWorkCounters ??= _scene._system.CreateBuffer(zeros.SizeBytes, MemoryType.GpuOnly);
-                _scene._gpu.AddCopy(zeros, _ssrtgiWorkCounters);
-            }
-
-            _recordedRasterGiEnabled = true;
-            _recordedBentConesEnabled = RasterGi.BentConesEnabled;
-            int maxRaysPerCell = RasterGi.SsrtgiReference ? 8 : NormalizeSsrtgiRays(RasterGi.SsrtgiRaysPerReceiver);
-            _recordedSsrtgi = new SsrtgiTraceState(
-                RasterGi.SsrtgiEnabled,
-                RasterGi.SsrtgiEnabled && RasterGi.SsrtgiOnly,
-                RasterGi.SsrtgiReference,
-                Math.Clamp(RasterGi.SsrtgiMaxDistanceMeters, 0.05f, 32f),
-                maxRaysPerCell,
-                RasterGi.SsrtgiAdaptiveRayBudget,
-                RasterGi.SsrtgiBounceMipEnabled,
-                RasterGi.SsrtgiSvgfEnabled,
-                Math.Clamp(RasterGi.SsrtgiAtrousIterations, 0, 4));
-            _recordedVoxelHalfRes = halfRes;
             _recordedVoxelDynamicActive = dynCap > 0 && dynLevels > 0;
             _recordedVoxelDynamicLevels = dynLevels;
 
             bool forceReset = _voxelGiForceReset || _voxelNeedsInit;
             _voxelClipmap.Plan(camera.Eye, primaryView.OriginAnchorCell, res, RasterGi.BaseVoxelSize, forceReset, out _recordedVoxelPlan);
+            bool allCascadesReset = _recordedVoxelPlan.ResetCascadeMask == (1 << World3DVoxelClipmap.CascadeCount) - 1;
+
+            _sharedGi.PrepareFrame(context, viewport, BuildSharedGiConfig(allCascadesReset), deltaTime);
+            EnsureRasterGiShaders();
+            EnsureRasterGiVolumeAndPoolResources(res, staticCap, dynCap, dynLevels);
+            if (_sharedGi.HasWorkDiagnostics)
+                _rasterGiWorkVoxelFallbackMaterial ??= SharedGiController.CreateCollectWorkMaterial<RasterGiVoxelFallbackRoot>(_rasterGiVoxelFallbackMaterial!.Shader, collectWork: true);
+
             ulong pointLightHash = 14695981039346656037UL;
-            if (!_recordedSsrtgi.Only)
+            if (!_sharedGi.Ssrtgi.Only)
                 _scene.PrepareRasterGiPointLights(context, in primaryView, in _recordedVoxelPlan, RasterGi.MaxPointLights,
                     out _framePointLights, out _recordedPointLightCount, out pointLightHash);
 
@@ -405,7 +257,6 @@ public sealed partial class World3DScene
             for (int i = 0; i < _recordedVoxelPlan.EvictBoxCount && evictCount < VoxelMaxEvictBoxes; ++i)
                 combinedBoxes[evictCount++] = _recordedVoxelPlan.EvictBoxes[i];
 
-            bool allCascadesReset = _recordedVoxelPlan.ResetCascadeMask == (1 << World3DVoxelClipmap.CascadeCount) - 1;
             if (_dirtyVoxelStaticBounds.Count > 0 && !allCascadesReset)
                 AppendDirtyBoundsEvictBoxes(in _recordedVoxelPlan, combinedBoxes, ref evictCount);
 
@@ -424,15 +275,7 @@ public sealed partial class World3DScene
                     : Math.Max(0, _voxelBootstrapFramesRemaining - 1));
             ComputePerCascadeBudgets(bpa, staticCap, _recordedVoxelPlan.ResetCascadeMask != 0 || _pendingVoxelBootstrapFrames > 0);
 
-            // Transport and the temporal filter use the same submitted frame, independently of filter strength.
-            _recordedGiHistoryCompatible = _scene.LastRecordedMotionHistoryValid && !allCascadesReset
-                && _submittedGiHistoryFrame != 0 && _submittedGiHistoryFrame == _scene._recordedFrame - 1
-                && _giSubmittedViewport == viewport && _giSubmittedHalfRes == halfRes && _submittedSsrtgi.MatchesHistory(in _recordedSsrtgi);
-            float dt = Math.Clamp(deltaTime, 0f, 0.25f);
-            float blendSpeed = Math.Clamp(RasterGi.TemporalBlendSpeed, 0.25f, 60f);
-            _recordedVoxelTemporalAlpha = _recordedGiHistoryCompatible ? Math.Clamp(1f - MathF.Exp(-blendSpeed * dt), 0.02f, 1f) : 1f;
-
-            _recordedVoxelHasRsm = !_recordedSsrtgi.Only && _recordedShadowsEnabled
+            _recordedVoxelHasRsm = !_sharedGi.Ssrtgi.Only && _recordedShadowsEnabled
                 && _recordedRsmEnabled
                 && _pendingRsmState.Valid
                 && _rsmDepth != null
@@ -440,8 +283,11 @@ public sealed partial class World3DScene
             if (!_recordedVoxelHasRsm)
                 _recordedRsmInvViewProj = Matrix4x4.Identity;
 
-            EvaluateLightingForRasterGi(_scene.Lighting, out _recordedVoxelSunDirIntensity, out _recordedVoxelSunColor,
-                out _recordedVoxelSkyHorizon, out _recordedVoxelSkyZenith);
+            ref readonly DeferredLightingRoot env = ref _scene.EnsureDeferredEnvironment();
+            _recordedVoxelSunDirIntensity = env.SunDirectionAndIntensity;
+            _recordedVoxelSunColor = new Vector4(env.SunColorAndDiscCosRadius.X, env.SunColorAndDiscCosRadius.Y, env.SunColorAndDiscCosRadius.Z, 0f);
+            _recordedVoxelSkyHorizon = new Vector4(env.SkyHorizonAndDiscBrightness.X, env.SkyHorizonAndDiscBrightness.Y, env.SkyHorizonAndDiscBrightness.Z, env.Sky.W);
+            _recordedVoxelSkyZenith = env.SkyZenith;
 
             _recordedVoxelLightingHash = ComputeVoxelLightingHash(
                 pointLightHash,
@@ -486,7 +332,7 @@ public sealed partial class World3DScene
             uint dynMaskWords = _recordedVoxelDynamicActive ? (totalDynSlots + 31u) / 32u : 0u;
             bool hasDyn = _recordedVoxelDynamicActive && _voxelDynamicBrickPool != null;
             GPUBufferView dummy = _voxelDummyBuffer!.View;
-            Extent3D traceExt = _giRawDiffuse!.Extent;
+            Extent3D traceExt = _sharedGi.TraceExtent;
 
             VoxelFrameGpu vFrame = new(
                 _recordedVoxelHasRsm ? _pendingRsmState.GpuCascade : default,
@@ -494,7 +340,7 @@ public sealed partial class World3DScene
                 _recordedVoxelSunColor,
                 _recordedVoxelSunDirIntensity,
                 _recordedVoxelSkyHorizon,
-                new Vector4(_recordedVoxelSkyZenith.X, _recordedVoxelSkyZenith.Y, _recordedVoxelSkyZenith.Z, VoxelFrameIndex),
+                new Vector4(_recordedVoxelSkyZenith.X, _recordedVoxelSkyZenith.Y, _recordedVoxelSkyZenith.Z, _sharedGi.FrameIndex),
                 _recordedVoxelBudgets[0],
                 _recordedVoxelBudgets[1],
                 _recordedVoxelBudgets[2],
@@ -517,7 +363,7 @@ public sealed partial class World3DScene
                 _voxelCounters!.View,
                 _framePointLights.IsEmpty ? dummy : _framePointLights.View,
                 dummy,
-                GPUTextureId.FromSampled(_voxelBlueNoise!),
+                GPUTextureId.FromSampled(_sharedGi.BlueNoiseTexture),
                 _recordedVoxelHasRsm && _rsmDepth != null ? GPUTextureId.FromSampled(_rsmDepth) : GPUTextureId.Invalid,
                 GPUTextureId.FromSampled(_voxelVolumes[0]!),
                 GPUTextureId.FromSampled(_voxelVolumes[1]!),
@@ -563,25 +409,20 @@ public sealed partial class World3DScene
 
         private void ReconcileRasterGi(bool submitted)
         {
+            _sharedGi.ReconcileFrame(submitted);
             if (!submitted)
             {
                 _voxelClipmap.Rollback();
-                _submittedGiHistoryFrame = 0;
                 return;
             }
-            _submittedSsrtgi = _recordedSsrtgi;
-            if (!_recordedRasterGiEnabled)
-            {
-                _submittedGiHistoryFrame = 0;
+            if (!_sharedGi.Enabled)
                 return;
-            }
 
             _voxelClipmap.Commit();
             _voxelNeedsInit = false;
-            _voxelBlueNoiseDirty = false;
             _voxelGiForceReset = false;
             _voxelBootstrapFramesRemaining = _pendingVoxelBootstrapFrames;
-            if (!_recordedSsrtgi.Only)
+            if (!_sharedGi.Ssrtgi.Only)
             {
                 _submittedVoxelBuiltRadiance = true;
                 _submittedVoxelLightingHash = _recordedVoxelLightingHash;
@@ -597,13 +438,7 @@ public sealed partial class World3DScene
                 _submittedVoxelHadDynamic = false;
             }
             _dirtyVoxelStaticBounds.Clear();
-            ++_submittedVoxelFrames;
-            _giSubmittedViewport = _scene._graph.Viewport;
-            _giSubmittedHalfRes = _recordedVoxelHalfRes;
-            _submittedGiHistoryFrame = _scene._recordedFrame;
         }
-
-        private static int NormalizeSsrtgiRays(int rays) => rays <= 2 ? 2 : (rays <= 4 ? 4 : 8);
 
         private static ulong ComputeVoxelLightingHash(
             ulong pointLightHash,
@@ -745,20 +580,6 @@ public sealed partial class World3DScene
             }
         }
 
-        private static void EvaluateLightingForRasterGi(
-            in World3DLighting lighting,
-            out Vector4 sunDirIntensity,
-            out Vector4 sunColor,
-            out Vector4 skyHorizonAndAmbientFloor,
-            out Vector4 skyZenith)
-        {
-            EvaluateFilteredSkyAndSun(in lighting, out Vector3 dir, out Vector3 col, out float inten, out Vector3 horizon, out Vector3 zenith);
-            sunDirIntensity = new Vector4(dir, inten);
-            sunColor = new Vector4(col, 0f);
-            skyHorizonAndAmbientFloor = new Vector4(horizon, lighting.AmbientFloor);
-            skyZenith = new Vector4(zenith, 0f);
-        }
-
         private void EnsureRasterGiShaders()
         {
             if (_voxelShadersLoaded)
@@ -779,7 +600,6 @@ public sealed partial class World3DScene
             GpuStore.ValidateLayout<VoxelFrameGpu>(commonTypes.First(t => t.TypeName == "World3DVoxelFrameGpu"));
 
             _voxelInitShader = _scene.LoadSceneCompute<VoxelInitRoot>("World3DVoxelInit");
-            _voxelBlueNoiseShader = _scene.LoadSceneCompute<VoxelBlueNoiseRoot>("World3DVoxelBlueNoise");
             _voxelPageManageShader = _scene.LoadSceneCompute<VoxelPageManageRoot>("World3DVoxelPageManage");
             _voxelCullInstancesShader = _scene.LoadSceneCompute<VoxelCullInstancesRoot>("World3DVoxelCullInstances");
             _voxelPrepareArgsShader = _scene.LoadSceneCompute<VoxelPrepareArgsRoot>("World3DVoxelPrepareArgs");
@@ -789,28 +609,11 @@ public sealed partial class World3DScene
             _voxelMipShader = _scene.LoadSceneCompute<VoxelMipRoot>("World3DVoxelMip");
             _voxelMipChainShader = _scene.LoadSceneCompute<VoxelMipChainRoot>("World3DVoxelMipChain");
             _voxelPropagateShader = _scene.LoadSceneCompute<VoxelPropagateRoot>("World3DVoxelPropagate");
-            _rasterGiBounceMipShader = _scene.LoadSceneCompute<RasterGiBounceMipRoot>("World3DRasterGiBounceMip");
-            const string traceModule = "World3DRasterGiTrace";
-            Shader traceShader = shaders.GetShaderFromSource(traceModule, traceModule + ".slang", ReadWorldShader(traceModule), ShaderKind.Compute);
-            _rasterGiTraceMaterial = CreateCollectWorkMaterial<RasterGiTraceRoot>(traceShader, collectWork: false);
-            _rasterGiBinRaysShader = _scene.LoadSceneCompute<RasterGiBinRaysRoot>("World3DRasterGiBinRays");
             const string fallbackModule = "World3DRasterGiVoxelFallback";
             Shader fallbackShader = shaders.GetShaderFromSource(fallbackModule, fallbackModule + ".slang", ReadWorldShader(fallbackModule), ShaderKind.Compute);
-            _rasterGiVoxelFallbackMaterial = CreateCollectWorkMaterial<RasterGiVoxelFallbackRoot>(fallbackShader, collectWork: false);
+            _rasterGiVoxelFallbackMaterial = SharedGiController.CreateCollectWorkMaterial<RasterGiVoxelFallbackRoot>(fallbackShader, collectWork: false);
             _rasterGiResolveShader = _scene.LoadSceneCompute<RasterGiResolveRoot>("World3DRasterGiResolve");
-            _rasterGiDemosaicShader = _scene.LoadSceneCompute<RasterGiDemosaicRoot>("World3DRasterGiDemosaic");
-            _rasterGiUpsampleShader = _scene.LoadSceneCompute<RasterGiUpsampleRoot>("World3DRasterGiUpsample");
-            _rasterGiAtrousShader = _scene.LoadSceneCompute<RasterGiAtrousRoot>("World3DRasterGiAtrous");
-            _bentConesShader = _scene.LoadSceneCompute<BentConesRoot>("World3DBentCones");
             _voxelShadersLoaded = true;
-        }
-
-        private static Material CreateCollectWorkMaterial<TRoot>(Shader shader, bool collectWork) where TRoot : unmanaged
-        {
-            Material material = shader.CreateMaterial(collectWork ? shader.Name + ":Work" : shader.Name, collectWork);
-            ValidateRoot<TRoot>(material.Reflection.Root
-                ?? throw new InvalidOperationException($"{material.Name} did not reflect a root layout."));
-            return material;
         }
 
         private Shader GetVoxelSurfaceShader(string surfaceModule)
@@ -833,20 +636,6 @@ public sealed partial class World3DScene
             EnsureExactBuffer(ref _voxelCandidateList, (ulong)(VoxelMaxCandidates * System.Runtime.CompilerServices.Unsafe.SizeOf<VoxelCandidateGpu>()));
             EnsureExactBuffer(ref _voxelChunkList, (ulong)(VoxelMaxChunks * System.Runtime.CompilerServices.Unsafe.SizeOf<VoxelChunkGpu>()));
             EnsureExactBuffer(ref _voxelIndirectArgs, 6 * VoxelIndirectStride);
-
-            if (_voxelBlueNoise == null)
-            {
-                _voxelBlueNoise = system.CreateTexture(new TextureDesc
-                {
-                    Type = TextureType.TwoD,
-                    Extent = new Extent3D(64, 64, 1),
-                    MipLevels = 1,
-                    LayerCount = 1,
-                    Format = Format.Rgba16Float,
-                    Usage = TextureUsage.Sampled | TextureUsage.Storage,
-                });
-                _voxelBlueNoiseDirty = true;
-            }
 
             bool staticChanged = _voxelAllocResolution != res || _voxelAllocStaticCapacity != staticCap;
             if (staticChanged)
@@ -890,7 +679,7 @@ public sealed partial class World3DScene
 
                 _voxelNeedsInit = true;
                 _voxelGiForceReset = true;
-                _submittedGiHistoryFrame = 0;
+                _sharedGi.Invalidate();
                 _voxelClipmap.Invalidate();
             }
 
@@ -923,37 +712,6 @@ public sealed partial class World3DScene
             _voxelAllocDynamicLevels = dynLevels;
         }
 
-        private void EnsureRasterGiScreenTargets(Extent2D viewport, bool halfRes)
-        {
-            RenderingSystem system = _scene._system;
-            Extent3D fullExtent = new(viewport.X, viewport.Y, 1);
-            Extent3D traceExtent = halfRes ? new Extent3D((viewport.X + 1) / 2, (viewport.Y + 1) / 2, 1) : fullExtent;
-            Format geometryFormat = halfRes ? Format.Rgba8Unorm : Format.Rgba16Float;
-            // Odd/even viewports can share a trace extent; at 1x1 only the geometry format distinguishes the modes.
-            if (_giRawDiffuse?.Extent == traceExtent && _giHistoryGeometry[^1] is { } geometry
-                && geometry.Extent == fullExtent && geometry.Format == geometryFormat)
-                return;
-
-            DisposeGiScreenTextures();
-            TextureDesc historyDesc = new()
-            {
-                Extent = fullExtent,
-                Format = Format.Rgba16Float,
-                Usage = TextureUsage.Sampled | TextureUsage.Storage,
-            };
-            TextureDesc traceDesc = historyDesc with { Extent = traceExtent };
-            TextureDesc geometryDesc = historyDesc with { Format = geometryFormat };
-            _giRawDiffuse = system.CreateTexture(traceDesc);
-            _giRawSpecular = system.CreateTexture(traceDesc);
-            for (int i = 0; i < _giHistoryDiffuse.Length; ++i)
-            {
-                _giHistoryDiffuse[i] = system.CreateTexture(historyDesc);
-                _giHistorySpecular[i] = system.CreateTexture(historyDesc);
-                _giHistoryGeometry[i] = system.CreateTexture(geometryDesc);
-                _giHistoryMoments[i] = system.CreateTexture(historyDesc);
-            }
-        }
-
         private void EnsureExactBuffer(ref GpuBuffer? buffer, ulong bytes)
         {
             if (buffer != null && buffer.SizeBytes >= bytes)
@@ -978,21 +736,6 @@ public sealed partial class World3DScene
             _voxelDynamicPropBuffer?.Dispose(); _voxelDynamicPropBuffer = null;
         }
 
-        private void DisposeGiScreenTextures()
-        {
-            _giRawDiffuse?.Dispose(); _giRawDiffuse = null;
-            _giRawSpecular?.Dispose(); _giRawSpecular = null;
-            _ssrtgiCoverage?.Dispose(); _ssrtgiCoverage = null;
-            _submittedGiHistoryFrame = 0;
-            for (int i = 0; i < _giHistoryDiffuse.Length; ++i)
-            {
-                _giHistoryDiffuse[i]?.Dispose(); _giHistoryDiffuse[i] = null;
-                _giHistorySpecular[i]?.Dispose(); _giHistorySpecular[i] = null;
-                _giHistoryGeometry[i]?.Dispose(); _giHistoryGeometry[i] = null;
-                _giHistoryMoments[i]?.Dispose(); _giHistoryMoments[i] = null;
-            }
-        }
-
         private void DisposeRasterGi()
         {
             for (int i = 0; i < _voxelVolumes.Length; ++i)
@@ -1000,11 +743,6 @@ public sealed partial class World3DScene
                 _voxelVolumes[i]?.Dispose();
                 _voxelVolumes[i] = null;
             }
-            _voxelBlueNoise?.Dispose(); _voxelBlueNoise = null;
-            DisposeGiScreenTextures();
-            _ssrtgiWorkCounters?.Dispose(); _ssrtgiWorkCounters = null;
-            _rasterGiTraceMaterial = null;
-            _rasterGiWorkTraceMaterial = null;
             _rasterGiVoxelFallbackMaterial = null;
             _rasterGiWorkVoxelFallbackMaterial = null;
             _voxelDummyBuffer?.Dispose(); _voxelDummyBuffer = null;
@@ -1029,7 +767,6 @@ public sealed partial class World3DScene
         private sealed class RasterGiPasses(RasterLightingPipeline pipeline) : IRenderGraphNode
         {
             private const int PassInit = 1;
-            private const int PassBlueNoise = 2;
             private const int PassResetAndEvict = 3;
             private const int PassSelectDirty = 4;
             private const int PassPopAndBind = 5;
@@ -1048,21 +785,10 @@ public sealed partial class World3DScene
             private const int PassPropApplyStatic = 18;
             private const int PassPropGatherDynamic = 19;
             private const int PassPropApplyDynamic = 20;
-            private const int PassTrace = 21;
-            private const int PassDemosaic = 22;
-            private const int PassUpsample = 23;
-            private const int PassBinClear = 30;
-            private const int PassBinHistogram = 31;
-            private const int PassBinPrefixSum = 32;
-            private const int PassBinScatter = 33;
             private const int PassFallbackLegacy = 34;
             private const int PassFallbackDirect = 35;
             private const int PassResolve = 36;
-            private const int PassBentConesTrace = 37;
-            private const int PassBentConesFilter = 38;
             private const int PassFallbackOctantBase = 50;
-            private const int PassBounceMipBase = 100;
-            private const int PassAtrousBase = 200;
             private const int PassVoxelizeBase = 1000;
             private const int PassClearVolBase = 2000;
             private const int PassMip0Base = 3000;
@@ -1070,24 +796,6 @@ public sealed partial class World3DScene
 
             private readonly RasterLightingPipeline _pipeline = pipeline;
             private readonly RGTexture[] _volRG = new RGTexture[World3DVoxelClipmap.CascadeCount];
-            private readonly RGTexture[] _svgfDiffRG = new RGTexture[2];
-            private RGTexture _blueNoiseRG;
-            private RGTexture _rawDiffRG;
-            private RGTexture _rawSpecRG;
-            private RGTexture _cellFlagsRG;
-            private RGTexture _prevHistDiffRG;
-            private RGTexture _prevHistSpecRG;
-            private RGTexture _prevGeometryRG;
-            private RGTexture _prevHistMomentsRG;
-            private RGTexture _currHistDiffRG;
-            private RGTexture _currHistSpecRG;
-            private RGTexture _currGeometryRG;
-            private RGTexture _currHistMomentsRG;
-            private RGTexture _spatialDiffRG;
-            private RGTexture _spatialSpecRG;
-            private RGTexture _normalResponseRG;
-            private RGTexture _bentConesRawRG;
-            private RGTexture _bentConesFilteredRG;
             private RGBuffer _poolStateRG;
             private RGBuffer _countersRG;
             private RGBuffer _staticFreeListRG;
@@ -1108,31 +816,12 @@ public sealed partial class World3DScene
             private RGBuffer _candidatesRG;
             private RGBuffer _chunksRG;
             private RGBuffer _indirectArgsRG;
-            private RGBuffer _missRequestsRG;
-            private RGBuffer _missResultsRG;
-            private RGBuffer _binMetaRG;
-            private RGBuffer _sortedMissSlotsRG;
-            private RGBuffer _legacyCellsRG;
-            private RGBuffer _binIndirectArgsRG;
-            private RGBuffer _workCountersRG;
 
             void IRenderGraphNode.Setup(RenderGraphBuilder builder)
             {
-                _cellFlagsRG = default;
-                _prevHistMomentsRG = default;
-                _currHistMomentsRG = default;
-                _bentConesRawRG = default;
-                _bentConesFilteredRG = default;
-                _svgfDiffRG[0] = default;
-                _svgfDiffRG[1] = default;
-                _missRequestsRG = default;
-                _missResultsRG = default;
-                _binMetaRG = default;
-                _sortedMissSlotsRG = default;
-                _legacyCellsRG = default;
-                _binIndirectArgsRG = default;
-                _workCountersRG = default;
-                if (!_pipeline._recordedRasterGiEnabled)
+                SharedGiController gi = _pipeline._sharedGi;
+                gi.ResetFrameHandles();
+                if (!gi.Enabled)
                     return;
 
                 World3DScene scene = _pipeline._scene;
@@ -1169,20 +858,7 @@ public sealed partial class World3DScene
                 for (int c = 0; c < World3DVoxelClipmap.CascadeCount; ++c)
                     _volRG[c] = builder.ImportTexture(_pipeline._voxelVolumes[c]!, $"World3D.Voxel.Vol{c}");
 
-                _blueNoiseRG = builder.ImportTexture(_pipeline._voxelBlueNoise!, "World3D.Voxel.BlueNoise");
-                _rawDiffRG = builder.ImportTexture(_pipeline._giRawDiffuse!, "World3D.Voxel.RawDiffuse");
-                _rawSpecRG = builder.ImportTexture(_pipeline._giRawSpecular!, "World3D.Voxel.RawSpecular");
-                int prevH = _pipeline.PreviousGiHistorySlot;
-                int currH = 1 - prevH;
-                _currHistDiffRG = builder.ImportTexture(_pipeline._giHistoryDiffuse[currH]!, "World3D.Voxel.CurrHistDiff");
-                _currHistSpecRG = builder.ImportTexture(_pipeline._giHistorySpecular[currH]!, "World3D.Voxel.CurrHistSpec");
-                _currGeometryRG = builder.ImportTexture(_pipeline._giHistoryGeometry[currH]!, "World3D.Voxel.CurrGeometry");
-                _currHistMomentsRG = builder.ImportTexture(_pipeline._giHistoryMoments[currH]!, "World3D.Voxel.CurrMoments");
-                _pipeline.ImportPreviousGiDiffuse(builder, out _prevHistDiffRG, out _prevGeometryRG);
-                _prevHistSpecRG = builder.ImportTexture(_pipeline._giHistorySpecular[prevH]!, "World3D.Voxel.PrevHistSpec");
-                _prevHistMomentsRG = builder.ImportTexture(_pipeline._giHistoryMoments[prevH]!, "World3D.Voxel.PrevMoments");
-                if (_pipeline._ssrtgiWorkCounters is { } workBuf)
-                    _workCountersRG = builder.ImportBuffer(workBuf, "World3D.Ssrtgi.WorkCounters");
+                gi.SetupCommonTextures(builder);
 
                 if (_pipeline._voxelNeedsInit)
                 {
@@ -1192,13 +868,6 @@ public sealed partial class World3DScene
                     p.Write(_staticPageTableRG, RGUsage.ComputeWrite);
                     p.Write(_staticReverseTableRG, RGUsage.ComputeWrite);
                     p.Write(_countersRG, RGUsage.ComputeWrite);
-                    p.ProducesOutput();
-                }
-
-                if (_pipeline._voxelBlueNoiseDirty)
-                {
-                    RenderGraphPassBuilder p = builder.AddPass("World3D.Voxel.BlueNoise", PassBlueNoise);
-                    p.Write(_blueNoiseRG, RGUsage.ComputeWrite);
                     p.ProducesOutput();
                 }
 
@@ -1354,7 +1023,7 @@ public sealed partial class World3DScene
                     p.ProducesOutput();
                 }
 
-                if (!_pipeline._recordedSsrtgi.Only)
+                if (!gi.Ssrtgi.Only)
                 {
                     if (_pipeline._recordedVoxelClearVol)
                     {
@@ -1444,106 +1113,42 @@ public sealed partial class World3DScene
                     SetupMipPasses(builder, PassMip1Base, "Mip1");
                 }
 
-                if (_pipeline._recordedSsrtgi.Enabled && _pipeline._recordedBounceMipCount > 1u)
+                gi.SetupPreFallback(builder, this);
+
+                if (gi.Ssrtgi.Enabled && !gi.Ssrtgi.Only)
                 {
-                    for (uint mip = 1; mip < _pipeline._recordedBounceMipCount; ++mip)
-                    {
-                        RenderGraphPassBuilder p = builder.AddPass($"World3D.RasterGi.BounceMip{mip}", PassBounceMipBase + (int)(mip - 1));
-                        p.ReadWrite(_pipeline._frameBounceSourceRG, RGUsage.ComputeReadWrite);
-                    }
-                }
-
-                if (_pipeline._recordedSsrtgi.Enabled && _pipeline._ssrtgiCoverage is { } coverage)
-                    _pipeline._frameSsrtgiCoverageRG = builder.ImportTexture(coverage, "World3D.Ssrtgi.Coverage");
-
-                if (_pipeline._recordedSsrtgi.Enabled && !_pipeline._recordedSsrtgi.Only)
-                {
-                    Extent3D traceExt = builder.GetExtent(_rawDiffRG);
-                    ulong traceCells = (ulong)traceExt.X * traceExt.Y;
-                    ulong maxRays = (ulong)_pipeline._recordedSsrtgi.MaxRaysPerCell;
-                    ulong totalSlots = Math.Max(1UL, traceCells * maxRays);
-                    _cellFlagsRG = builder.CreateTexture(new RGTextureDesc { Name = "World3D.RasterGi.CellFlags", Extent = traceExt, Format = Format.R8Uint });
-                    _missRequestsRG = builder.CreateBuffer(new RGBufferDesc { Name = "World3D.RasterGi.MissRequests", SizeBytes = totalSlots * 8UL });
-                    _missResultsRG = builder.CreateBuffer(new RGBufferDesc { Name = "World3D.RasterGi.MissResults", SizeBytes = totalSlots * 8UL });
-                    _binMetaRG = builder.CreateBuffer(new RGBufferDesc { Name = "World3D.RasterGi.BinMeta", SizeBytes = 128UL });
-                    _sortedMissSlotsRG = builder.CreateBuffer(new RGBufferDesc { Name = "World3D.RasterGi.SortedMiss", SizeBytes = totalSlots * 4UL });
-                    _legacyCellsRG = builder.CreateBuffer(new RGBufferDesc { Name = "World3D.RasterGi.LegacyCells", SizeBytes = Math.Max(4UL, traceCells * 4UL) });
-                    _binIndirectArgsRG = builder.CreateBuffer(new RGBufferDesc { Name = "World3D.RasterGi.BinArgs", SizeBytes = 9UL * 16UL });
-
-                    {
-                        RenderGraphPassBuilder p = builder.AddPass("World3D.RasterGi.Trace", PassTrace);
-                        if (_workCountersRG.IsValid) p.ReadWrite(_workCountersRG, RGUsage.ComputeReadWrite);
-                        p.Read(builder.ImportBuffer(scene._frameViews.Buffer!, "World3D.Views"), RGUsage.ComputeRead);
-                        p.Read(gbuffer.Depth, RGUsage.ComputeRead);
-                        p.Read(gbuffer.Normal, RGUsage.ComputeRead);
-                        p.Read(gbuffer.Emissive, RGUsage.ComputeRead);
-                        p.Read(_pipeline._frameBounceSourceRG, RGUsage.ComputeRead);
-                        p.Read(scene._frameCurrHiZ, RGUsage.ComputeRead);
-                        p.Read(_blueNoiseRG, RGUsage.ComputeRead);
-                        if (_pipeline._frameReceiverOffsetsRG.IsValid) p.Read(_pipeline._frameReceiverOffsetsRG, RGUsage.ComputeRead);
-                        if (_pipeline._recordedGiHistoryCompatible && _pipeline._recordedSsrtgi.SvgfEnabled) p.Read(_prevHistMomentsRG, RGUsage.ComputeRead);
-                        if (_pipeline._frameSsrtgiCoverageRG.IsValid) p.Write(_pipeline._frameSsrtgiCoverageRG, RGUsage.ComputeWrite);
-                        p.Write(_cellFlagsRG, RGUsage.ComputeWrite);
-                        p.Write(_missRequestsRG, RGUsage.ComputeWrite);
-                        p.Write(_missResultsRG, RGUsage.ComputeWrite);
-                        p.Write(_rawDiffRG, RGUsage.ComputeWrite);
-                        p.Write(_rawSpecRG, RGUsage.ComputeWrite);
-                    }
-                    {
-                        RenderGraphPassBuilder p = builder.AddPass("World3D.RasterGi.BinClear", PassBinClear);
-                        p.Write(_binMetaRG, RGUsage.ComputeWrite);
-                    }
-                    {
-                        RenderGraphPassBuilder p = builder.AddPass("World3D.RasterGi.BinHist", PassBinHistogram);
-                        p.Read(_cellFlagsRG, RGUsage.ComputeRead);
-                        p.Read(_missRequestsRG, RGUsage.ComputeRead);
-                        p.ReadWrite(_binMetaRG, RGUsage.ComputeReadWrite);
-                        p.Write(_legacyCellsRG, RGUsage.ComputeWrite);
-                    }
-                    {
-                        RenderGraphPassBuilder p = builder.AddPass("World3D.RasterGi.BinPrefix", PassBinPrefixSum);
-                        p.ReadWrite(_binMetaRG, RGUsage.ComputeReadWrite);
-                        p.Write(_binIndirectArgsRG, RGUsage.ComputeWrite);
-                    }
-                    {
-                        RenderGraphPassBuilder p = builder.AddPass("World3D.RasterGi.BinScatter", PassBinScatter);
-                        p.Read(_cellFlagsRG, RGUsage.ComputeRead);
-                        p.Read(_missRequestsRG, RGUsage.ComputeRead);
-                        p.ReadWrite(_binMetaRG, RGUsage.ComputeReadWrite);
-                        p.Write(_sortedMissSlotsRG, RGUsage.ComputeWrite);
-                    }
                     for (int oct = 0; oct < 8; ++oct)
                     {
                         RenderGraphPassBuilder p = builder.AddPass($"World3D.RasterGi.FallbackOct{oct}", PassFallbackOctantBase + oct);
-                        p.Read(_binIndirectArgsRG, RGUsage.IndirectRead);
+                        p.Read(gi.BinIndirectArgsRG, RGUsage.IndirectRead);
                         p.Read(builder.ImportBuffer(scene._frameViews.Buffer!, "World3D.Views"), RGUsage.ComputeRead);
                         if (!_pipeline._frameShadowData.IsEmpty) p.Read(builder.ImportBuffer(_pipeline._frameShadowData.Buffer!, "World3D.ShadowFrame"), RGUsage.ComputeRead);
-                        if (_workCountersRG.IsValid) p.ReadWrite(_workCountersRG, RGUsage.ComputeReadWrite);
-                        p.Read(_binMetaRG, RGUsage.ComputeRead);
-                        p.Read(_sortedMissSlotsRG, RGUsage.ComputeRead);
-                        p.Read(_missRequestsRG, RGUsage.ComputeRead);
+                        if (gi.WorkCountersRG.IsValid) p.ReadWrite(gi.WorkCountersRG, RGUsage.ComputeReadWrite);
+                        p.Read(gi.BinMetaRG, RGUsage.ComputeRead);
+                        p.Read(gi.SortedMissSlotsRG, RGUsage.ComputeRead);
+                        p.Read(gi.MissRequestsRG, RGUsage.ComputeRead);
                         p.Read(gbuffer.Depth, RGUsage.ComputeRead);
                         p.Read(gbuffer.Normal, RGUsage.ComputeRead);
                         p.Read(gbuffer.Emissive, RGUsage.ComputeRead);
-                        if (_pipeline._frameReceiverOffsetsRG.IsValid) p.Read(_pipeline._frameReceiverOffsetsRG, RGUsage.ComputeRead);
-                        p.Read(_blueNoiseRG, RGUsage.ComputeRead);
+                        if (gi.FrameReceiverOffsetsRG.IsValid) p.Read(gi.FrameReceiverOffsetsRG, RGUsage.ComputeRead);
+                        p.Read(gi.BlueNoiseRG, RGUsage.ComputeRead);
                         for (int c = 0; c < World3DVoxelClipmap.CascadeCount; ++c) p.Read(_volRG[c], RGUsage.ComputeRead);
-                        p.ReadWrite(_missResultsRG, RGUsage.ComputeReadWrite);
+                        p.ReadWrite(gi.MissResultsRG, RGUsage.ComputeReadWrite);
                     }
                     {
                         RenderGraphPassBuilder p = builder.AddPass("World3D.RasterGi.FallbackLegacy", PassFallbackLegacy);
-                        p.Read(_binIndirectArgsRG, RGUsage.IndirectRead);
+                        p.Read(gi.BinIndirectArgsRG, RGUsage.IndirectRead);
                         p.Read(builder.ImportBuffer(scene._frameViews.Buffer!, "World3D.Views"), RGUsage.ComputeRead);
                         if (!_pipeline._frameShadowData.IsEmpty) p.Read(builder.ImportBuffer(_pipeline._frameShadowData.Buffer!, "World3D.ShadowFrame"), RGUsage.ComputeRead);
-                        if (_workCountersRG.IsValid) p.ReadWrite(_workCountersRG, RGUsage.ComputeReadWrite);
-                        p.Read(_binMetaRG, RGUsage.ComputeRead);
-                        p.Read(_legacyCellsRG, RGUsage.ComputeRead);
+                        if (gi.WorkCountersRG.IsValid) p.ReadWrite(gi.WorkCountersRG, RGUsage.ComputeReadWrite);
+                        p.Read(gi.BinMetaRG, RGUsage.ComputeRead);
+                        p.Read(gi.LegacyCellsRG, RGUsage.ComputeRead);
                         p.Read(gbuffer.Depth, RGUsage.ComputeRead);
                         p.Read(gbuffer.Normal, RGUsage.ComputeRead);
                         p.Read(gbuffer.Emissive, RGUsage.ComputeRead);
                         p.Read(gbuffer.Material, RGUsage.ComputeRead);
-                        if (_pipeline._frameReceiverOffsetsRG.IsValid) p.Read(_pipeline._frameReceiverOffsetsRG, RGUsage.ComputeRead);
-                        p.Read(_blueNoiseRG, RGUsage.ComputeRead);
+                        if (gi.FrameReceiverOffsetsRG.IsValid) p.Read(gi.FrameReceiverOffsetsRG, RGUsage.ComputeRead);
+                        p.Read(gi.BlueNoiseRG, RGUsage.ComputeRead);
                         for (int c = 0; c < World3DVoxelClipmap.CascadeCount; ++c) p.Read(_volRG[c], RGUsage.ComputeRead);
                         if (_pipeline._recordedVoxelHasRsm)
                         {
@@ -1551,22 +1156,22 @@ public sealed partial class World3DScene
                             if (_pipeline._frameRsmNormalRG.IsValid) p.Read(_pipeline._frameRsmNormalRG, RGUsage.ComputeRead);
                             if (_pipeline._frameRsmDepthRG.IsValid) p.Read(_pipeline._frameRsmDepthRG, RGUsage.ComputeRead);
                         }
-                        if (_pipeline._frameSsrtgiCoverageRG.IsValid) p.ReadWrite(_pipeline._frameSsrtgiCoverageRG, RGUsage.ComputeReadWrite);
-                        p.ReadWrite(_rawDiffRG, RGUsage.ComputeReadWrite);
-                        p.ReadWrite(_rawSpecRG, RGUsage.ComputeReadWrite);
+                        if (gi.FrameCoverageRG.IsValid) p.ReadWrite(gi.FrameCoverageRG, RGUsage.ComputeReadWrite);
+                        p.ReadWrite(gi.RawDiffRG, RGUsage.ComputeReadWrite);
+                        p.ReadWrite(gi.RawSpecRG, RGUsage.ComputeReadWrite);
                     }
                     {
                         RenderGraphPassBuilder p = builder.AddPass("World3D.RasterGi.Resolve", PassResolve);
                         p.Read(builder.ImportBuffer(scene._frameViews.Buffer!, "World3D.Views"), RGUsage.ComputeRead);
                         if (!_pipeline._frameShadowData.IsEmpty) p.Read(builder.ImportBuffer(_pipeline._frameShadowData.Buffer!, "World3D.ShadowFrame"), RGUsage.ComputeRead);
-                        p.Read(_missResultsRG, RGUsage.ComputeRead);
-                        p.Read(_cellFlagsRG, RGUsage.ComputeRead);
+                        p.Read(gi.MissResultsRG, RGUsage.ComputeRead);
+                        p.Read(gi.CellFlagsRG, RGUsage.ComputeRead);
                         p.Read(gbuffer.Depth, RGUsage.ComputeRead);
                         p.Read(gbuffer.Normal, RGUsage.ComputeRead);
                         p.Read(gbuffer.Emissive, RGUsage.ComputeRead);
                         p.Read(gbuffer.Material, RGUsage.ComputeRead);
-                        if (_pipeline._frameReceiverOffsetsRG.IsValid) p.Read(_pipeline._frameReceiverOffsetsRG, RGUsage.ComputeRead);
-                        p.Read(_blueNoiseRG, RGUsage.ComputeRead);
+                        if (gi.FrameReceiverOffsetsRG.IsValid) p.Read(gi.FrameReceiverOffsetsRG, RGUsage.ComputeRead);
+                        p.Read(gi.BlueNoiseRG, RGUsage.ComputeRead);
                         for (int c = 0; c < World3DVoxelClipmap.CascadeCount; ++c) p.Read(_volRG[c], RGUsage.ComputeRead);
                         if (_pipeline._recordedVoxelHasRsm)
                         {
@@ -1574,39 +1179,22 @@ public sealed partial class World3DScene
                             if (_pipeline._frameRsmNormalRG.IsValid) p.Read(_pipeline._frameRsmNormalRG, RGUsage.ComputeRead);
                             if (_pipeline._frameRsmDepthRG.IsValid) p.Read(_pipeline._frameRsmDepthRG, RGUsage.ComputeRead);
                         }
-                        p.ReadWrite(_rawDiffRG, RGUsage.ComputeReadWrite);
-                        p.ReadWrite(_rawSpecRG, RGUsage.ComputeReadWrite);
+                        p.ReadWrite(gi.RawDiffRG, RGUsage.ComputeReadWrite);
+                        p.ReadWrite(gi.RawSpecRG, RGUsage.ComputeReadWrite);
                     }
                 }
-                else if (_pipeline._recordedSsrtgi.Enabled)
-                {
-                    RenderGraphPassBuilder p = builder.AddPass("World3D.RasterGi.TraceOnly", PassTrace);
-                    if (_workCountersRG.IsValid) p.ReadWrite(_workCountersRG, RGUsage.ComputeReadWrite);
-                    p.Read(builder.ImportBuffer(scene._frameViews.Buffer!, "World3D.Views"), RGUsage.ComputeRead);
-                    p.Read(gbuffer.Depth, RGUsage.ComputeRead);
-                    p.Read(gbuffer.Normal, RGUsage.ComputeRead);
-                    p.Read(gbuffer.Emissive, RGUsage.ComputeRead);
-                    p.Read(_pipeline._frameBounceSourceRG, RGUsage.ComputeRead);
-                    p.Read(scene._frameCurrHiZ, RGUsage.ComputeRead);
-                    p.Read(_blueNoiseRG, RGUsage.ComputeRead);
-                    if (_pipeline._frameReceiverOffsetsRG.IsValid) p.Read(_pipeline._frameReceiverOffsetsRG, RGUsage.ComputeRead);
-                    if (_pipeline._recordedGiHistoryCompatible && _pipeline._recordedSsrtgi.SvgfEnabled) p.Read(_prevHistMomentsRG, RGUsage.ComputeRead);
-                    if (_pipeline._frameSsrtgiCoverageRG.IsValid) p.Write(_pipeline._frameSsrtgiCoverageRG, RGUsage.ComputeWrite);
-                    p.Write(_rawDiffRG, RGUsage.ComputeWrite);
-                    p.Write(_rawSpecRG, RGUsage.ComputeWrite);
-                }
-                else
+                else if (!gi.Ssrtgi.Enabled)
                 {
                     RenderGraphPassBuilder p = builder.AddPass("World3D.RasterGi.VoxelDirect", PassFallbackDirect);
-                    if (_workCountersRG.IsValid) p.ReadWrite(_workCountersRG, RGUsage.ComputeReadWrite);
+                    if (gi.WorkCountersRG.IsValid) p.ReadWrite(gi.WorkCountersRG, RGUsage.ComputeReadWrite);
                     p.Read(builder.ImportBuffer(scene._frameViews.Buffer!, "World3D.Views"), RGUsage.ComputeRead);
                     if (!_pipeline._frameShadowData.IsEmpty) p.Read(builder.ImportBuffer(_pipeline._frameShadowData.Buffer!, "World3D.ShadowFrame"), RGUsage.ComputeRead);
                     p.Read(gbuffer.Depth, RGUsage.ComputeRead);
                     p.Read(gbuffer.Normal, RGUsage.ComputeRead);
                     p.Read(gbuffer.Emissive, RGUsage.ComputeRead);
                     p.Read(gbuffer.Material, RGUsage.ComputeRead);
-                    if (_pipeline._frameReceiverOffsetsRG.IsValid) p.Read(_pipeline._frameReceiverOffsetsRG, RGUsage.ComputeRead);
-                    p.Read(_blueNoiseRG, RGUsage.ComputeRead);
+                    if (gi.FrameReceiverOffsetsRG.IsValid) p.Read(gi.FrameReceiverOffsetsRG, RGUsage.ComputeRead);
+                    p.Read(gi.BlueNoiseRG, RGUsage.ComputeRead);
                     for (int c = 0; c < World3DVoxelClipmap.CascadeCount; ++c) p.Read(_volRG[c], RGUsage.ComputeRead);
                     if (_pipeline._recordedVoxelHasRsm)
                     {
@@ -1614,111 +1202,12 @@ public sealed partial class World3DScene
                         if (_pipeline._frameRsmNormalRG.IsValid) p.Read(_pipeline._frameRsmNormalRG, RGUsage.ComputeRead);
                         if (_pipeline._frameRsmDepthRG.IsValid) p.Read(_pipeline._frameRsmDepthRG, RGUsage.ComputeRead);
                     }
-                    if (_pipeline._frameSsrtgiCoverageRG.IsValid) p.Write(_pipeline._frameSsrtgiCoverageRG, RGUsage.ComputeWrite);
-                    p.Write(_rawDiffRG, RGUsage.ComputeWrite);
-                    p.Write(_rawSpecRG, RGUsage.ComputeWrite);
+                    if (gi.FrameCoverageRG.IsValid) p.Write(gi.FrameCoverageRG, RGUsage.ComputeWrite);
+                    p.Write(gi.RawDiffRG, RGUsage.ComputeWrite);
+                    p.Write(gi.RawSpecRG, RGUsage.ComputeWrite);
                 }
 
-                RenderGraphPassBuilder demosaic = builder.AddPass("World3D.RasterGi.Demosaic", PassDemosaic);
-                demosaic.Read(gbuffer.Depth, RGUsage.ComputeRead);
-                demosaic.Read(gbuffer.Normal, RGUsage.ComputeRead);
-                demosaic.Read(_rawDiffRG, RGUsage.ComputeRead);
-                demosaic.Read(_rawSpecRG, RGUsage.ComputeRead);
-
-                RenderGraphPassBuilder temporal = demosaic;
-                if (_pipeline._recordedVoxelHalfRes)
-                {
-                    RGTextureDesc spatialDesc = new() { Extent = builder.GetExtent(_rawDiffRG), Format = Format.Rgba16Float };
-                    _spatialDiffRG = builder.CreateTexture(spatialDesc with { Name = "World3D.Voxel.SpatialDiffuse" });
-                    _spatialSpecRG = builder.CreateTexture(spatialDesc with { Name = "World3D.Voxel.SpatialSpecular" });
-                    _normalResponseRG = builder.CreateTexture(spatialDesc with { Name = "World3D.Voxel.NormalResponse" });
-                    demosaic.Read(gbuffer.Emissive, RGUsage.ComputeRead);
-                    if (_pipeline._frameReceiverOffsetsRG.IsValid)
-                        demosaic.Read(_pipeline._frameReceiverOffsetsRG, RGUsage.ComputeRead);
-                    demosaic.Write(_spatialDiffRG, RGUsage.ComputeWrite);
-                    demosaic.Write(_spatialSpecRG, RGUsage.ComputeWrite);
-                    demosaic.Write(_normalResponseRG, RGUsage.ComputeWrite);
-
-                    temporal = builder.AddPass("World3D.RasterGi.Upsample", PassUpsample);
-                    temporal.Read(builder.ImportBuffer(scene._frameViews.Buffer!, "World3D.Views"), RGUsage.ComputeRead);
-                    temporal.Read(gbuffer.Depth, RGUsage.ComputeRead);
-                    temporal.Read(gbuffer.Normal, RGUsage.ComputeRead);
-                    temporal.Read(gbuffer.Emissive, RGUsage.ComputeRead);
-                    temporal.Read(_spatialDiffRG, RGUsage.ComputeRead);
-                    temporal.Read(_spatialSpecRG, RGUsage.ComputeRead);
-                    temporal.Read(_normalResponseRG, RGUsage.ComputeRead);
-                    if (_pipeline._frameReceiverOffsetsRG.IsValid)
-                        temporal.Read(_pipeline._frameReceiverOffsetsRG, RGUsage.ComputeRead);
-                }
-                temporal.Read(gbuffer.MotionVectors, RGUsage.ComputeRead);
-                temporal.Read(gbuffer.Material, RGUsage.ComputeRead);
-                temporal.Read(_prevHistDiffRG, RGUsage.ComputeRead);
-                temporal.Read(_prevHistSpecRG, RGUsage.ComputeRead);
-                temporal.Read(_prevGeometryRG, RGUsage.ComputeRead);
-                if (_pipeline._recordedSsrtgi.SvgfEnabled)
-                {
-                    if (_pipeline._recordedGiHistoryCompatible)
-                        temporal.Read(_prevHistMomentsRG, RGUsage.ComputeRead);
-                    temporal.Write(_currHistMomentsRG, RGUsage.ComputeWrite);
-                }
-                temporal.Write(_currHistDiffRG, RGUsage.ComputeWrite);
-                temporal.Write(_currHistSpecRG, RGUsage.ComputeWrite);
-                temporal.Write(_currGeometryRG, RGUsage.ComputeWrite);
-                temporal.ProducesOutput();
-
-                _pipeline._frameGiOutputDiffuseRG = _currHistDiffRG;
-                _pipeline._frameGiOutputSpecularRG = _currHistSpecRG;
-                _pipeline._frameGiRawDiffuseRG = _rawDiffRG;
-
-                int atrousIters = _pipeline._recordedSsrtgi.SvgfEnabled ? _pipeline._recordedSsrtgi.AtrousIterations : 0;
-                if (atrousIters > 0)
-                {
-                    Extent3D fullExt = builder.GetExtent(_currHistDiffRG);
-                    _svgfDiffRG[0] = builder.CreateTexture(new RGTextureDesc { Name = "World3D.RasterGi.SvgfDiffA", Extent = fullExt, Format = Format.Rgba16Float });
-                    if (atrousIters > 1)
-                        _svgfDiffRG[1] = builder.CreateTexture(new RGTextureDesc { Name = "World3D.RasterGi.SvgfDiffB", Extent = fullExt, Format = Format.Rgba16Float });
-
-                    RGTexture currSrc = _currHistDiffRG;
-                    for (int iter = 0; iter < atrousIters; ++iter)
-                    {
-                        RGTexture currDst = _svgfDiffRG[iter & 1];
-                        RenderGraphPassBuilder p = builder.AddPass($"World3D.RasterGi.Atrous{iter}", PassAtrousBase + iter);
-                        p.Read(builder.ImportBuffer(scene._frameViews.Buffer!, "World3D.Views"), RGUsage.ComputeRead);
-                        p.Read(gbuffer.Depth, RGUsage.ComputeRead);
-                        p.Read(gbuffer.Normal, RGUsage.ComputeRead);
-                        p.Read(gbuffer.Emissive, RGUsage.ComputeRead);
-                        p.Read(_currHistMomentsRG, RGUsage.ComputeRead);
-                        p.Read(currSrc, RGUsage.ComputeRead);
-                        p.Write(currDst, RGUsage.ComputeWrite);
-                        currSrc = currDst;
-                    }
-                    _pipeline._frameGiOutputDiffuseRG = currSrc;
-                }
-
-                if (_pipeline._recordedBentConesEnabled)
-                {
-                    Extent3D fullExt = builder.GetExtent(gbuffer.Depth);
-                    _bentConesRawRG = builder.CreateTexture(new RGTextureDesc { Name = "World3D.BentCones.Raw", Extent = fullExt, Format = Format.Rgba8Unorm });
-                    _bentConesFilteredRG = builder.CreateTexture(new RGTextureDesc { Name = "World3D.BentCones", Extent = fullExt, Format = Format.Rgba8Unorm });
-
-                    {
-                        RenderGraphPassBuilder p = builder.AddPass("World3D.BentCones.Trace", PassBentConesTrace);
-                        p.Read(builder.ImportBuffer(scene._frameViews.Buffer!, "World3D.Views"), RGUsage.ComputeRead);
-                        p.Read(gbuffer.Depth, RGUsage.ComputeRead);
-                        p.Read(gbuffer.Normal, RGUsage.ComputeRead);
-                        if (scene._frameCurrHiZ.IsValid)
-                            p.Read(scene._frameCurrHiZ, RGUsage.ComputeRead);
-                        p.Write(_bentConesRawRG, RGUsage.ComputeWrite);
-                    }
-                    {
-                        RenderGraphPassBuilder p = builder.AddPass("World3D.BentCones.Filter", PassBentConesFilter);
-                        p.Read(gbuffer.Depth, RGUsage.ComputeRead);
-                        p.Read(gbuffer.Normal, RGUsage.ComputeRead);
-                        p.Read(_bentConesRawRG, RGUsage.ComputeRead);
-                        p.Write(_bentConesFilteredRG, RGUsage.ComputeWrite);
-                    }
-                    _pipeline._frameBentConesRG = _bentConesFilteredRG;
-                }
+                gi.SetupPostResolve(builder, this);
             }
 
             private void DeclareCommonInjectReads(RenderGraphBuilder builder, RenderGraphPassBuilder p)
@@ -1776,16 +1265,8 @@ public sealed partial class World3DScene
                     return;
                 }
 
-                if (passId >= PassAtrousBase)
-                {
-                    ExecuteAtrous(in context, passId - PassAtrousBase);
+                if (_pipeline._sharedGi.TryExecutePass(in context, passId))
                     return;
-                }
-                if (passId >= PassBounceMipBase)
-                {
-                    ExecuteBounceMip(in context, (uint)(passId - PassBounceMipBase + 1));
-                    return;
-                }
                 if (passId >= PassFallbackOctantBase)
                 {
                     ExecuteVoxelFallback(in context, mode: 0u, (uint)(passId - PassFallbackOctantBase));
@@ -1795,7 +1276,6 @@ public sealed partial class World3DScene
                 switch (passId)
                 {
                     case PassInit: ExecuteInit(in context); break;
-                    case PassBlueNoise: ExecuteBlueNoise(in context); break;
                     case PassResetAndEvict: ExecutePageManage(in context, 0u); break;
                     case PassSelectDirty: ExecutePageManage(in context, 1u); break;
                     case PassPopAndBind: ExecutePageManage(in context, 2u); break;
@@ -1814,18 +1294,9 @@ public sealed partial class World3DScene
                     case PassPropGatherDynamic: ExecutePropagate(in context, mode: 0u, dynamicPool: true); break;
                     case PassPropApplyStatic: ExecutePropagate(in context, mode: 1u, dynamicPool: false); break;
                     case PassPropApplyDynamic: ExecutePropagate(in context, mode: 1u, dynamicPool: true); break;
-                    case PassTrace: ExecuteTrace(in context); break;
-                    case PassBinClear: ExecuteBinRays(in context, mode: 0u); break;
-                    case PassBinHistogram: ExecuteBinRays(in context, mode: 1u); break;
-                    case PassBinPrefixSum: ExecuteBinRays(in context, mode: 2u); break;
-                    case PassBinScatter: ExecuteBinRays(in context, mode: 3u); break;
                     case PassFallbackLegacy: ExecuteVoxelFallback(in context, mode: 1u, 0u); break;
                     case PassFallbackDirect: ExecuteVoxelFallback(in context, mode: 2u, 0u); break;
                     case PassResolve: ExecuteResolve(in context); break;
-                    case PassDemosaic: ExecuteDemosaic(in context); break;
-                    case PassUpsample: ExecuteUpsample(in context); break;
-                    case PassBentConesTrace: ExecuteBentCones(in context, mode: 0u); break;
-                    case PassBentConesFilter: ExecuteBentCones(in context, mode: 1u); break;
                 }
             }
 
@@ -1853,17 +1324,6 @@ public sealed partial class World3DScene
                     0u);
                 using RenderContext.ComputeScope compute = context.RenderContext.BeginCompute();
                 compute.Dispatch(_pipeline._voxelInitShader!, in root, new Extent3D((itemCount + 63u) / 64u, 1u, 1u));
-            }
-
-            private void ExecuteBlueNoise(in RenderGraphContext context)
-            {
-                VoxelBlueNoiseRoot root = new(
-                    _pipeline._voxelBlueNoise!.GetStorageId(0),
-                    64u,
-                    1u,
-                    0u);
-                using RenderContext.ComputeScope compute = context.RenderContext.BeginCompute();
-                compute.Dispatch(_pipeline._voxelBlueNoiseShader!, in root, new Extent3D(8u, 8u, 1u));
             }
 
             private void ExecutePageManage(in RenderGraphContext context, uint mode)
@@ -2141,125 +1601,41 @@ public sealed partial class World3DScene
                 }
             }
 
-            private GPUTextureId GetReceiverOffsets(in RenderGraphContext context) => _pipeline._frameReceiverOffsetsRG.IsValid
-                ? context.GetTexture(_pipeline._frameReceiverOffsetsRG).SampledId : GPUTextureId.Invalid;
-
-            private void ExecuteBounceMip(in RenderGraphContext context, uint dstMip)
-            {
-                Texture bounceTex = context.GetTexture(_pipeline._frameBounceSourceRG);
-                uint srcMip = dstMip - 1u;
-                Extent3D baseExt = bounceTex.Desc.Extent;
-                uint srcW = Math.Max(1u, baseExt.X >> (int)srcMip);
-                uint srcH = Math.Max(1u, baseExt.Y >> (int)srcMip);
-                uint dstW = Math.Max(1u, baseExt.X >> (int)dstMip);
-                uint dstH = Math.Max(1u, baseExt.Y >> (int)dstMip);
-
-                RasterGiBounceMipRoot root = new(
-                    GPUTextureId.FromSampled(bounceTex),
-                    bounceTex.GetStorageId(dstMip),
-                    srcW,
-                    srcH,
-                    dstW,
-                    dstH,
-                    srcMip,
-                    0u);
-                using RenderContext.ComputeScope compute = context.RenderContext.BeginCompute();
-                compute.Dispatch(_pipeline._rasterGiBounceMipShader!, in root, new Extent3D((dstW + 7u) / 8u, (dstH + 7u) / 8u, 1u));
-            }
-
-            private void ExecuteTrace(in RenderGraphContext context)
-            {
-                World3DScene scene = _pipeline._scene;
-                GBufferTargets gbuffer = scene._gbufferTargets;
-                Extent3D traceExt = _pipeline._giRawDiffuse!.Extent;
-                bool usePrevMoments = _pipeline._recordedGiHistoryCompatible && _pipeline._recordedSsrtgi.SvgfEnabled && _prevHistMomentsRG.IsValid;
-                bool hybrid = _pipeline._recordedSsrtgi.Enabled && !_pipeline._recordedSsrtgi.Only;
-
-                RasterGiTraceRoot root = new(
-                    _pipeline._frameVoxelFrame.View,
-                    scene._frameViews.View,
-                    _workCountersRG.IsValid ? context.GetBuffer(_workCountersRG).View : default,
-                    hybrid ? context.GetBuffer(_missRequestsRG).View : default,
-                    hybrid ? context.GetBuffer(_missResultsRG).View : default,
-                    GPUTextureId.FromSampled(context.GetTexture(gbuffer.Depth)),
-                    GPUTextureId.FromSampled(context.GetTexture(gbuffer.Normal)),
-                    GPUTextureId.FromSampled(context.GetTexture(gbuffer.Emissive)),
-                    GPUTextureId.FromSampled(context.GetTexture(_pipeline._frameBounceSourceRG)),
-                    GPUTextureId.FromSampled(context.GetTexture(scene._frameCurrHiZ)),
-                    GetReceiverOffsets(in context),
-                    usePrevMoments ? GPUTextureId.FromSampled(context.GetTexture(_prevHistMomentsRG)) : GPUTextureId.Invalid,
-                    _pipeline._giRawDiffuse!.GetStorageId(0),
-                    _pipeline._giRawSpecular!.GetStorageId(0),
-                    _pipeline._frameSsrtgiCoverageRG.IsValid ? context.GetTexture(_pipeline._frameSsrtgiCoverageRG).StorageId : GPUTextureId.Invalid,
-                    _cellFlagsRG.IsValid ? context.GetTexture(_cellFlagsRG).StorageId : GPUTextureId.Invalid,
-                    _pipeline._recordedSsrtgi.Flags,
-                    _pipeline._recordedSsrtgi.MaxDistanceMeters,
-                    scene._recordedHiZMipCount,
-                    _pipeline._recordedBounceMipCount,
-                    (uint)_pipeline._recordedSsrtgi.MaxRaysPerCell);
-
-                Material trace = _pipeline._ssrtgiWorkCounters == null ? _pipeline._rasterGiTraceMaterial! : _pipeline._rasterGiWorkTraceMaterial!;
-                using RenderContext.ComputeScope compute = context.RenderContext.BeginCompute();
-                compute.Dispatch(trace, in root, new Extent3D((traceExt.X + 7u) / 8u, (traceExt.Y + 7u) / 8u, 1u));
-            }
-
-            private void ExecuteBinRays(in RenderGraphContext context, uint mode)
-            {
-                Extent3D traceExt = _pipeline._giRawDiffuse!.Extent;
-                RasterGiBinRaysRoot root = new(
-                    context.GetBuffer(_missRequestsRG).View,
-                    context.GetBuffer(_binMetaRG).View,
-                    context.GetBuffer(_sortedMissSlotsRG).View,
-                    context.GetBuffer(_legacyCellsRG).View,
-                    context.GetBuffer(_binIndirectArgsRG).View,
-                    GPUTextureId.FromSampled(context.GetTexture(_cellFlagsRG)),
-                    traceExt.X,
-                    traceExt.Y,
-                    (uint)_pipeline._recordedSsrtgi.MaxRaysPerCell,
-                    mode,
-                    0u);
-
-                Extent3D groups = (mode == 0u || mode == 2u)
-                    ? new Extent3D(1u, 1u, 1u)
-                    : new Extent3D((traceExt.X + 7u) / 8u, (traceExt.Y + 7u) / 8u, 1u);
-                using RenderContext.ComputeScope compute = context.RenderContext.BeginCompute();
-                compute.Dispatch(_pipeline._rasterGiBinRaysShader!, in root, groups);
-            }
-
             private void ExecuteVoxelFallback(in RenderGraphContext context, uint mode, uint octantIndex)
             {
                 World3DScene scene = _pipeline._scene;
+                SharedGiController gi = _pipeline._sharedGi;
                 GBufferTargets gbuffer = scene._gbufferTargets;
-                Extent3D traceExt = _pipeline._giRawDiffuse!.Extent;
+                Extent3D traceExt = gi.TraceExtent;
 
                 RasterGiVoxelFallbackRoot root = new(
                     _pipeline._frameVoxelFrame.View,
                     scene._frameViews.View,
                     _pipeline._frameShadowData.View,
-                    _workCountersRG.IsValid ? context.GetBuffer(_workCountersRG).View : default,
-                    _binMetaRG.IsValid ? context.GetBuffer(_binMetaRG).View : default,
-                    _sortedMissSlotsRG.IsValid ? context.GetBuffer(_sortedMissSlotsRG).View : default,
-                    _legacyCellsRG.IsValid ? context.GetBuffer(_legacyCellsRG).View : default,
-                    _missRequestsRG.IsValid ? context.GetBuffer(_missRequestsRG).View : default,
-                    _missResultsRG.IsValid ? context.GetBuffer(_missResultsRG).View : default,
+                    gi.WorkCountersRG.IsValid ? context.GetBuffer(gi.WorkCountersRG).View : default,
+                    gi.BinMetaRG.IsValid ? context.GetBuffer(gi.BinMetaRG).View : default,
+                    gi.SortedMissSlotsRG.IsValid ? context.GetBuffer(gi.SortedMissSlotsRG).View : default,
+                    gi.LegacyCellsRG.IsValid ? context.GetBuffer(gi.LegacyCellsRG).View : default,
+                    gi.MissRequestsRG.IsValid ? context.GetBuffer(gi.MissRequestsRG).View : default,
+                    gi.MissResultsRG.IsValid ? context.GetBuffer(gi.MissResultsRG).View : default,
                     GPUTextureId.FromSampled(context.GetTexture(gbuffer.Depth)),
                     GPUTextureId.FromSampled(context.GetTexture(gbuffer.Normal)),
                     GPUTextureId.FromSampled(context.GetTexture(gbuffer.Emissive)),
                     mode == 0u ? GPUTextureId.Invalid : GPUTextureId.FromSampled(context.GetTexture(gbuffer.Material)),
-                    GetReceiverOffsets(in context),
+                    gi.GetReceiverOffsets(in context),
                     _pipeline._voxelVolumes[0]!.SampledId,
                     _pipeline._voxelVolumes[1]!.SampledId,
                     _pipeline._voxelVolumes[2]!.SampledId,
                     _pipeline._voxelVolumes[3]!.SampledId,
-                    mode == 0u ? GPUTextureId.Invalid : _pipeline._giRawDiffuse!.GetStorageId(0),
-                    mode == 0u ? GPUTextureId.Invalid : _pipeline._giRawSpecular!.GetStorageId(0),
-                    (mode != 0u && _pipeline._frameSsrtgiCoverageRG.IsValid) ? context.GetTexture(_pipeline._frameSsrtgiCoverageRG).StorageId : GPUTextureId.Invalid,
-                    _pipeline._recordedSsrtgi.MaxDistanceMeters,
-                    (uint)_pipeline._recordedSsrtgi.MaxRaysPerCell,
+                    mode == 0u ? GPUTextureId.Invalid : gi.RawDiffuseTexture.GetStorageId(0),
+                    mode == 0u ? GPUTextureId.Invalid : gi.RawSpecularTexture.GetStorageId(0),
+                    (mode != 0u && gi.FrameCoverageRG.IsValid) ? context.GetTexture(gi.FrameCoverageRG).StorageId : GPUTextureId.Invalid,
+                    gi.Ssrtgi.MaxDistanceMeters,
+                    (uint)gi.Ssrtgi.MaxRaysPerCell,
                     mode,
                     octantIndex);
 
-                Material fallback = _pipeline._ssrtgiWorkCounters == null ? _pipeline._rasterGiVoxelFallbackMaterial! : _pipeline._rasterGiWorkVoxelFallbackMaterial!;
+                Material fallback = !gi.HasWorkDiagnostics ? _pipeline._rasterGiVoxelFallbackMaterial! : _pipeline._rasterGiWorkVoxelFallbackMaterial!;
                 using RenderContext.ComputeScope compute = context.RenderContext.BeginCompute();
                 if (mode == 2u)
                 {
@@ -2268,171 +1644,39 @@ public sealed partial class World3DScene
                 else
                 {
                     uint slot = mode == 0u ? octantIndex : 8u;
-                    compute.DispatchIndirect(fallback, in root, context.GetBuffer(_binIndirectArgsRG).Slice((ulong)slot * 16UL, 12UL));
+                    compute.DispatchIndirect(fallback, in root, context.GetBuffer(gi.BinIndirectArgsRG).Slice((ulong)slot * 16UL, 12UL));
                 }
             }
 
             private void ExecuteResolve(in RenderGraphContext context)
             {
                 World3DScene scene = _pipeline._scene;
+                SharedGiController gi = _pipeline._sharedGi;
                 GBufferTargets gbuffer = scene._gbufferTargets;
-                Extent3D traceExt = _pipeline._giRawDiffuse!.Extent;
+                Extent3D traceExt = gi.TraceExtent;
 
                 RasterGiResolveRoot root = new(
                     _pipeline._frameVoxelFrame.View,
                     scene._frameViews.View,
                     _pipeline._frameShadowData.View,
-                    context.GetBuffer(_missResultsRG).View,
+                    context.GetBuffer(gi.MissResultsRG).View,
                     GPUTextureId.FromSampled(context.GetTexture(gbuffer.Depth)),
                     GPUTextureId.FromSampled(context.GetTexture(gbuffer.Normal)),
                     GPUTextureId.FromSampled(context.GetTexture(gbuffer.Emissive)),
                     GPUTextureId.FromSampled(context.GetTexture(gbuffer.Material)),
-                    GetReceiverOffsets(in context),
-                    GPUTextureId.FromSampled(context.GetTexture(_cellFlagsRG)),
+                    gi.GetReceiverOffsets(in context),
+                    GPUTextureId.FromSampled(context.GetTexture(gi.CellFlagsRG)),
                     _pipeline._voxelVolumes[0]!.SampledId,
                     _pipeline._voxelVolumes[1]!.SampledId,
                     _pipeline._voxelVolumes[2]!.SampledId,
                     _pipeline._voxelVolumes[3]!.SampledId,
-                    _pipeline._giRawDiffuse!.GetStorageId(0),
-                    _pipeline._giRawSpecular!.GetStorageId(0),
-                    (uint)_pipeline._recordedSsrtgi.MaxRaysPerCell,
+                    gi.RawDiffuseTexture.GetStorageId(0),
+                    gi.RawSpecularTexture.GetStorageId(0),
+                    (uint)gi.Ssrtgi.MaxRaysPerCell,
                     0u);
 
                 using RenderContext.ComputeScope compute = context.RenderContext.BeginCompute();
                 compute.Dispatch(_pipeline._rasterGiResolveShader!, in root, new Extent3D((traceExt.X + 7u) / 8u, (traceExt.Y + 7u) / 8u, 1u));
-            }
-
-            private void ExecuteDemosaic(in RenderGraphContext context)
-            {
-                World3DScene scene = _pipeline._scene;
-                GBufferTargets gbuffer = scene._gbufferTargets;
-                Extent3D traceExt = context.GetExtent(_rawDiffRG);
-                Extent2D fullExt = context.Viewport;
-                bool halfRes = _pipeline._recordedVoxelHalfRes;
-
-                RasterGiDemosaicRoot root = new(
-                    GPUTextureId.FromSampled(context.GetTexture(gbuffer.Depth)),
-                    GPUTextureId.FromSampled(context.GetTexture(gbuffer.Normal)),
-                    halfRes ? GPUTextureId.Invalid : GPUTextureId.FromSampled(context.GetTexture(gbuffer.MotionVectors)),
-                    halfRes ? GPUTextureId.Invalid : GPUTextureId.FromSampled(context.GetTexture(gbuffer.Material)),
-                    GPUTextureId.FromSampled(context.GetTexture(_rawDiffRG)),
-                    GPUTextureId.FromSampled(context.GetTexture(_rawSpecRG)),
-                    halfRes ? GPUTextureId.Invalid : GPUTextureId.FromSampled(context.GetTexture(_prevHistDiffRG)),
-                    halfRes ? GPUTextureId.Invalid : GPUTextureId.FromSampled(context.GetTexture(_prevHistSpecRG)),
-                    halfRes ? GPUTextureId.Invalid : GPUTextureId.FromSampled(context.GetTexture(_prevGeometryRG)),
-                    context.GetTexture(halfRes ? _spatialDiffRG : _currHistDiffRG).GetStorageId(0),
-                    context.GetTexture(halfRes ? _spatialSpecRG : _currHistSpecRG).GetStorageId(0),
-                    halfRes ? GPUTextureId.Invalid : context.GetTexture(_currGeometryRG).GetStorageId(0),
-                    traceExt.X,
-                    traceExt.Y,
-                    fullExt.X,
-                    fullExt.Y,
-                    halfRes ? 1u : 0u,
-                    _pipeline.VoxelFrameIndex,
-                    _pipeline._recordedVoxelTemporalAlpha,
-                    halfRes ? GPUTextureId.FromSampled(context.GetTexture(gbuffer.Emissive)) : GPUTextureId.Invalid,
-                    halfRes ? context.GetTexture(_normalResponseRG).GetStorageId(0) : GPUTextureId.Invalid,
-                    _pipeline._recordedSsrtgi.InterleavedDiffuse,
-                    GetReceiverOffsets(in context),
-                    (!halfRes && _pipeline._recordedGiHistoryCompatible && _pipeline._recordedSsrtgi.SvgfEnabled)
-                        ? GPUTextureId.FromSampled(context.GetTexture(_prevHistMomentsRG)) : GPUTextureId.Invalid,
-                    (!halfRes && _pipeline._recordedSsrtgi.SvgfEnabled)
-                        ? context.GetTexture(_currHistMomentsRG).GetStorageId(0) : GPUTextureId.Invalid);
-
-                using RenderContext.ComputeScope compute = context.RenderContext.BeginCompute();
-                compute.Dispatch(_pipeline._rasterGiDemosaicShader!, in root, new Extent3D((traceExt.X + 7u) / 8u, (traceExt.Y + 7u) / 8u, 1u));
-            }
-
-            private void ExecuteUpsample(in RenderGraphContext context)
-            {
-                World3DScene scene = _pipeline._scene;
-                GBufferTargets gbuffer = scene._gbufferTargets;
-                Extent2D fullExt = context.Viewport;
-                Extent3D halfExt = context.GetExtent(_spatialDiffRG);
-
-                RasterGiUpsampleRoot root = new(
-                    GPUTextureId.FromSampled(context.GetTexture(gbuffer.Depth)),
-                    GPUTextureId.FromSampled(context.GetTexture(gbuffer.Normal)),
-                    GPUTextureId.FromSampled(context.GetTexture(_spatialDiffRG)),
-                    GPUTextureId.FromSampled(context.GetTexture(_spatialSpecRG)),
-                    context.GetTexture(_currHistDiffRG).GetStorageId(0),
-                    context.GetTexture(_currHistSpecRG).GetStorageId(0),
-                    fullExt.X,
-                    fullExt.Y,
-                    halfExt.X,
-                    halfExt.Y,
-                    _pipeline.VoxelFrameIndex,
-                    GPUTextureId.FromSampled(context.GetTexture(gbuffer.Emissive)),
-                    GPUTextureId.FromSampled(context.GetTexture(_normalResponseRG)),
-                    GPUTextureId.FromSampled(context.GetTexture(gbuffer.MotionVectors)),
-                    GPUTextureId.FromSampled(context.GetTexture(gbuffer.Material)),
-                    GPUTextureId.FromSampled(context.GetTexture(_prevHistDiffRG)),
-                    GPUTextureId.FromSampled(context.GetTexture(_prevHistSpecRG)),
-                    GPUTextureId.FromSampled(context.GetTexture(_prevGeometryRG)),
-                    context.GetTexture(_currGeometryRG).GetStorageId(0),
-                    _pipeline._recordedVoxelTemporalAlpha,
-                    scene._frameViews.View,
-                    _pipeline._recordedSsrtgi.InterleavedDiffuse,
-                    GetReceiverOffsets(in context),
-                    (_pipeline._recordedGiHistoryCompatible && _pipeline._recordedSsrtgi.SvgfEnabled)
-                        ? GPUTextureId.FromSampled(context.GetTexture(_prevHistMomentsRG)) : GPUTextureId.Invalid,
-                    _pipeline._recordedSsrtgi.SvgfEnabled
-                        ? context.GetTexture(_currHistMomentsRG).GetStorageId(0) : GPUTextureId.Invalid);
-
-                using RenderContext.ComputeScope compute = context.RenderContext.BeginCompute();
-                compute.Dispatch(_pipeline._rasterGiUpsampleShader!, in root, new Extent3D((fullExt.X + 7u) / 8u, (fullExt.Y + 7u) / 8u, 1u));
-            }
-
-            private void ExecuteAtrous(in RenderGraphContext context, int passIndex)
-            {
-                World3DScene scene = _pipeline._scene;
-                GBufferTargets gbuffer = scene._gbufferTargets;
-                Extent2D fullExt = context.Viewport;
-                RGTexture src = passIndex == 0 ? _currHistDiffRG : _svgfDiffRG[(passIndex - 1) & 1];
-                RGTexture dst = _svgfDiffRG[passIndex & 1];
-
-                RasterGiAtrousRoot root = new(
-                    scene._frameViews.View,
-                    GPUTextureId.FromSampled(context.GetTexture(gbuffer.Depth)),
-                    GPUTextureId.FromSampled(context.GetTexture(gbuffer.Normal)),
-                    GPUTextureId.FromSampled(context.GetTexture(gbuffer.Emissive)),
-                    GPUTextureId.FromSampled(context.GetTexture(_currHistMomentsRG)),
-                    GPUTextureId.FromSampled(context.GetTexture(src)),
-                    context.GetTexture(dst).GetStorageId(0),
-                    fullExt.X,
-                    fullExt.Y,
-                    1u << passIndex,
-                    (uint)passIndex,
-                    0u);
-
-                using RenderContext.ComputeScope compute = context.RenderContext.BeginCompute();
-                compute.Dispatch(_pipeline._rasterGiAtrousShader!, in root, new Extent3D((fullExt.X + 7u) / 8u, (fullExt.Y + 7u) / 8u, 1u));
-            }
-
-            private void ExecuteBentCones(in RenderGraphContext context, uint mode)
-            {
-                World3DScene scene = _pipeline._scene;
-                GBufferTargets gbuffer = scene._gbufferTargets;
-                Extent2D fullExt = context.Viewport;
-                bool hasHiZ = scene._frameCurrHiZ.IsValid && scene._recordedHiZMipCount > 0;
-
-                BentConesRoot root = new(
-                    scene._frameViews.View,
-                    GPUTextureId.FromSampled(context.GetTexture(gbuffer.Depth)),
-                    GPUTextureId.FromSampled(context.GetTexture(gbuffer.Normal)),
-                    GPUTextureId.Invalid,
-                    mode == 0u && hasHiZ ? GPUTextureId.FromSampled(context.GetTexture(scene._frameCurrHiZ)) : GPUTextureId.Invalid,
-                    mode == 1u ? GPUTextureId.FromSampled(context.GetTexture(_bentConesRawRG)) : GPUTextureId.Invalid,
-                    context.GetTexture(mode == 0u ? _bentConesRawRG : _bentConesFilteredRG).GetStorageId(0),
-                    fullExt.X,
-                    fullExt.Y,
-                    hasHiZ ? scene._recordedHiZMipCount : 0u,
-                    _pipeline.VoxelFrameIndex,
-                    mode,
-                    Math.Max(0.05f, _pipeline.RasterGi.BentConeRadiusMeters));
-
-                using RenderContext.ComputeScope compute = context.RenderContext.BeginCompute();
-                compute.Dispatch(_pipeline._bentConesShader!, in root, new Extent3D((fullExt.X + 7u) / 8u, (fullExt.Y + 7u) / 8u, 1u));
             }
         }
 
@@ -2451,9 +1695,6 @@ public sealed partial class World3DScene
             GPUBufferView StaticReverseTable, GPUBufferView StaticCounters, GPUBufferView StaticPropBuffer,
             uint StaticCapacity, uint TotalStaticSlots, uint ItemCount,
             uint Budget0, uint Budget1, uint Budget2, uint Budget3, uint Reserved0);
-
-        [StructLayout(LayoutKind.Sequential, Size = 16)]
-        private readonly record struct VoxelBlueNoiseRoot(GPUTextureId OutputLut, uint Size, uint Seed, uint Reserved0);
 
         [StructLayout(LayoutKind.Sequential, Size = 16)]
         private readonly record struct VoxelPageManageRoot(GPUBufferView Frame, uint Mode, uint ItemCount);
@@ -2542,44 +1783,6 @@ public sealed partial class World3DScene
             float PropagationDecay, uint Mode, uint DynamicMode, uint BricksPerAxis, uint PoolCapacity,
             uint SliceOffset, uint SliceCount, uint OverwriteDirectMode);
 
-        private readonly record struct SsrtgiTraceState(
-            bool Enabled, bool Only, bool Reference, float MaxDistanceMeters,
-            int MaxRaysPerCell, bool AdaptiveRayBudget, bool BounceMipEnabled, bool SvgfEnabled, int AtrousIterations)
-        {
-            /// <summary>Gets the mode bits consumed by the diffuse tracer.</summary>
-            public uint Flags => (Enabled ? 1u : 0u) | (Only ? 2u : 0u) | (Reference ? 4u : 0u) | (AdaptiveRayBudget ? 8u : 0u);
-
-            /// <summary>Gets whether reconstruction uses the bounds for spatially interleaved screen directions.</summary>
-            public uint InterleavedDiffuse => Enabled ? 1u : 0u;
-
-            /// <summary>Gets whether two states are compatible for temporal history reuse.</summary>
-            public bool MatchesHistory(in SsrtgiTraceState other) =>
-                Enabled == other.Enabled && Only == other.Only && Reference == other.Reference
-                && MaxDistanceMeters == other.MaxDistanceMeters && MaxRaysPerCell == other.MaxRaysPerCell;
-        }
-
-        [StructLayout(LayoutKind.Sequential, Size = 32)]
-        private readonly record struct RasterGiBounceMipRoot(
-            GPUTextureId SrcTex, GPUTextureId DstTex,
-            uint SrcWidth, uint SrcHeight, uint DstWidth, uint DstHeight,
-            uint SrcMip, uint Reserved0);
-
-        [StructLayout(LayoutKind.Sequential, Size = 104)]
-        private readonly record struct RasterGiTraceRoot(
-            GPUBufferView Frame, GPUBufferView Views, GPUBufferView WorkCounters,
-            GPUBufferView MissRequests, GPUBufferView MissResults,
-            GPUTextureId DepthTex, GPUTextureId NormalTex, GPUTextureId EmissiveTex,
-            GPUTextureId BounceSource, GPUTextureId HiZ, GPUTextureId ReceiverOffsets, GPUTextureId PrevMomentsTex,
-            GPUTextureId OutDiffuseTex, GPUTextureId OutSpecularTex, GPUTextureId OutCoverage, GPUTextureId OutCellFlags,
-            uint SsrtgiFlags, float SsrtgiMaxDistance, uint HiZMipCount, uint BounceMipCount, uint MaxRaysPerCell);
-
-        [StructLayout(LayoutKind.Sequential, Size = 64)]
-        private readonly record struct RasterGiBinRaysRoot(
-            GPUBufferView MissRequests, GPUBufferView BinMeta, GPUBufferView SortedMissSlots,
-            GPUBufferView LegacyCells, GPUBufferView IndirectArgs,
-            GPUTextureId CellFlagsTex, uint TraceWidth, uint TraceHeight,
-            uint MaxRaysPerCell, uint Mode, uint Reserved0);
-
         [StructLayout(LayoutKind.Sequential, Size = 136)]
         private readonly record struct RasterGiVoxelFallbackRoot(
             GPUBufferView Frame, GPUBufferView Views, GPUBufferView ShadowFrame,
@@ -2598,18 +1801,6 @@ public sealed partial class World3DScene
             GPUTextureId Vol0, GPUTextureId Vol1, GPUTextureId Vol2, GPUTextureId Vol3,
             GPUTextureId OutDiffuseTex, GPUTextureId OutSpecularTex,
             uint MaxRaysPerCell, uint Reserved0);
-
-        [StructLayout(LayoutKind.Sequential, Size = 52)]
-        private readonly record struct RasterGiAtrousRoot(
-            GPUBufferView Views, GPUTextureId DepthTex, GPUTextureId NormalTex, GPUTextureId EmissiveTex,
-            GPUTextureId MomentsTex, GPUTextureId SrcDiffuseTex, GPUTextureId DstDiffuseTex,
-            uint Width, uint Height, uint StepSize, uint PassIndex, uint Reserved0);
-
-        [StructLayout(LayoutKind.Sequential, Size = 56)]
-        private readonly record struct BentConesRoot(
-            GPUBufferView Views, GPUTextureId DepthTex, GPUTextureId NormalTex, GPUTextureId EmissiveTex,
-            GPUTextureId HiZ, GPUTextureId SrcBentConesTex, GPUTextureId OutBentConesTex,
-            uint Width, uint Height, uint HiZMipCount, uint FrameIndex, uint Mode, float RadiusMeters);
 
         [StructLayout(LayoutKind.Explicit, Size = 496)]
         private readonly record struct VoxelFrameGpu(

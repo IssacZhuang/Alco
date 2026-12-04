@@ -122,29 +122,33 @@ public sealed partial class World3DScene
         Tlas? GetActiveRayQueryScene(in RenderGraphContext context);
         GPUBufferView GetForwardLocalLightingView(in RenderGraphContext context);
         bool TryGetForwardIndirectDiffuse(in RenderGraphContext context, out GPUTextureId texture);
+        bool TryReadSsrtgiCoverage(out float screenWeight);
+        bool TryReadSsrtgiWork(out World3DSsrtgiWork work);
     }
 
-    private DeferredLightingRoot GetDeferredEnvironment()
+    private ref readonly DeferredLightingRoot EnsureDeferredEnvironment()
     {
         World3DLighting lighting = Lighting;
-        if (_cachedDeferredLighting == lighting)
-            return _cachedDeferredEnvironment;
-
-        EvaluateFilteredSkyAndSun(in lighting, out Vector3 directionToSun, out Vector3 sunColor,
-            out float sunIntensity, out Vector3 horizon, out Vector3 zenith);
-        _cachedDeferredLighting = lighting;
-        _cachedDeferredEnvironment = new DeferredLightingRoot
+        if (_cachedDeferredLighting != lighting)
         {
-            SunDirectionAndIntensity = new Vector4(directionToSun, sunIntensity),
-            SunColorAndDiscCosRadius = new Vector4(sunColor, Math.Clamp(lighting.SunDiscCosRadius, 0.0f, 0.9999999f)),
-            Atmosphere = new Vector4(lighting.RayleighScale, lighting.MieScale,
-                Math.Clamp(lighting.MieAnisotropy, -0.99f, 0.99f), lighting.SkyExposure),
-            Sky = new Vector4(lighting.StarIntensity, lighting.NightFloor, lighting.SunRadianceScale, lighting.AmbientFloor),
-            SkyHorizonAndDiscBrightness = new Vector4(horizon, lighting.SunDiscBrightness),
-            SkyZenith = new Vector4(zenith, 0.0f),
-        };
-        return _cachedDeferredEnvironment;
+            EvaluateFilteredSkyAndSun(in lighting, out Vector3 directionToSun, out Vector3 sunColor,
+                out float sunIntensity, out Vector3 horizon, out Vector3 zenith);
+            _cachedDeferredLighting = lighting;
+            _cachedDeferredEnvironment = new DeferredLightingRoot
+            {
+                SunDirectionAndIntensity = new Vector4(directionToSun, sunIntensity),
+                SunColorAndDiscCosRadius = new Vector4(sunColor, Math.Clamp(lighting.SunDiscCosRadius, 0.0f, 0.9999999f)),
+                Atmosphere = new Vector4(lighting.RayleighScale, lighting.MieScale,
+                    Math.Clamp(lighting.MieAnisotropy, -0.99f, 0.99f), lighting.SkyExposure),
+                Sky = new Vector4(lighting.StarIntensity, lighting.NightFloor, lighting.SunRadianceScale, lighting.AmbientFloor),
+                SkyHorizonAndDiscBrightness = new Vector4(horizon, lighting.SunDiscBrightness),
+                SkyZenith = new Vector4(zenith, 0.0f),
+            };
+        }
+        return ref _cachedDeferredEnvironment;
     }
+
+    private DeferredLightingRoot GetDeferredEnvironment() => EnsureDeferredEnvironment();
 
     [StructLayout(LayoutKind.Explicit, Size = 96)]
     private readonly record struct World3DCascadeGpu(

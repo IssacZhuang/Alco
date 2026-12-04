@@ -1,13 +1,13 @@
 #language slang 2025
-module World3DRasterGiUpsample;
+module World3DGiUpsample;
 
 import Core;
 import SharedSampler;
 import World3DSceneData;
-import World3DVoxelCommon;
+import World3DGiCommon;
 
 [GPURoot]
-public struct RasterGiUpsampleRoot
+public struct SharedGiUpsampleRoot
 {
     public GPUTextureId DepthTex;
     public GPUTextureId NormalTex;
@@ -58,7 +58,7 @@ float surfaceWeight(Texture2D<float> depthTex, Texture2D<float4> normalTex, int2
 
 // Match the full-rate resolve's one-pixel radius. Filter the horizon itself: the horizon of an
 // averaged normal is not the average reflected visibility across a bevel.
-float4 filterReceiver(RasterGiUpsampleRoot root, int2 p, int2 size, float depth, float3 normal, float3 geomNormal)
+float4 filterReceiver(SharedGiUpsampleRoot root, int2 p, int2 size, float depth, float3 normal, float3 geomNormal)
 {
     Texture2D<float> depthTex = gpu_texture<Texture2D<float>>(root.DepthTex.index);
     Texture2D<float4> normalTex = gpu_texture<Texture2D<float4>>(root.NormalTex.index);
@@ -69,7 +69,7 @@ float4 filterReceiver(RasterGiUpsampleRoot root, int2 p, int2 size, float depth,
     float3 ray = mul(float4(ndc, 1.0, 1.0), view.CameraInvVP).xyz;
     float3 dx = ndcStep.x * view.CameraInvVP[0].xyz;
     float3 dy = ndcStep.y * view.CameraInvVP[1].xyz;
-    float4 sum = float4(normal, voxel_specular_horizon(reflect(normalize(ray), normal), geomNormal));
+    float4 sum = float4(normal, gi_specular_horizon(reflect(normalize(ray), normal), geomNormal));
     float weight = 1.0;
     [unroll]
     for (int y = -1; y <= 1; ++y)
@@ -92,7 +92,7 @@ float4 filterReceiver(RasterGiUpsampleRoot root, int2 p, int2 size, float depth,
                 float3 g = decodeGeometryNormal(float2(encoded.a, emissiveTex.Load(tap).a));
                 int2 offset = tap.xy - p;
                 float3 incident = normalize(ray + dx * float(offset.x) + dy * float(offset.y));
-                sum += w * float4(n, voxel_specular_horizon(reflect(incident, n), g));
+                sum += w * float4(n, gi_specular_horizon(reflect(incident, n), g));
                 weight += w;
             }
         }
@@ -100,7 +100,7 @@ float4 filterReceiver(RasterGiUpsampleRoot root, int2 p, int2 size, float depth,
     return sum / weight;
 }
 
-void loadForNormal(RasterGiUpsampleRoot root, int2 coord, float3 tapNormal, float3 perturbation,
+void loadForNormal(SharedGiUpsampleRoot root, int2 coord, float3 tapNormal, float3 perturbation,
     out float4 diffuse, out float4 specular)
 {
     int3 texel = int3(coord, 0);
@@ -124,7 +124,7 @@ struct SpatialEstimate
     float variance;
 };
 
-SpatialEstimate singleTap(RasterGiUpsampleRoot root, int2 h, float3 normal, float3 perturbation)
+SpatialEstimate singleTap(SharedGiUpsampleRoot root, int2 h, float3 normal, float3 perturbation)
 {
     SpatialEstimate s;
     loadForNormal(root, h, normal, perturbation, s.diffuse, s.specular);
@@ -134,7 +134,7 @@ SpatialEstimate singleTap(RasterGiUpsampleRoot root, int2 h, float3 normal, floa
     return s;
 }
 
-int2 receiverPixel(RasterGiUpsampleRoot root, int2 h)
+int2 receiverPixel(SharedGiUpsampleRoot root, int2 h)
 {
     return int2(voxel_trace_receiver(uint2(h), root.FrameIndex, 1u, uint2(root.FullWidth, root.FullHeight), root.ReceiverOffsets));
 }
@@ -152,13 +152,13 @@ float segmentFraction(float p, float lo, float hi)
     return hi > lo ? saturate((p - lo) / (hi - lo)) : 0.0;
 }
 
-ReceiverFootprint receiverFootprint(RasterGiUpsampleRoot root, int2 pixel, int2 block, int2 ownTap, int2 maxH)
+ReceiverFootprint receiverFootprint(SharedGiUpsampleRoot root, int2 pixel, int2 block, int2 ownTap, int2 maxH)
 {
     ReceiverFootprint f;
     f.base = max(block - int2(pixel.x < ownTap.x ? 1 : 0, pixel.y < ownTap.y ? 1 : 0), int2(0));
     int2 hi = min(f.base + 1, maxH);
     float tx0, tx1, ty;
-    if (root.ReceiverOffsets.index == WORLD3D_VOXEL_INVALID_INDEX)
+    if (root.ReceiverOffsets.index == WORLD3D_GI_INVALID_INDEX)
     {
         // The nominal lattice is separable; two corners determine all four receivers.
         uint2 size = uint2(root.FullWidth, root.FullHeight);
@@ -191,7 +191,7 @@ ReceiverFootprint receiverFootprint(RasterGiUpsampleRoot root, int2 pixel, int2 
     return f;
 }
 
-bool reconstruct(RasterGiUpsampleRoot root, uint2 pixel, float depth, float3 normal, float3 perturbation,
+bool reconstruct(SharedGiUpsampleRoot root, uint2 pixel, float depth, float3 normal, float3 perturbation,
     out SpatialEstimate s, out float rejectedWeight)
 {
     rejectedWeight = 0.0;
@@ -231,7 +231,7 @@ bool reconstruct(RasterGiUpsampleRoot root, uint2 pixel, float depth, float3 nor
         }
         float4 diffuse, specular;
         loadForNormal(root, f.base + int2(i & 1, i >> 1), tapNormal, perturbation, diffuse, specular);
-        float lum = voxel_tonemap_luma(voxel_luma(diffuse.rgb));
+        float lum = gi_tonemap_luma(gi_luma(diffuse.rgb));
         lumSum += lum * w;
         lumSqSum += lum * lum * w;
         s.diffuse += diffuse * w;
@@ -298,7 +298,7 @@ bool reconstruct(RasterGiUpsampleRoot root, uint2 pixel, float depth, float3 nor
 [numthreads(8, 8, 1)]
 public void csMain(uint3 id : SV_DispatchThreadID)
 {
-    RasterGiUpsampleRoot root = gpu_load_root<RasterGiUpsampleRoot>();
+    SharedGiUpsampleRoot root = gpu_load_root<SharedGiUpsampleRoot>();
     uint2 size = uint2(root.FullWidth, root.FullHeight);
     uint2 pixel = id.xy;
     if (any(pixel >= size))
@@ -310,7 +310,7 @@ public void csMain(uint3 id : SV_DispatchThreadID)
     RWTexture2D<float4> outD = gpu_texture<RWTexture2D<float4>>(root.OutDiffuseTex.index);
     RWTexture2D<float4> outS = gpu_texture<RWTexture2D<float4>>(root.OutSpecularTex.index);
     RWTexture2D<float4> outGeometry = gpu_texture<RWTexture2D<float4>>(root.OutGeometryTex.index);
-    bool hasOutMoments = root.OutMomentsTex.index != WORLD3D_VOXEL_INVALID_INDEX && root.OutMomentsTex.index != 0u;
+    bool hasOutMoments = root.OutMomentsTex.index != WORLD3D_GI_INVALID_INDEX && root.OutMomentsTex.index != 0u;
     float depth = depthTex.Load(p);
     if (!(depth > 0.0))
     {
@@ -331,12 +331,12 @@ public void csMain(uint3 id : SV_DispatchThreadID)
     SpatialEstimate s;
     float rejectedWeight;
     bool supported = reconstruct(root, pixel, depth, normal, receiver.xyz - geomNormal, s, rejectedWeight);
-    float noise = root.InterleavedDiffuse != 0u ? voxel_unpack_diffuse_noise(s.specular) : 0.0;
+    float noise = root.InterleavedDiffuse != 0u ? gi_unpack_diffuse_noise(s.specular) : 0.0;
     s.specular.rgb *= receiver.w;
     s.minS.rgb *= receiver.w;
     s.maxS.rgb *= receiver.w;
 
-    float spatialLum = voxel_tonemap_luma(voxel_luma(s.diffuse.rgb));
+    float spatialLum = gi_tonemap_luma(gi_luma(s.diffuse.rgb));
     float outM1 = spatialLum;
     float outM2 = spatialLum * spatialLum;
     float outHistLen = 1.0;
@@ -346,17 +346,17 @@ public void csMain(uint3 id : SV_DispatchThreadID)
     uint age = 0u;
     if (root.TemporalBlendAlpha < 0.999)
     {
-        VoxelHistoryTextures prev = { root.MotionTex, root.MaterialTex, root.PrevHistoryDiffuseTex, root.PrevHistorySpecularTex, root.PrevGeometryTex };
-        VoxelHistorySample h;
-        VoxelHistoryMomentsSample prevMom;
-        if (voxel_try_sample_history_with_moments(prev, root.PrevMomentsTex, pixel, size, logDepth, normal, true, partialFootprint ? 2u : 3u, h, prevMom))
+        GiHistoryTextures prev = { root.MotionTex, root.MaterialTex, root.PrevHistoryDiffuseTex, root.PrevHistorySpecularTex, root.PrevGeometryTex };
+        GiHistorySample h;
+        GiHistoryMomentsSample prevMom;
+        if (gi_try_sample_history_with_moments(prev, root.PrevMomentsTex, pixel, size, logDepth, normal, true, partialFootprint ? 2u : 3u, h, prevMom))
         {
             if (partialFootprint)
             {
                 float coverage = supported ? saturate(1.0 - rejectedWeight) : 0.0;
                 float histLen = coverage > 0.0 ? min(prevMom.histLen + coverage, 32.0) : max(1.0, prevMom.histLen);
                 float alphaD = hasOutMoments ? max(root.TemporalBlendAlpha, rcp(histLen)) : root.TemporalBlendAlpha;
-                float alphaS = 1.0 - voxel_specular_retention(1.0 - alphaD, h.roughness);
+                float alphaS = 1.0 - gi_specular_retention(1.0 - alphaD, h.roughness);
                 s.diffuse = lerp(h.diffuse, s.diffuse, coverage * alphaD);
                 s.specular.rgb = lerp(h.specular.rgb, s.specular.rgb, coverage * alphaS);
                 s.specular.a = coverage > 0.0 ? s.specular.a : h.specular.a;
@@ -374,7 +374,7 @@ public void csMain(uint3 id : SV_DispatchThreadID)
             {
                 float histLen = min(prevMom.histLen + 1.0, 32.0);
                 float alphaD = hasOutMoments ? max(root.TemporalBlendAlpha, rcp(histLen)) : root.TemporalBlendAlpha;
-                voxel_blend_history(h, alphaD, root.InterleavedDiffuse != 0u, noise, s.minD, s.maxD, s.minS, s.maxS, s.diffuse, s.specular);
+                gi_blend_history(h, alphaD, root.InterleavedDiffuse != 0u, noise, s.minD, s.maxD, s.minS, s.maxS, s.diffuse, s.specular);
                 float momAlpha = max(0.2, rcp(histLen));
                 outM1 = lerp(prevMom.moments.x, spatialLum, momAlpha);
                 outM2 = lerp(prevMom.moments.y, spatialLum * spatialLum, momAlpha);
@@ -386,7 +386,7 @@ public void csMain(uint3 id : SV_DispatchThreadID)
     }
     if (hasOutMoments)
         gpu_texture<RWTexture2D<float4>>(root.OutMomentsTex.index)[pixel] = float4(outM1, outM2, outHistLen, outVar);
-    outGeometry[pixel] = supported ? voxel_pack_receiver(normal, logDepth, age) : float4(0.0);
+    outGeometry[pixel] = supported ? gi_pack_receiver(normal, logDepth, age) : float4(0.0);
     outD[pixel] = s.diffuse;
     outS[pixel] = s.specular;
 }

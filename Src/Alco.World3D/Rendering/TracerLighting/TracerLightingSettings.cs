@@ -1,3 +1,5 @@
+using System.Runtime.InteropServices;
+
 namespace Alco.World3D;
 
 /// <summary>Configures BVH level-of-detail selection, build/compaction budgets, and TLAS update behavior.</summary>
@@ -77,6 +79,132 @@ public sealed class World3DTracerSunShadowSettings
     public float ContactHardeningScale { get; set; } = 1.0f;
 }
 
+/// <summary>Configures screen-space diffuse GI, BVH fallback tracing, and the world-space radiance cache.</summary>
+public sealed class World3DTracerGiSettings
+{
+    /// <summary>Gets or sets whether hardware ray-traced indirect illumination is enabled.</summary>
+    public bool Enabled { get; set; } = true;
+
+    /// <summary>Gets or sets whether nearby diffuse rays trace screen space before falling back to BVH rays.</summary>
+    public bool SsrtgiEnabled { get; set; } = true;
+
+    /// <summary>Gets or sets whether SSRTGI runs without BVH fallback or radiance caching.</summary>
+    public bool SsrtgiOnly { get; set; }
+
+    /// <summary>Gets or sets whether SSRTGI integrates eight hemisphere directions instead of four.</summary>
+    public bool SsrtgiReference { get; set; }
+
+    /// <summary>Gets or sets whether diagnostic work counters are collected during GI tracing.</summary>
+    public bool SsrtgiWorkDiagnostics { get; set; }
+
+    /// <summary>Gets or sets the maximum screen-space ray length in meters, clamped to [0.05, 32].</summary>
+    public float SsrtgiMaxDistanceMeters { get; set; } = 32f;
+
+    /// <summary>Gets or sets the base SSRTGI diffuse rays per receiver (2, 4, or 8).</summary>
+    public int SsrtgiRaysPerReceiver { get; set; } = 4;
+
+    /// <summary>Gets or sets whether SSRTGI reduces flat converged cells from 4 rays down to 2 rays per trace cell.</summary>
+    public bool SsrtgiAdaptiveRayBudget { get; set; } = true;
+
+    /// <summary>Gets or sets whether SSRTGI samples prefiltered mips of BounceSource on distant screen hits.</summary>
+    public bool SsrtgiBounceMipEnabled { get; set; } = true;
+
+    /// <summary>Gets or sets whether SVGF variance-guided temporal accumulation and edge-avoiding À-Trous filtering are enabled.</summary>
+    public bool SsrtgiSvgfEnabled { get; set; } = true;
+
+    /// <summary>Gets or sets the number of À-Trous spatial filtering iterations applied to diffuse GI output, clamped to [0, 4].</summary>
+    public int SsrtgiAtrousIterations { get; set; } = 3;
+
+    /// <summary>Gets or sets whether GI traces one receiver per 2x2 pixel block.</summary>
+    public bool HalfResolutionTrace { get; set; } = true;
+
+    /// <summary>Gets or sets whether screen-space bent cones are computed for specular occlusion.</summary>
+    public bool BentConesEnabled { get; set; } = true;
+
+    /// <summary>Gets or sets the world-space sampling radius in meters for screen-space bent cones.</summary>
+    public float BentConeRadiusMeters { get; set; } = 1.0f;
+
+    /// <summary>Gets or sets the specular occlusion strength applied from screen-space bent cones, clamped to [0, 1].</summary>
+    public float BentConeSpecularOcclusion { get; set; } = 1.0f;
+
+    /// <summary>Gets or sets the emissive multiplier applied inside GI bounce passes.</summary>
+    public float EmissiveBoost { get; set; } = 1.0f;
+
+    /// <summary>Gets or sets the indirect diffuse GI contribution multiplier.</summary>
+    public float IndirectDiffuseIntensity { get; set; } = 1.0f;
+
+    /// <summary>Gets or sets the indirect specular fallback contribution multiplier.</summary>
+    public float IndirectSpecularIntensity { get; set; } = 1.0f;
+
+    /// <summary>Gets or sets the base GI temporal convergence rate (1/s).</summary>
+    public float TemporalBlendSpeed { get; set; } = 8.0f;
+
+    /// <summary>Gets or sets the maximum world-space GI ray trace distance in meters.</summary>
+    public float MaxTraceDistanceMeters { get; set; } = 256f;
+
+    /// <summary>Gets or sets whether non-opaque alpha-masked triangles evaluate cutout alpha along GI rays.</summary>
+    public bool EnableAlphaMask { get; set; } = true;
+
+    /// <summary>Gets or sets the maximum number of point lights evaluated on BVH GI hit surfaces.</summary>
+    public int MaxPointLights { get; set; } = 64;
+
+    /// <summary>Gets or sets whether the world-space spatial hash radiance cache is active for multi-bounce GI.</summary>
+    public bool RadianceCacheEnabled { get; set; } = true;
+
+    /// <summary>Gets or sets whether cold or periodically refreshed BVH GI hits trace a secondary bounce ray.</summary>
+    public bool RadianceCacheSecondaryBounce { get; set; } = true;
+
+    /// <summary>Gets or sets the multi-bounce multiplier applied to radiance cache irradiance on bounce hits.</summary>
+    public float RadianceCacheMultiBounceIntensity { get; set; } = 1.0f;
+
+    /// <summary>Gets or sets the maximum effective EMA sample window for steady-state radiance cache convergence.</summary>
+    public float RadianceCacheEmaMaxSamples { get; set; } = 24f;
+
+    /// <summary>Gets or sets the minimum temporal EMA blend factor per frame when updating occupied cache slots.</summary>
+    public float RadianceCacheMinAlpha { get; set; } = 0.04f;
+
+    /// <summary>Gets or sets the number of unreferenced frames before an LRU radiance cache slot is evicted.</summary>
+    public int RadianceCacheMaxIdleFrames { get; set; } = 180;
+
+    /// <summary>Gets or sets whether GPU radiance cache slot and lookup counters are collected for readback.</summary>
+    public bool RadianceCacheCollectCounters { get; set; }
+}
+
+/// <summary>Stores per-frame GPU counters read back from the world-space spatial hash radiance cache.</summary>
+/// <param name="ActiveSlots">Number of occupied hash table slots surviving the frame maintenance pass.</param>
+/// <param name="EvictedThisFrame">Number of expired LRU slots cleared during maintenance.</param>
+/// <param name="InjectedSamples">Total screen and secondary bounce samples accumulated into active slots.</param>
+/// <param name="LookupHits">Total multi-bounce cache queries that resolved a warmed slot.</param>
+/// <param name="LookupMisses">Total multi-bounce cache queries that missed or found an unwarmed slot.</param>
+/// <param name="InsertOverflows">Total injections dropped because all 8 ways of the target hash set were occupied.</param>
+/// <param name="SecondaryRays">Total secondary bounce BVH rays traced to warm or refresh cache slots.</param>
+/// <param name="Reserved0">Reserved padding field.</param>
+[StructLayout(LayoutKind.Sequential, Size = 32)]
+public readonly record struct World3DTracerRadianceCacheCounters(
+    uint ActiveSlots,
+    uint EvictedThisFrame,
+    uint InjectedSamples,
+    uint LookupHits,
+    uint LookupMisses,
+    uint InsertOverflows,
+    uint SecondaryRays,
+    uint Reserved0);
+
+/// <summary>Summarizes the recorded tracer GI and radiance cache state for one frame.</summary>
+/// <param name="Enabled">True when tracer GI recorded passes for the frame.</param>
+/// <param name="RadianceCacheEnabled">True when the world-space radiance cache was active for multi-bounce GI.</param>
+/// <param name="RadianceCacheFrameIndex">Monotonic radiance cache maintenance frame index used for LRU age tracking.</param>
+/// <param name="PointLightCount">Number of scene point lights uploaded for BVH hit evaluation.</param>
+/// <param name="CollectsCounters">True when radiance cache GPU counter collection was enabled for the frame.</param>
+/// <param name="LastReadbackCounters">Most recently read back radiance cache counters.</param>
+public readonly record struct World3DTracerGiStats(
+    bool Enabled,
+    bool RadianceCacheEnabled,
+    uint RadianceCacheFrameIndex,
+    int PointLightCount,
+    bool CollectsCounters,
+    World3DTracerRadianceCacheCounters LastReadbackCounters);
+
 /// <summary>Configures the hardware inline ray-tracing lighting pipeline.</summary>
 public sealed class World3DTracerSettings
 {
@@ -85,6 +213,9 @@ public sealed class World3DTracerSettings
 
     /// <summary>Gets the ray-traced sun soft shadow configuration.</summary>
     public World3DTracerSunShadowSettings SunShadow { get; } = new();
+
+    /// <summary>Gets the global illumination and radiance cache configuration.</summary>
+    public World3DTracerGiSettings Gi { get; } = new();
 }
 
 /// <summary>Summarizes acceleration structure residency, compaction, and shadow status for the latest recorded tracer frame.</summary>

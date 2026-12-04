@@ -1,10 +1,10 @@
 #language slang 2025
-module World3DVoxelBlueNoise;
+module World3DGiBlueNoise;
 
 import Core;
 
 [GPURoot]
-public struct VoxelBlueNoiseRoot
+public struct GiBlueNoiseRoot
 {
     public GPUTextureId OutputLut;
     public uint Size;
@@ -31,7 +31,7 @@ float u01(uint v)
 [numthreads(8, 8, 1)]
 public void csMain(uint3 id : SV_DispatchThreadID)
 {
-    VoxelBlueNoiseRoot root = gpu_load_root<VoxelBlueNoiseRoot>();
+    GiBlueNoiseRoot root = gpu_load_root<GiBlueNoiseRoot>();
     if (id.x >= root.Size || id.y >= root.Size)
         return;
 

@@ -1,12 +1,12 @@
 #language slang 2025
-module World3DRasterGiDemosaic;
+module World3DGiDemosaic;
 
 import Core;
 import World3DSceneData;
-import World3DVoxelCommon;
+import World3DGiCommon;
 
 [GPURoot]
-public struct RasterGiDemosaicRoot
+public struct SharedGiDemosaicRoot
 {
     public GPUTextureId DepthTex;
     public GPUTextureId NormalTex;
@@ -63,7 +63,7 @@ float4 normalResponse(NormalFit fit, float invWeight, float2 meanOffset, float2 
     return clamp(slope / max(meanLight.xxyy, 0.001), -16.0, 16.0);
 }
 
-float4 reuseScreenDiffuse(RasterGiDemosaicRoot root, int2 coord, int2 pixel, float depth, float3 normal,
+float4 reuseScreenDiffuse(SharedGiDemosaicRoot root, int2 coord, int2 pixel, float depth, float3 normal,
     Texture2D<float> depthTex, Texture2D<float4> normalTex, Texture2D<float4> raw, float4 sum, float weight)
 {
     static const int2 offsets[8] = { int2(-2,-1), int2(-1,-2), int2(1,-2), int2(2,-1),
@@ -93,7 +93,7 @@ float4 reuseScreenDiffuse(RasterGiDemosaicRoot root, int2 coord, int2 pixel, flo
 [numthreads(8, 8, 1)]
 public void csMain(uint3 id : SV_DispatchThreadID, uint3 groupId : SV_GroupID, uint3 localId : SV_GroupThreadID, uint lane : SV_GroupIndex)
 {
-    RasterGiDemosaicRoot root = gpu_load_root<RasterGiDemosaicRoot>();
+    SharedGiDemosaicRoot root = gpu_load_root<SharedGiDemosaicRoot>();
     uint2 traceSize = uint2(root.TraceWidth, root.TraceHeight);
     uint2 fullSize = uint2(root.FullWidth, root.FullHeight);
 
@@ -127,7 +127,7 @@ public void csMain(uint3 id : SV_DispatchThreadID, uint3 groupId : SV_GroupID, u
     RWTexture2D<float4> outDiff = gpu_texture<RWTexture2D<float4>>(root.OutDiffuseTex.index);
     RWTexture2D<float4> outSpec = gpu_texture<RWTexture2D<float4>>(root.OutSpecularTex.index);
     bool hasOutMoments = root.HalfResMode == 0u
-        && root.OutMomentsTex.index != WORLD3D_VOXEL_INVALID_INDEX && root.OutMomentsTex.index != 0u;
+        && root.OutMomentsTex.index != WORLD3D_GI_INVALID_INDEX && root.OutMomentsTex.index != 0u;
 
     uint centerLds = (localId.y + 2u) * 12u + (localId.x + 2u);
     float centerDepth = root.HalfResMode == 0u ? sFullGeo[centerLds].w : depthTex.Load(centerFullInt);
@@ -219,7 +219,7 @@ public void csMain(uint3 id : SV_DispatchThreadID, uint3 groupId : SV_GroupID, u
             }
             else
             {
-                float lum = voxel_tonemap_luma(voxel_luma(rD.rgb));
+                float lum = gi_tonemap_luma(gi_luma(rD.rgb));
                 sumLum += lum * w;
                 sumLumSq += lum * lum * w;
             }
@@ -266,13 +266,13 @@ public void csMain(uint3 id : SV_DispatchThreadID, uint3 groupId : SV_GroupID, u
     }
     else
     {
-        float noise = root.InterleavedDiffuse != 0u ? voxel_unpack_diffuse_noise(spatialSpec) : 0.0;
+        float noise = root.InterleavedDiffuse != 0u ? gi_unpack_diffuse_noise(spatialSpec) : 0.0;
         float logDepth = log2(centerDepth);
         gpu_texture<RWTexture2D<float4>>(root.OutGeometryTex.index)[id.xy] = float4(centerN, logDepth);
 
-        float meanLum = sumW > 1e-5 ? (sumLum / sumW) : voxel_tonemap_luma(voxel_luma(spatialDiff.rgb));
+        float meanLum = sumW > 1e-5 ? (sumLum / sumW) : gi_tonemap_luma(gi_luma(spatialDiff.rgb));
         float spatialVar = sumW > 1e-5 ? max(0.0, (sumLumSq / sumW) - meanLum * meanLum) : 0.0;
-        float spatialLum = voxel_tonemap_luma(voxel_luma(spatialDiff.rgb));
+        float spatialLum = gi_tonemap_luma(gi_luma(spatialDiff.rgb));
         float outM1 = spatialLum;
         float outM2 = spatialLum * spatialLum;
         float outHistLen = 1.0;
@@ -280,14 +280,14 @@ public void csMain(uint3 id : SV_DispatchThreadID, uint3 groupId : SV_GroupID, u
 
         if (root.TemporalBlendAlpha < 0.999)
         {
-            VoxelHistoryTextures prev = { root.MotionTex, root.MaterialTex, root.PrevHistoryDiffuseTex, root.PrevHistorySpecularTex, root.PrevGeometryTex };
-            VoxelHistorySample h;
-            VoxelHistoryMomentsSample prevMom;
-            if (voxel_try_sample_history_with_moments(prev, root.PrevMomentsTex, centerFull, fullSize, logDepth, centerN, false, 0u, h, prevMom))
+            GiHistoryTextures prev = { root.MotionTex, root.MaterialTex, root.PrevHistoryDiffuseTex, root.PrevHistorySpecularTex, root.PrevGeometryTex };
+            GiHistorySample h;
+            GiHistoryMomentsSample prevMom;
+            if (gi_try_sample_history_with_moments(prev, root.PrevMomentsTex, centerFull, fullSize, logDepth, centerN, false, 0u, h, prevMom))
             {
                 float histLen = min(prevMom.histLen + 1.0, 32.0);
                 float alpha = hasOutMoments ? max(root.TemporalBlendAlpha, rcp(histLen)) : root.TemporalBlendAlpha;
-                voxel_blend_history(h, alpha, root.InterleavedDiffuse != 0u, noise, minDiff, maxDiff, minSpec, maxSpec, spatialDiff, spatialSpec);
+                gi_blend_history(h, alpha, root.InterleavedDiffuse != 0u, noise, minDiff, maxDiff, minSpec, maxSpec, spatialDiff, spatialSpec);
                 float momAlpha = max(0.2, rcp(histLen));
                 outM1 = lerp(prevMom.moments.x, spatialLum, momAlpha);
                 outM2 = lerp(prevMom.moments.y, spatialLum * spatialLum, momAlpha);

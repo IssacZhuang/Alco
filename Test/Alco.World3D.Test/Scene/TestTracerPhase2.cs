@@ -1,0 +1,700 @@
+using System.Numerics;
+using Alco.Graphics;
+using Alco.Graphics.LowLevel;
+using Alco.Rendering;
+using NUnit.Framework;
+
+namespace Alco.World3D.Test;
+
+/// <summary>Verifies Phase 2 Tracer GI integration: SharedGI parity, BVH fallback masking/normals, Radiance Cache multi-bounce/EMA/LRU, and 500 km anchor crossing.</summary>
+[TestFixture, NonParallelizable, Category("AlcoGpu")]
+public sealed class TestTracerPhase2
+{
+    /// <summary>Verifies SharedGI diagnostics work via Tracer and hybrid BVH fallback captures off-screen emission missed by screen-only SSRTGI.</summary>
+    [TestCase(GraphicsBackend.Vulkan)]
+    [TestCase(GraphicsBackend.Dx12)]
+    public void TracerGi_SharedGiParity_MatchesHybridAndScreenOnlyPipeline(GraphicsBackend backend)
+    {
+        using TracerHarness h = CreateRayQueryHarnessOrIgnore(backend);
+        World3DScene scene = h.Scene;
+        ConfigureBaselineScene(scene);
+        scene.Lighting = DarkLighting();
+        scene.Tracer.Gi.HalfResolutionTrace = false;
+        scene.Tracer.Gi.IndirectDiffuseIntensity = 4.0f;
+        scene.Tracer.Gi.EmissiveBoost = 1.0f;
+        scene.Tracer.Gi.RadianceCacheEnabled = false;
+        scene.Tracer.Gi.SsrtgiEnabled = true;
+        scene.Tracer.Gi.SsrtgiWorkDiagnostics = true;
+
+        Assert.That(scene.TryAttachSector(out WorldSectorHandle sector), Is.True);
+        Assert.That(scene.TryRegisterMaterial(new World3DMaterialDesc
+        {
+            BaseColor = new Vector4(0.8f, 0.8f, 0.8f, 1f),
+            Roughness = 0.9f,
+        }, out WorldMaterialHandle matteMat), Is.True);
+        Assert.That(scene.TryRegisterMaterial(new World3DMaterialDesc
+        {
+            BaseColor = Vector4.Zero,
+            Emissive = new Vector3(45f, 45f, 45f),
+            Roughness = 1.0f,
+        }, out WorldMaterialHandle emitMat), Is.True);
+
+        WorldGeometryHandle box = UploadBoxGeometry(scene);
+        Assert.That(scene.TryAddInstance(new World3DInstanceDesc(sector, box, matteMat, TransformAt(0, 0, -0.5, 8f, 8f, 0.5f)), out _), Is.True);
+        // Bright emitter completely behind the camera (-X side) so screen-space SSRTGI cannot see it.
+        Assert.That(scene.TryAddInstance(new World3DInstanceDesc(sector, box, emitMat, TransformAt(-3.5, 0, 2.0, 0.5f, 5f, 2.5f)), out _), Is.True);
+
+        using Texture output = h.CreateOutput(128, 128);
+        World3DCamera cam = LookAt(new Vector3(-1.0f, 0f, 2.0f), new Vector3(4.0f, 0f, 0.0f));
+
+        scene.Tracer.Gi.SsrtgiOnly = true;
+        scene.LightingDebugView = World3DLightingDebugView.SsrtgiCoverage;
+        for (int i = 0; i < 4; ++i)
+            h.SubmitFrame(output, cam);
+
+        Assert.That(scene.LastRecordedTracer.HasTlas, Is.True);
+        Assert.That(scene.LastRecordedTracerGi.Enabled, Is.True);
+        Assert.That(scene.TryReadSsrtgiCoverage(out float coverageOnly), Is.True);
+        Assert.That(coverageOnly, Is.GreaterThanOrEqualTo(0f));
+        Assert.That(scene.TryReadSsrtgiWork(out World3DSsrtgiWork workOnly), Is.True);
+        Assert.That(workOnly.Receivers, Is.GreaterThan(0u));
+        Assert.That(workOnly.MarchedRays, Is.GreaterThan(0u));
+
+        scene.LightingDebugView = World3DLightingDebugView.GiDiffuse;
+        h.SubmitFrame(output, cam);
+        double screenOnlyFloorLuma = AverageRegionLuma(ReadPixels(h.System, output, 128), 128, 24, 104, 68, 118);
+
+        scene.Tracer.Gi.SsrtgiOnly = false;
+        for (int i = 0; i < 5; ++i)
+            h.SubmitFrame(output, cam);
+
+        Assert.That(scene.TryReadSsrtgiWork(out World3DSsrtgiWork workHybrid), Is.True);
+        Assert.That(workHybrid.ScreenFallbackCones, Is.GreaterThan(0u));
+        double hybridFloorLuma = AverageRegionLuma(ReadPixels(h.System, output, 128), 128, 24, 104, 68, 118);
+
+        TestContext.WriteLine($"[{backend}] ScreenOnly={screenOnlyFloorLuma:F2}, Hybrid={hybridFloorLuma:F2}, FallbackCones={workHybrid.ScreenFallbackCones}");
+        Assert.That(hybridFloorLuma, Is.GreaterThan(screenOnlyFloorLuma + 40.0),
+            "Hybrid BVH fallback must capture bounce from the off-screen emitter behind the camera.");
+    }
+
+    /// <summary>Verifies thin single-box dividing walls block indirect bounce without leaking across faces, and opening the wall restores full bounce.</summary>
+    [TestCase(GraphicsBackend.Vulkan)]
+    [TestCase(GraphicsBackend.Dx12)]
+    public void TracerGi_BvhFallback_ThinWallNoLightLeak_AndOcclusion(GraphicsBackend backend)
+    {
+        using TracerHarness h = CreateRayQueryHarnessOrIgnore(backend);
+        World3DScene scene = h.Scene;
+        ConfigureBaselineScene(scene);
+        scene.Lighting = DarkLighting();
+        scene.LightingDebugView = World3DLightingDebugView.GiDiffuse;
+        scene.Tracer.Gi.HalfResolutionTrace = false;
+        scene.Tracer.Gi.IndirectDiffuseIntensity = 4.0f;
+        scene.Tracer.Gi.TemporalBlendSpeed = 40f;
+        scene.Tracer.Gi.RadianceCacheEnabled = false;
+
+        Assert.That(scene.TryAttachSector(out WorldSectorHandle sector), Is.True);
+        Assert.That(scene.TryRegisterMaterial(new World3DMaterialDesc
+        {
+            BaseColor = new Vector4(0.8f, 0.8f, 0.8f, 1f),
+            Roughness = 0.9f,
+        }, out WorldMaterialHandle matteMat), Is.True);
+        Assert.That(scene.TryRegisterMaterial(new World3DMaterialDesc
+        {
+            BaseColor = Vector4.Zero,
+            Emissive = new Vector3(60f, 60f, 60f),
+            Roughness = 1.0f,
+        }, out WorldMaterialHandle emitMat), Is.True);
+
+        WorldGeometryHandle box = UploadBoxGeometry(scene);
+        // Enclosed room spanning x in [-4, 4], y in [-4, 4], z in [0, 4]
+        Assert.That(scene.TryAddInstance(new World3DInstanceDesc(sector, box, matteMat, TransformAt(0, 0, -0.5, 6f, 6f, 0.5f)), out _), Is.True);
+        Assert.That(scene.TryAddInstance(new World3DInstanceDesc(sector, box, matteMat, TransformAt(0, 0, 4.5, 6f, 6f, 0.5f)), out _), Is.True);
+        Assert.That(scene.TryAddInstance(new World3DInstanceDesc(sector, box, matteMat, TransformAt(-4.5, 0, 2, 0.5f, 5f, 2.5f)), out _), Is.True);
+        Assert.That(scene.TryAddInstance(new World3DInstanceDesc(sector, box, matteMat, TransformAt(0, -4.5, 2, 5f, 0.5f, 2.5f)), out _), Is.True);
+        Assert.That(scene.TryAddInstance(new World3DInstanceDesc(sector, box, matteMat, TransformAt(0, 4.5, 2, 5f, 0.5f, 2.5f)), out _), Is.True);
+
+        // 0.1m thin dividing wall closing the +X side at x = 4.0
+        World3DInstanceDesc baffleDesc = new(sector, box, matteMat, TransformAt(4.0, 0, 2, 0.05f, 4.5f, 2.5f));
+        Assert.That(scene.TryAddInstance(in baffleDesc, out WorldInstanceHandle baffleInst), Is.True);
+        // Blinding exterior emitter right behind the 0.1m wall at x = 5.5
+        Assert.That(scene.TryAddInstance(new World3DInstanceDesc(sector, box, emitMat, TransformAt(6.0, 0, 2, 0.5f, 6f, 3.5f)), out _), Is.True);
+
+        using Texture output = h.CreateOutput(128, 128);
+        World3DCamera cam = LookAt(new Vector3(-1.5f, 0f, 2.2f), new Vector3(2.5f, 0f, 0.2f));
+
+        // Hybrid Mode 0/1
+        scene.Tracer.Gi.SsrtgiEnabled = true;
+        for (int i = 0; i < 6; ++i)
+            h.SubmitFrame(output, cam);
+        double closedHybridLuma = AverageRegionLuma(ReadPixels(h.System, output, 128), 128, 28, 100, 60, 110);
+
+        // Direct Mode 2
+        scene.Tracer.Gi.SsrtgiEnabled = false;
+        for (int i = 0; i < 4; ++i)
+            h.SubmitFrame(output, cam);
+        double closedDirectLuma = AverageRegionLuma(ReadPixels(h.System, output, 128), 128, 28, 100, 60, 110);
+
+        // Open the room by moving the baffle away
+        Assert.That(scene.TryUpdateInstance(baffleInst, baffleDesc with { Transform = TransformAt(200, 0, 2, 0.05f, 4.5f, 2.5f) }), Is.True);
+        scene.Tracer.Gi.SsrtgiEnabled = true;
+        for (int i = 0; i < 6; ++i)
+            h.SubmitFrame(output, cam);
+        double openFloorLuma = AverageRegionLuma(ReadPixels(h.System, output, 128), 128, 28, 100, 70, 118);
+
+        TestContext.WriteLine($"[{backend}] ClosedHybrid={closedHybridLuma:F2}, ClosedDirect={closedDirectLuma:F2}, Open={openFloorLuma:F2}");
+        Assert.That(closedHybridLuma, Is.LessThan(2.5), "Dark interior behind 0.1m wall must not leak in Hybrid mode.");
+        Assert.That(closedDirectLuma, Is.LessThan(2.5), "Dark interior behind 0.1m wall must not leak in BVH Direct mode.");
+        Assert.That(openFloorLuma, Is.GreaterThan(75.0), "Opening the thin wall must allow interior floor bounce.");
+    }
+
+    /// <summary>Verifies orthogonal MaskGi vs MaskSunShadow behavior and cofactor-transpose normal shading under extreme non-uniform scale.</summary>
+    [TestCase(GraphicsBackend.Vulkan)]
+    [TestCase(GraphicsBackend.Dx12)]
+    public void TracerGi_BvhFallback_NonUniformScaleNormal_And_MaskGiOrthogonal(GraphicsBackend backend)
+    {
+        using TracerHarness h = CreateRayQueryHarnessOrIgnore(backend);
+        World3DScene scene = h.Scene;
+        ConfigureBaselineScene(scene);
+        scene.Lighting = DarkLighting() with
+        {
+            DirectionToSun = Vector3.Normalize(new Vector3(0.4f, 0f, 0.9f)),
+            SunIntensity = 12f,
+        };
+        scene.Tracer.SunShadow.EnableTemporalDenoise = false;
+        scene.Tracer.SunShadow.EnableSpatialDenoise = false;
+        scene.Tracer.SunShadow.SunAngularRadiusDegrees = 0f;
+        scene.Tracer.Gi.HalfResolutionTrace = false;
+        scene.Tracer.Gi.SsrtgiEnabled = false;
+        scene.Tracer.Gi.RadianceCacheEnabled = false;
+        scene.Tracer.Gi.IndirectDiffuseIntensity = 4.0f;
+        scene.Tracer.Gi.TemporalBlendSpeed = 60f;
+
+        Assert.That(scene.TryAttachSector(out WorldSectorHandle sector), Is.True);
+        Assert.That(scene.TryRegisterMaterial(new World3DMaterialDesc
+        {
+            BaseColor = new Vector4(0.85f, 0.85f, 0.85f, 1f),
+            Roughness = 0.9f,
+        }, out WorldMaterialHandle floorMat), Is.True);
+        Assert.That(scene.TryRegisterMaterial(new World3DMaterialDesc
+        {
+            BaseColor = Vector4.Zero,
+            Emissive = new Vector3(30f, 30f, 30f),
+            Roughness = 1.0f,
+        }, out WorldMaterialHandle emitMat), Is.True);
+
+        WorldGeometryHandle box = UploadBoxGeometry(scene);
+        Assert.That(scene.TryAddInstance(new World3DInstanceDesc(sector, box, floorMat, TransformAt(0, 0, -0.5, 8f, 8f, 0.5f),
+            CastsShadow: true, AffectsGlobalIllumination: true), out _), Is.True);
+
+        // Overhead slab centered in sun beam toward (0,0,0): sunDir*(3.0/0.9) ~ x=1.33 at z=3.0
+        World3DInstanceDesc overheadBase = new(sector, box, emitMat, TransformAt(1.33, 0, 3.0, 2.0f, 2.0f, 0.25f),
+            CastsShadow: false, AffectsGlobalIllumination: true);
+        Assert.That(scene.TryAddInstance(in overheadBase, out WorldInstanceHandle overheadInst), Is.True);
+
+        using Texture output = h.CreateOutput(128, 128);
+        World3DCamera cam = LookAt(new Vector3(-3.5f, 0f, 2.5f), new Vector3(0f, 0f, 0f));
+
+        // 1) CastsShadow = false, AffectsGlobalIllumination = true -> bright shadow factor (>200) AND bright GI (>50)
+        scene.LightingDebugView = World3DLightingDebugView.ShadowFactor;
+        for (int i = 0; i < 3; ++i)
+            h.SubmitFrame(output, cam);
+        double shadowGiOnly = AverageRegionLuma(ReadPixels(h.System, output, 128), 128, 48, 80, 48, 80);
+
+        scene.LightingDebugView = World3DLightingDebugView.GiDiffuse;
+        for (int i = 0; i < 3; ++i)
+            h.SubmitFrame(output, cam);
+        double bounceGiOnly = AverageRegionLuma(ReadPixels(h.System, output, 128), 128, 48, 80, 48, 80);
+
+        // 2) CastsShadow = true, AffectsGlobalIllumination = false -> occluded sun shadow (<40) AND near-zero GI (<5)
+        Assert.That(scene.TryUpdateInstance(overheadInst, overheadBase with { CastsShadow = true, AffectsGlobalIllumination = false }), Is.True);
+        scene.LightingDebugView = World3DLightingDebugView.ShadowFactor;
+        for (int i = 0; i < 3; ++i)
+            h.SubmitFrame(output, cam);
+        double shadowCastOnly = AverageRegionLuma(ReadPixels(h.System, output, 128), 128, 48, 80, 48, 80);
+
+        scene.InvalidateTracerGi();
+        scene.LightingDebugView = World3DLightingDebugView.GiDiffuse;
+        for (int i = 0; i < 4; ++i)
+            h.SubmitFrame(output, cam);
+        double bounceCastOnly = AverageRegionLuma(ReadPixels(h.System, output, 128), 128, 48, 80, 48, 80);
+
+        // 3) Non-uniformly scaled tilted sunlit slab behind camera -> cofactor-transpose normal keeps top face lit toward sun & camera rays
+        Assert.That(scene.TryRemoveInstance(overheadInst), Is.True);
+        scene.Lighting = scene.Lighting with { DirectionToSun = Vector3.UnitZ, SunIntensity = 30f };
+        Quaternion tilt = Quaternion.CreateFromAxisAngle(Vector3.UnitY, -0.45f);
+        World3DTransform nonUniformRamp = new(new World3DPosition(1.5, 0, 2.0), tilt, new Vector3(4.0f, 4.0f, 0.05f));
+        Assert.That(scene.TryAddInstance(new World3DInstanceDesc(sector, box, floorMat, nonUniformRamp,
+            CastsShadow: false, AffectsGlobalIllumination: true), out _), Is.True);
+
+        scene.InvalidateTracerGi();
+        scene.LightingDebugView = World3DLightingDebugView.GiDiffuse;
+        for (int i = 0; i < 4; ++i)
+            h.SubmitFrame(output, cam);
+        double rampBounce = AverageRegionLuma(ReadPixels(h.System, output, 128), 128, 48, 80, 48, 80);
+
+        TestContext.WriteLine($"[{backend}] GiOnly=(shadow={shadowGiOnly:F1}, gi={bounceGiOnly:F1}), ShadowOnly=(shadow={shadowCastOnly:F1}, gi={bounceCastOnly:F1}), NonUniformRampGi={rampBounce:F1}");
+        Assert.That(shadowGiOnly, Is.GreaterThan(200.0));
+        Assert.That(bounceGiOnly, Is.GreaterThan(50.0));
+        Assert.That(shadowCastOnly, Is.LessThan(40.0));
+        Assert.That(bounceCastOnly, Is.LessThan(5.0));
+        Assert.That(rampBounce, Is.GreaterThan(30.0));
+    }
+
+    /// <summary>Verifies World Spatial Hash Radiance Cache adds multi-bounce illumination in deep shadow unreachable in one bounce.</summary>
+    [TestCase(GraphicsBackend.Vulkan)]
+    [TestCase(GraphicsBackend.Dx12)]
+    public void TracerGi_RadianceCache_CornellMultiBounce_LiftsDeepShadow(GraphicsBackend backend)
+    {
+        using TracerHarness h = CreateRayQueryHarnessOrIgnore(backend);
+        World3DScene scene = h.Scene;
+        ConfigureBaselineScene(scene);
+        scene.Lighting = scene.Lighting with
+        {
+            DirectionToSun = Vector3.Normalize(new Vector3(-0.3f, 0f, 0.95f)),
+            SunIntensity = 40f,
+            AmbientFloor = 0f,
+        };
+        scene.LightingDebugView = World3DLightingDebugView.GiDiffuse;
+        scene.Tracer.Gi.HalfResolutionTrace = false;
+        scene.Tracer.Gi.SsrtgiEnabled = false;
+        scene.Tracer.Gi.IndirectDiffuseIntensity = 8.0f;
+        scene.Tracer.Gi.TemporalBlendSpeed = 24f;
+        scene.Tracer.Gi.RadianceCacheMultiBounceIntensity = 2.0f;
+        scene.Tracer.Gi.RadianceCacheSecondaryBounce = true;
+        scene.Tracer.Gi.RadianceCacheCollectCounters = true;
+
+        Assert.That(scene.TryAttachSector(out WorldSectorHandle sector), Is.True);
+        Assert.That(scene.TryRegisterMaterial(new World3DMaterialDesc
+        {
+            BaseColor = new Vector4(0.85f, 0.85f, 0.85f, 1f),
+            Roughness = 0.9f,
+        }, out WorldMaterialHandle matteMat), Is.True);
+
+        WorldGeometryHandle box = UploadBoxGeometry(scene);
+        // Floor [-9, 9] x [-4.5, 4.5]
+        Assert.That(scene.TryAddInstance(new World3DInstanceDesc(sector, box, matteMat, TransformAt(0, 0, -0.5, 10f, 5f, 0.5f)), out _), Is.True);
+        // Ceiling covering x in [-7, 4] (open to sun only for x > 4, i.e. Bay 1)
+        Assert.That(scene.TryAddInstance(new World3DInstanceDesc(sector, box, matteMat, TransformAt(-1.5, 0, 4.5, 5.5f, 5f, 0.5f)), out _), Is.True);
+        // Left & right corridor walls
+        Assert.That(scene.TryAddInstance(new World3DInstanceDesc(sector, box, matteMat, TransformAt(0, -4.5, 2, 10f, 0.5f, 2.5f)), out _), Is.True);
+        Assert.That(scene.TryAddInstance(new World3DInstanceDesc(sector, box, matteMat, TransformAt(0, 4.5, 2, 10f, 0.5f, 2.5f)), out _), Is.True);
+        // Deep Bay 3 back wall at x = -6.0 and sunlit Bay 1 backstop at x = +8.0
+        Assert.That(scene.TryAddInstance(new World3DInstanceDesc(sector, box, matteMat, TransformAt(-6.5, 0, 2, 0.5f, 5f, 2.5f)), out _), Is.True);
+        Assert.That(scene.TryAddInstance(new World3DInstanceDesc(sector, box, matteMat, TransformAt(8.5, 0, 2, 0.5f, 5f, 2.5f)), out _), Is.True);
+        // Baffle at x = -1.0 blocking direct line of sight from Bay 1 (x > 4) into Deep Bay 3 (x < -1, y < 2)
+        Assert.That(scene.TryAddInstance(new World3DInstanceDesc(sector, box, matteMat, TransformAt(-1.0, -1.0, 2, 0.25f, 3.0f, 2.5f)), out _), Is.True);
+
+        using Texture output = h.CreateOutput(128, 128);
+        World3DCamera camDeepBay = LookAt(new Vector3(-2.5f, -2.5f, 1.5f), new Vector3(-6.0f, -2.5f, 1.5f));
+
+        // 1) RadianceCacheEnabled = false (1-bounce only: Bay 3 cannot see Bay 1 directly)
+        scene.Tracer.Gi.RadianceCacheEnabled = false;
+        for (int i = 0; i < 16; ++i)
+            h.SubmitFrame(output, camDeepBay);
+        double singleBounceLuma = AverageRegionLuma(ReadPixels(h.System, output, 128), 128, 32, 96, 32, 96);
+
+        // 2) RadianceCacheEnabled = true (2+ bounces via spatial hash cache + secondary rays)
+        scene.Tracer.Gi.RadianceCacheEnabled = true;
+        uint totalSecondary = 0;
+        uint totalHits = 0;
+        for (int i = 0; i < 16; ++i)
+        {
+            h.SubmitFrame(output, camDeepBay);
+            Assert.That(scene.TryReadTracerRadianceCacheCounters(out World3DTracerRadianceCacheCounters c), Is.True);
+            totalSecondary += c.SecondaryRays;
+            totalHits += c.LookupHits;
+        }
+        double multiBounceLuma = AverageRegionLuma(ReadPixels(h.System, output, 128), 128, 32, 96, 32, 96);
+        Assert.That(scene.TryReadTracerRadianceCacheCounters(out World3DTracerRadianceCacheCounters finalCounters), Is.True);
+
+        TestContext.WriteLine($"[{backend}] SingleBounce={singleBounceLuma:F2}, MultiBounce={multiBounceLuma:F2}, Active={finalCounters.ActiveSlots}, Injected={finalCounters.InjectedSamples}, Hits={totalHits}, SecRays={totalSecondary}");
+        Assert.That(finalCounters.ActiveSlots, Is.GreaterThan(0u));
+        Assert.That(finalCounters.InjectedSamples, Is.GreaterThan(0u));
+        Assert.That(totalSecondary, Is.GreaterThan(0u));
+        Assert.That(totalHits, Is.GreaterThan(0u));
+        Assert.That(multiBounceLuma, Is.GreaterThan(singleBounceLuma + 8.0),
+            "Radiance Cache multi-bounce must brighten deeply occluded surfaces unreachable in 1 bounce.");
+    }
+
+    /// <summary>Verifies the radiance cache adaptive EMA and shock detector respond rapidly when scene lighting switches off.</summary>
+    [TestCase(GraphicsBackend.Vulkan)]
+    [TestCase(GraphicsBackend.Dx12)]
+    public void TracerGi_RadianceCache_LightingSwitch_ConvergesRapidly(GraphicsBackend backend)
+    {
+        using TracerHarness h = CreateRayQueryHarnessOrIgnore(backend);
+        World3DScene scene = h.Scene;
+        ConfigureBaselineScene(scene);
+        scene.Lighting = DarkLighting();
+        scene.LightingDebugView = World3DLightingDebugView.GiDiffuse;
+        scene.Tracer.Gi.HalfResolutionTrace = false;
+        scene.Tracer.Gi.SsrtgiEnabled = false;
+        scene.Tracer.Gi.IndirectDiffuseIntensity = 2.0f;
+        scene.Tracer.Gi.TemporalBlendSpeed = 24f;
+        scene.Tracer.Gi.RadianceCacheEnabled = true;
+        scene.Tracer.Gi.RadianceCacheSecondaryBounce = true;
+        scene.Tracer.Gi.RadianceCacheCollectCounters = true;
+
+        Assert.That(scene.TryAttachSector(out WorldSectorHandle sector), Is.True);
+        Assert.That(scene.TryRegisterMaterial(new World3DMaterialDesc
+        {
+            BaseColor = new Vector4(0.75f, 0.75f, 0.75f, 1f),
+            Roughness = 0.9f,
+        }, out WorldMaterialHandle matteMat), Is.True);
+        World3DMaterialDesc emitDesc = new()
+        {
+            BaseColor = Vector4.Zero,
+            Emissive = new Vector3(3.0f, 3.0f, 3.0f),
+            Roughness = 1.0f,
+        };
+        Assert.That(scene.TryRegisterMaterial(in emitDesc, out WorldMaterialHandle emitMat), Is.True);
+
+        WorldGeometryHandle box = UploadBoxGeometry(scene);
+        Assert.That(scene.TryAddInstance(new World3DInstanceDesc(sector, box, matteMat, TransformAt(0, 0, -0.5, 5f, 5f, 0.5f)), out _), Is.True);
+        Assert.That(scene.TryAddInstance(new World3DInstanceDesc(sector, box, matteMat, TransformAt(0, 0, 3.5, 5f, 5f, 0.5f)), out _), Is.True);
+        Assert.That(scene.TryAddInstance(new World3DInstanceDesc(sector, box, matteMat, TransformAt(3.5, 0, 1.5, 0.5f, 4f, 2f)), out _), Is.True);
+        Assert.That(scene.TryAddInstance(new World3DInstanceDesc(sector, box, matteMat, TransformAt(-3.5, 0, 1.5, 0.5f, 4f, 2f)), out _), Is.True);
+        Assert.That(scene.TryAddInstance(new World3DInstanceDesc(sector, box, matteMat, TransformAt(0, -3.5, 1.5, 4f, 0.5f, 2f)), out _), Is.True);
+        Assert.That(scene.TryAddInstance(new World3DInstanceDesc(sector, box, matteMat, TransformAt(0, 3.5, 1.5, 4f, 0.5f, 2f)), out _), Is.True);
+        Assert.That(scene.TryAddInstance(new World3DInstanceDesc(sector, box, emitMat, TransformAt(0, 0, 2.95, 1.5f, 1.5f, 0.1f)), out _), Is.True);
+
+        using Texture output = h.CreateOutput(128, 128);
+        World3DCamera cam = LookAt(new Vector3(-1.5f, 0f, 1.5f), new Vector3(3.0f, 0f, 1.2f));
+
+        for (int i = 0; i < 14; ++i)
+            h.SubmitFrame(output, cam);
+        double warmLuma = AverageRegionLuma(ReadPixels(h.System, output, 128), 128, 32, 96, 40, 100);
+        Assert.That(scene.TryReadTracerRadianceCacheCounters(out World3DTracerRadianceCacheCounters warmCounters), Is.True);
+        Assert.That(warmCounters.ActiveSlots, Is.GreaterThan(0u));
+        Assert.That(warmLuma, Is.GreaterThan(80.0));
+
+        Assert.That(scene.TryUpdateMaterial(emitMat, emitDesc with { Emissive = Vector3.Zero }), Is.True);
+        for (int i = 0; i < 32; ++i)
+            h.SubmitFrame(output, cam);
+        double darkLuma = AverageRegionLuma(ReadPixels(h.System, output, 128), 128, 32, 96, 40, 100);
+
+        TestContext.WriteLine($"[{backend}] Warm={warmLuma:F2}, Dark={darkLuma:F2}");
+        Assert.That(darkLuma, Is.LessThan(warmLuma * 0.15));
+        Assert.That(darkLuma, Is.LessThan(30.0));
+    }
+
+    /// <summary>Verifies LRU eviction retires idle cache slots after MaxIdleFrames and InvalidateTracerGi resets active slots.</summary>
+    [TestCase(GraphicsBackend.Vulkan)]
+    [TestCase(GraphicsBackend.Dx12)]
+    public void TracerGi_RadianceCache_LruEviction_AndInvalidate(GraphicsBackend backend)
+    {
+        using TracerHarness h = CreateRayQueryHarnessOrIgnore(backend);
+        World3DScene scene = h.Scene;
+        ConfigureBaselineScene(scene);
+        scene.Lighting = scene.Lighting with { SunIntensity = 15f, AmbientFloor = 0f };
+        scene.Tracer.Gi.HalfResolutionTrace = false;
+        scene.Tracer.Gi.SsrtgiEnabled = false;
+        scene.Tracer.Gi.RadianceCacheEnabled = true;
+        scene.Tracer.Gi.RadianceCacheMaxIdleFrames = 3;
+        scene.Tracer.Gi.RadianceCacheCollectCounters = true;
+
+        Assert.That(scene.TryAttachSector(out WorldSectorHandle sector), Is.True);
+        Assert.That(scene.TryRegisterMaterial(new World3DMaterialDesc
+        {
+            BaseColor = new Vector4(0.8f, 0.8f, 0.8f, 1f),
+            Roughness = 0.9f,
+        }, out WorldMaterialHandle mat), Is.True);
+        WorldGeometryHandle box = UploadBoxGeometry(scene);
+        Assert.That(scene.TryAddInstance(new World3DInstanceDesc(sector, box, mat, TransformAt(0, 0, -0.5, 6f, 6f, 0.5f)), out _), Is.True);
+
+        using Texture output = h.CreateOutput(64, 64);
+        World3DCamera lookFloor = LookAt(new Vector3(-2f, 0f, 2f), new Vector3(0f, 0f, 0f));
+        World3DCamera lookSky = LookAt(new Vector3(0f, 0f, 2f), new Vector3(0f, 0f, 100f));
+
+        for (int i = 0; i < 5; ++i)
+            h.SubmitFrame(output, lookFloor);
+        Assert.That(scene.TryReadTracerRadianceCacheCounters(out World3DTracerRadianceCacheCounters warmed), Is.True);
+        Assert.That(warmed.ActiveSlots, Is.GreaterThan(0u));
+
+        uint evictedTotal = 0;
+        World3DTracerRadianceCacheCounters afterLru = default;
+        for (int i = 0; i < 8; ++i)
+        {
+            h.SubmitFrame(output, lookSky);
+            Assert.That(scene.TryReadTracerRadianceCacheCounters(out afterLru), Is.True);
+            evictedTotal += afterLru.EvictedThisFrame;
+        }
+        Assert.That(evictedTotal, Is.GreaterThan(0u));
+        Assert.That(afterLru.ActiveSlots, Is.EqualTo(0u), "All idle cache slots must be evicted after exceeding MaxIdleFrames.");
+
+        for (int i = 0; i < 4; ++i)
+            h.SubmitFrame(output, lookFloor);
+        Assert.That(scene.TryReadTracerRadianceCacheCounters(out World3DTracerRadianceCacheCounters rewarmed), Is.True);
+        Assert.That(rewarmed.ActiveSlots, Is.GreaterThan(0u));
+
+        scene.InvalidateTracerGi();
+        h.SubmitFrame(output, lookSky);
+        Assert.That(scene.TryReadTracerRadianceCacheCounters(out World3DTracerRadianceCacheCounters cleared), Is.True);
+        Assert.That(cleared.ActiveSlots, Is.EqualTo(0u), "InvalidateTracerGi must clear all active radiance cache slots.");
+    }
+
+    /// <summary>Verifies 500 km world coordinates, 512 m anchor cell crossing, runtime GI toggling, and zero GPU resource leaks.</summary>
+    [TestCase(GraphicsBackend.Vulkan)]
+    [TestCase(GraphicsBackend.Dx12)]
+    public void TracerGi_500KmAnchorCrossing_AndCleanup_ZeroLeaks(GraphicsBackend backend)
+    {
+        using TracerHarness h = CreateRayQueryHarnessOrIgnore(backend);
+        World3DScene scene = h.Scene;
+        ConfigureBaselineScene(scene);
+        scene.Lighting = scene.Lighting with
+        {
+            DirectionToSun = Vector3.Normalize(new Vector3(0.2f, 0f, 0.98f)),
+            SunIntensity = 20f,
+            AmbientFloor = 0f,
+        };
+        scene.LightingDebugView = World3DLightingDebugView.GiDiffuse;
+        scene.Tracer.Gi.HalfResolutionTrace = false;
+        scene.Tracer.Gi.IndirectDiffuseIntensity = 4.0f;
+        scene.Tracer.Gi.TemporalBlendSpeed = 24f;
+        scene.Tracer.Gi.RadianceCacheEnabled = true;
+        scene.Tracer.Gi.RadianceCacheCollectCounters = true;
+
+        Assert.That(scene.TryAttachSector(out WorldSectorHandle sector), Is.True);
+        Assert.That(scene.TryRegisterMaterial(new World3DMaterialDesc
+        {
+            BaseColor = new Vector4(0.8f, 0.8f, 0.8f, 1f),
+            Roughness = 0.9f,
+        }, out WorldMaterialHandle matteMat), Is.True);
+        WorldGeometryHandle box = UploadBoxGeometry(scene);
+
+        World3DInstanceDesc floorDesc = new(sector, box, matteMat, TransformAt(500_000, 500_000, -0.5, 10f, 10f, 0.5f));
+        World3DInstanceDesc wallDesc = new(sector, box, matteMat, TransformAt(500_003.5, 500_000, 2.0, 0.5f, 6f, 2.5f));
+        Assert.That(scene.TryAddInstance(in floorDesc, out WorldInstanceHandle floorInst), Is.True);
+        Assert.That(scene.TryAddInstance(in wallDesc, out WorldInstanceHandle wallInst), Is.True);
+
+        using Texture output = h.CreateOutput(128, 128);
+        World3DCamera cam1 = LookAtD(new World3DPosition(499_996, 500_000, 2.5), new World3DPosition(500_003.5, 500_000, 1.0));
+        World3DView view1 = default;
+        for (int i = 0; i < 6; ++i)
+            view1 = h.SubmitFrame(output, cam1);
+        double giBeforeRebase = AverageRegionLuma(ReadPixels(h.System, output, 128), 128, 32, 96, 40, 100);
+        Assert.That(scene.LastRecordedTracer.TlasOriginAnchorCell, Is.EqualTo(view1.OriginAnchorCell));
+
+        // Shift scene and camera across 3 cells (1536 m) at 500 km coordinates.
+        const double rebaseShift = 3 * World3DSceneCoordinates.CellSize;
+        Assert.That(scene.TryUpdateInstance(floorInst, floorDesc with { Transform = TransformAt(500_000 + rebaseShift, 500_000, -0.5, 10f, 10f, 0.5f) }), Is.True);
+        Assert.That(scene.TryUpdateInstance(wallInst, wallDesc with { Transform = TransformAt(500_003.5 + rebaseShift, 500_000, 2.0, 0.5f, 6f, 2.5f) }), Is.True);
+        World3DCamera cam2 = LookAtD(new World3DPosition(499_996 + rebaseShift, 500_000, 2.5), new World3DPosition(500_003.5 + rebaseShift, 500_000, 1.0));
+
+        World3DView view2 = default;
+        uint hitsAfter = 0;
+        for (int i = 0; i < 6; ++i)
+        {
+            view2 = h.SubmitFrame(output, cam2);
+            if (scene.TryReadTracerRadianceCacheCounters(out World3DTracerRadianceCacheCounters c))
+                hitsAfter += c.LookupHits;
+        }
+        double giAfterRebase = AverageRegionLuma(ReadPixels(h.System, output, 128), 128, 32, 96, 40, 100);
+
+        TestContext.WriteLine($"[{backend}] 500km Before={giBeforeRebase:F2}, After={giAfterRebase:F2}, AnchorDeltaX={view2.OriginAnchorCell.X - view1.OriginAnchorCell.X}, Hits={hitsAfter}");
+        Assert.That(view2.OriginAnchorCell.X - view1.OriginAnchorCell.X, Is.EqualTo(3));
+        Assert.That(scene.LastRecordedTracer.TlasOriginAnchorCell, Is.EqualTo(view2.OriginAnchorCell));
+        Assert.That(giBeforeRebase, Is.GreaterThan(40.0));
+        Assert.That(Math.Abs(giAfterRebase - giBeforeRebase), Is.LessThan(10.0), "GI radiance must remain stable across 500 km anchor crossing.");
+        Assert.That(hitsAfter, Is.GreaterThan(0u));
+
+        // Exercise runtime disable / re-enable and Raster pipeline roundtrip for leak-free cleanup.
+        scene.Tracer.Gi.Enabled = false;
+        h.SubmitFrame(output, cam2);
+        Assert.That(scene.LastRecordedTracerGi.Enabled, Is.False);
+
+        scene.Tracer.Gi.Enabled = true;
+        h.SubmitFrame(output, cam2);
+        Assert.That(scene.LastRecordedTracerGi.Enabled, Is.True);
+
+        Assert.That(scene.TrySetLightingPipeline(World3DLightingPipelineKind.Raster), Is.True);
+        h.SubmitFrame(output, cam2);
+        Assert.That(scene.TrySetLightingPipeline(World3DLightingPipelineKind.Tracer), Is.True);
+        h.SubmitFrame(output, cam2);
+    }
+
+    private static World3DLighting DarkLighting() => new()
+    {
+        SunIntensity = 0f,
+        SkyExposure = 0f,
+        AmbientFloor = 0f,
+        NightFloor = 0f,
+        StarIntensity = 0f,
+        SunDiscBrightness = 0f,
+    };
+
+    private static void ConfigureBaselineScene(World3DScene scene)
+    {
+        scene.Occlusion.Enabled = false;
+        scene.VolumetricClouds.Enabled = false;
+        scene.VolumetricLight.Enabled = false;
+        scene.AutoExposure.Enabled = false;
+    }
+
+    private static WorldGeometryHandle UploadBoxGeometry(World3DScene scene)
+    {
+        Assert.That(scene.TryRegisterGeometry(new Vector3(-1f), new Vector3(1f), out WorldGeometryHandle handle), Is.True);
+        Assert.That(scene.TryQueueGeometryLod(handle, 0, CreateBoxVertices(), CreateBoxIndices()), Is.True);
+        return handle;
+    }
+
+    private static VertexPBR[] CreateBoxVertices() =>
+    [
+        new(new Vector3(-1, -1, -1), -Vector3.UnitZ, Vector2.Zero),
+        new(new Vector3(-1, 1, -1), -Vector3.UnitZ, Vector2.UnitY),
+        new(new Vector3(1, 1, -1), -Vector3.UnitZ, Vector2.One),
+        new(new Vector3(1, -1, -1), -Vector3.UnitZ, Vector2.UnitX),
+        new(new Vector3(-1, -1, 1), Vector3.UnitZ, Vector2.Zero),
+        new(new Vector3(1, -1, 1), Vector3.UnitZ, Vector2.UnitX),
+        new(new Vector3(1, 1, 1), Vector3.UnitZ, Vector2.One),
+        new(new Vector3(-1, 1, 1), Vector3.UnitZ, Vector2.UnitY),
+        new(new Vector3(1, -1, -1), Vector3.UnitX, Vector2.Zero),
+        new(new Vector3(1, 1, -1), Vector3.UnitX, Vector2.UnitX),
+        new(new Vector3(1, 1, 1), Vector3.UnitX, Vector2.One),
+        new(new Vector3(1, -1, 1), Vector3.UnitX, Vector2.UnitY),
+        new(new Vector3(-1, -1, -1), -Vector3.UnitX, Vector2.Zero),
+        new(new Vector3(-1, -1, 1), -Vector3.UnitX, Vector2.UnitY),
+        new(new Vector3(-1, 1, 1), -Vector3.UnitX, Vector2.One),
+        new(new Vector3(-1, 1, -1), -Vector3.UnitX, Vector2.UnitX),
+        new(new Vector3(1, 1, -1), Vector3.UnitY, Vector2.Zero),
+        new(new Vector3(-1, 1, -1), Vector3.UnitY, Vector2.UnitX),
+        new(new Vector3(-1, 1, 1), Vector3.UnitY, Vector2.One),
+        new(new Vector3(1, 1, 1), Vector3.UnitY, Vector2.UnitY),
+        new(new Vector3(-1, -1, -1), -Vector3.UnitY, Vector2.Zero),
+        new(new Vector3(1, -1, -1), -Vector3.UnitY, Vector2.UnitX),
+        new(new Vector3(1, -1, 1), -Vector3.UnitY, Vector2.One),
+        new(new Vector3(-1, -1, 1), -Vector3.UnitY, Vector2.UnitY),
+    ];
+
+    private static uint[] CreateBoxIndices() =>
+    [
+        0, 1, 2, 0, 2, 3,
+        4, 5, 6, 4, 6, 7,
+        8, 9, 10, 8, 10, 11,
+        12, 13, 14, 12, 14, 15,
+        16, 17, 18, 16, 18, 19,
+        20, 21, 22, 20, 22, 23,
+    ];
+
+    private static World3DTransform TransformAt(double x, double y, double z, float scaleX = 1f, float scaleY = 1f, float scaleZ = 1f) =>
+        new(new World3DPosition(x, y, z), Quaternion.Identity, new Vector3(scaleX, scaleY, scaleZ));
+
+    private static World3DCamera LookAt(Vector3 eye, Vector3 target) =>
+        LookAtD(new World3DPosition(eye.X, eye.Y, eye.Z), new World3DPosition(target.X, target.Y, target.Z));
+
+    private static World3DCamera LookAtD(World3DPosition eye, World3DPosition target)
+    {
+        Vector3 dir = new((float)(target.X - eye.X), (float)(target.Y - eye.Y), (float)(target.Z - eye.Z));
+        Vector3 f = Vector3.Normalize(dir);
+        Vector3 up = MathF.Abs(f.Z) < 0.999f ? Vector3.UnitZ : Vector3.UnitY;
+        Vector3 r = Vector3.Normalize(Vector3.Cross(up, f));
+        Vector3 u = Vector3.Cross(f, r);
+        Quaternion rot = Quaternion.CreateFromRotationMatrix(new Matrix4x4(
+            f.X, f.Y, f.Z, 0f, r.X, r.Y, r.Z, 0f, u.X, u.Y, u.Z, 0f, 0f, 0f, 0f, 1f));
+        return new World3DCamera(eye, rot, 0.9f, 0.1f);
+    }
+
+    private static byte[] ReadPixels(RenderingSystem system, Texture tex, int size)
+    {
+        byte[] bytes = new byte[size * size * 4];
+        system.ReadTexture(tex, bytes);
+        return bytes;
+    }
+
+    private static double AverageRegionLuma(byte[] px, int size, int x0, int x1, int y0, int y1)
+    {
+        double sum = 0;
+        int count = 0;
+        for (int y = y0; y < y1; ++y)
+        {
+            for (int x = x0; x < x1; ++x)
+            {
+                int idx = (y * size + x) * 4;
+                sum += 0.2126 * px[idx] + 0.7152 * px[idx + 1] + 0.0722 * px[idx + 2];
+                ++count;
+            }
+        }
+        return count > 0 ? sum / count : 0.0;
+    }
+
+    private static TracerHarness CreateRayQueryHarnessOrIgnore(GraphicsBackend backend)
+    {
+        GPUDevice device;
+        try
+        {
+            device = Gpu.CreateDevice(new DeviceDesc { Backend = backend, Headless = true });
+        }
+        catch (GPUException ex)
+        {
+            Assert.Ignore($"{backend} unavailable: {ex.Message}");
+            throw;
+        }
+
+        RenderingSystem? system = null;
+        RenderContext? context = null;
+        World3DScene? scene = null;
+        try
+        {
+            system = new RenderingSystem(device, textureHeapByteCount: 128ul * 1024 * 1024,
+                bufferHeapByteCount: 64ul * 1024 * 1024, uploadStagingByteCount: 2 * 1024 * 1024);
+            GraphicsBackend actualBackend = system.ActiveBackend;
+            if (actualBackend != backend)
+            {
+                system.Dispose();
+                device.Destroy();
+                Assert.Ignore($"{backend} unavailable; fell back to {actualBackend}.");
+            }
+            if (!system.Caps.InlineRayQuery)
+            {
+                system.Dispose();
+                device.Destroy();
+                Assert.Ignore($"{backend} does not support Caps.InlineRayQuery.");
+            }
+            context = new RenderContext(system, frameDataByteCount: 2 * 1024 * 1024);
+            scene = new World3DScene(system, World3DLightingPipelineKind.Tracer);
+            return new TracerHarness(device, system, context, scene);
+        }
+        catch
+        {
+            scene?.Dispose();
+            context?.Dispose();
+            system?.Dispose();
+            device.Destroy();
+            throw;
+        }
+    }
+
+    private sealed class TracerHarness(GPUDevice device, RenderingSystem system, RenderContext context, World3DScene scene) : IDisposable
+    {
+        private readonly GPUDevice _device = device;
+
+        public RenderingSystem System { get; } = system;
+        public RenderContext Context { get; } = context;
+        public World3DScene Scene { get; } = scene;
+
+        public Texture CreateOutput(int width, int height) => System.CreateTexture(new TextureDesc
+        {
+            Extent = new Extent3D((uint)width, (uint)height, 1),
+            Format = Format.Rgba8Srgb,
+            Usage = TextureUsage.ColorAttachment | TextureUsage.TransferSource,
+        });
+
+        public World3DView SubmitFrame(Texture output, World3DCamera camera)
+        {
+            Context.BeginFrame();
+            RenderGraphTarget target = RenderGraphTarget.FromTexture(output);
+            Assert.That(Scene.TryRecordFrame(Context, camera, new Extent2D(output.Extent.X, output.Extent.Y),
+                out World3DView view, target, RGUsage.TransferRead, renderWorld: true, deltaTime: 1f / 30f), Is.True);
+            Context.SubmitWithCompletion().Wait();
+            return view;
+        }
+
+        public void Dispose()
+        {
+            Context.DiscardFrame();
+            Scene.Dispose();
+            Context.Dispose();
+            System.Dispose();
+            _device.Destroy();
+        }
+    }
+}

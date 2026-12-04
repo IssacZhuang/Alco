@@ -9,12 +9,14 @@ public sealed partial class World3DScene
     {
         private readonly World3DScene _scene;
         private readonly Shader _deferredLightingShader;
+        private readonly SharedGiController _sharedGi;
         private ulong _shadowSceneRevision = 1;
         private int _dynamicGiInstanceCount;
 
         public RasterLightingPipeline(World3DScene scene)
         {
             _scene = scene;
+            _sharedGi = new SharedGiController(scene);
             ShaderSystem shaders = scene._system.Shaders;
 
             const string lightingModule = "World3DDeferredLighting";
@@ -184,8 +186,8 @@ public sealed partial class World3DScene
             if (_frameShadowArrayRG.IsValid) pass.Read(_frameShadowArrayRG, RGUsage.PixelRead);
             if (_frameShadowMinMaxRG.IsValid) pass.Read(_frameShadowMinMaxRG, RGUsage.PixelRead);
             if (_frameFarHeightRG.IsValid) pass.Read(_frameFarHeightRG, RGUsage.PixelRead);
-            if (_recordedRasterGiEnabled && _frameGiOutputDiffuseRG.IsValid)
-                pass.Read(_frameGiOutputDiffuseRG, RGUsage.PixelRead);
+            if (_sharedGi.Enabled && _sharedGi.FrameOutputDiffuseRG.IsValid)
+                pass.Read(_sharedGi.FrameOutputDiffuseRG, RGUsage.PixelRead);
         }
 
         public Tlas? GetActiveRayQueryScene(in RenderGraphContext context) => null;
@@ -195,14 +197,18 @@ public sealed partial class World3DScene
 
         public bool TryGetForwardIndirectDiffuse(in RenderGraphContext context, out GPUTextureId texture)
         {
-            if (_recordedRasterGiEnabled && _frameGiOutputDiffuseRG.IsValid)
+            if (_sharedGi.Enabled && _sharedGi.FrameOutputDiffuseRG.IsValid)
             {
-                texture = GPUTextureId.FromSampled(context.GetTexture(_frameGiOutputDiffuseRG));
+                texture = GPUTextureId.FromSampled(context.GetTexture(_sharedGi.FrameOutputDiffuseRG));
                 return true;
             }
             texture = GPUTextureId.Invalid;
             return false;
         }
+
+        public bool TryReadSsrtgiCoverage(out float screenWeight) => _sharedGi.TryReadCoverage(out screenWeight);
+
+        public bool TryReadSsrtgiWork(out World3DSsrtgiWork work) => _sharedGi.TryReadWork(out work);
 
         public void Dispose()
         {
@@ -211,6 +217,7 @@ public sealed partial class World3DScene
             DisposePointShadowResources();
             DisposeLocalLightClusters();
             DisposeLocalLightTelemetry();
+            _sharedGi.Dispose();
             DisposeRasterGi();
             DisposeSsr();
         }

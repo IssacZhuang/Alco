@@ -6,6 +6,7 @@ import SharedSampler;
 import World3DAtmosphere;
 import World3DSceneData;
 import World3DShadowSample;
+import World3DGiCommon;
 import World3DVoxelCommon;
 
 [GPURoot]
@@ -130,49 +131,16 @@ public void csMain(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex)
         return;
 
     uint maxRays = max(2u, min(root.MaxRaysPerCell, 8u));
-    uint lobeCount = min(maxRays, voxel_decode_lobe_count(cellFlags, maxRays));
-    float weight = rcp(float(lobeCount));
-
-    float3 n = shadingNormal;
-    float3 tangent = n.z > -0.9999 ? float3(1.0 - n.x * n.x / (1.0 + n.z), -n.x * n.y / (1.0 + n.z), -n.x)
-        : normalize(cross(float3(0.0, 1.0, 0.0), n));
-    float3 bitangent = cross(shadingNormal, tangent);
-    float2 screenPhase = voxel_diffuse_screen_phase(id.xy, frameIdx, bn);
-
-    float3 diffAccum = float3(0.0);
-    float3 sampledSky = float3(0.0);
-    float3 visibleSky = float3(0.0);
-    float2 secondMoment = float2(0.0);
-    const float3 luma = float3(0.2126, 0.7152, 0.0722);
-    float visAccum = 0.0;
-
+    uint lobeCount = min(maxRays, gi_decode_lobe_count(cellFlags, maxRays));
+    float2 screenPhase = gi_diffuse_screen_phase(id.xy, frameIdx, bn);
     uint baseSlot = (id.y * traceSize.x + id.x) * maxRays;
-    for (uint i = 0u; i < lobeCount; ++i)
-    {
-        uint2 res = gpu_load<uint2>(root.MissResults, baseSlot + i);
-        float3 tapRgb = voxel_rgb9e5_decode(res.x);
-        float tapA = float(res.y & 0xFFFFu) / 65535.0;
 
-        float3 dir = voxel_sample_diffuse_pair(i, lobeCount, screenPhase, shadingNormal, tangent, bitangent);
-        float3 env = voxel_evaluate_sky_fallback(dir, frame.SkyHorizonAndAmbientFloor.rgb,
-            frame.SkyZenithAndFrameIndex.rgb, frame.SkyHorizonAndAmbientFloor.a);
-
-        float2 evidence = float2(dot(tapRgb, luma), tapA);
-        secondMoment += evidence * evidence * weight;
-        sampledSky += env * weight;
-        visibleSky += env * (tapA * weight);
-        diffAccum += tapRgb * weight;
-        visAccum += tapA * weight;
-    }
-
-    float3 sky = world3d_diffuse_environment(shadingNormal.z, frame.SkyHorizonAndAmbientFloor.rgb,
-        frame.SkyZenithAndFrameIndex.rgb, frame.SkyHorizonAndAmbientFloor.a);
-    float2 meanEvidence = float2(dot(diffAccum, luma), visAccum);
-    float skyLuma = dot(sky, luma);
-    float variance = dot(max(0.0, secondMoment - meanEvidence * meanEvidence), float2(1.0, skyLuma * skyLuma));
-    diffAccum += sky * saturate(visibleSky / max(sampledSky, 1e-6));
-    float mean = max(dot(diffAccum, luma), 0.005);
-    float diffuseNoise = saturate(4.0 * variance / (float(lobeCount) * mean * mean));
+    float3 diffAccum;
+    float diffuseSkyVis;
+    float diffuseNoise;
+    gi_resolve_diffuse_lobes(root.MissResults, baseSlot, lobeCount, screenPhase, shadingNormal,
+        frame.SkyHorizonAndAmbientFloor.rgb, frame.SkyZenithAndFrameIndex.rgb, frame.SkyHorizonAndAmbientFloor.a,
+        diffAccum, diffuseSkyVis, diffuseNoise);
 
     RWTexture2D<float4> outDiff = gpu_texture<RWTexture2D<float4>>(root.OutDiffuseTex.index);
     RWTexture2D<float4> outSpec = gpu_texture<RWTexture2D<float4>>(root.OutSpecularTex.index);
@@ -195,7 +163,6 @@ public void csMain(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex)
         reflDir = normalize(reflDir - geomNormal * dot(reflDir, geomNormal) + geomNormal * 0.05);
     float roughness = clamp(material.y, 0.02, 1.0);
     float specTan = clamp(roughness * roughness * 1.4, 0.055, 0.75);
-    float diffuseSkyVis = saturate(visAccum);
     float4 specCone = voxel_trace_specular_cone(frame, root.Vol0, root.Vol1, root.Vol2, root.Vol3,
         diffuseOrigin + extraOriginBias, extraOriginBias, reflDir, roughness, specTan, localVoxelSize, maxTraceDist, diffuseSkyVis, 14u);
 

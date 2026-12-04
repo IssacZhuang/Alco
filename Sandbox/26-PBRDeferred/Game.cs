@@ -110,18 +110,33 @@ internal sealed class Game : GameEngine
             }
             scene.LocalLights.EnableOverflowTelemetry = options.LocalLightsMode.HasValue && GraphicsDevice.ActiveBackend != GraphicsBackend.NoGPU;
             scene.RasterGi.Enabled = options.GiEnabled;
+            scene.Tracer.Gi.Enabled = options.GiEnabled;
             if (options.HalfResolutionTrace is bool halfResolutionTrace)
+            {
                 scene.RasterGi.HalfResolutionTrace = halfResolutionTrace;
+                scene.Tracer.Gi.HalfResolutionTrace = halfResolutionTrace;
+            }
             if (options.Ssrtgi is SsrtgiMode mode)
             {
-                scene.RasterGi.SsrtgiEnabled = mode != SsrtgiMode.Off;
-                scene.RasterGi.SsrtgiOnly = mode == SsrtgiMode.Only;
+                bool ssrtgiEnabled = mode != SsrtgiMode.Off;
+                bool ssrtgiOnly = mode == SsrtgiMode.Only;
+                scene.RasterGi.SsrtgiEnabled = ssrtgiEnabled;
+                scene.RasterGi.SsrtgiOnly = ssrtgiOnly;
+                scene.Tracer.Gi.SsrtgiEnabled = ssrtgiEnabled;
+                scene.Tracer.Gi.SsrtgiOnly = ssrtgiOnly;
             }
             if (options.SsrtgiReference)
+            {
                 scene.RasterGi.SsrtgiReference = true;
+                scene.Tracer.Gi.SsrtgiReference = true;
+            }
             scene.RasterGi.SsrtgiWorkDiagnostics = options.SsrtgiWork;
+            scene.Tracer.Gi.SsrtgiWorkDiagnostics = options.SsrtgiWork;
             if (options.SsrtgiRange is float range)
+            {
                 scene.RasterGi.SsrtgiMaxDistanceMeters = range;
+                scene.Tracer.Gi.SsrtgiMaxDistanceMeters = range;
+            }
             scene.VolumetricClouds.Enabled = options.CloudsEnabled;
             scene.VolumetricLight.Enabled = options.VolLightEnabled;
             scene.Ssr.Enabled = options.SsrEnabled;
@@ -214,10 +229,20 @@ internal sealed class Game : GameEngine
     {
         get
         {
+            if (_scene.ActiveLightingPipeline == World3DLightingPipelineKind.Tracer)
+            {
+                World3DTracerGiSettings tracerGi = _scene.Tracer.Gi;
+                bool tracerScreen = tracerGi.Enabled && tracerGi.SsrtgiEnabled;
+                string tracerMode = !tracerScreen ? "off" : tracerGi.SsrtgiOnly ? "only" : "hybrid";
+                int tracerDirs = !tracerGi.Enabled ? 0 : tracerGi.SsrtgiReference ? 8 : Math.Clamp(tracerGi.SsrtgiRaysPerReceiver, 2, 8);
+                return FormattableString.Invariant(
+                    $"giEnabled={tracerGi.Enabled}, giTrace={(tracerGi.HalfResolutionTrace ? "half" : "full")}, ssrtgi={tracerMode}, ssrtgiDirs={tracerDirs}, ssrtgiRange={tracerGi.SsrtgiMaxDistanceMeters:G}m, radCache={tracerGi.RadianceCacheEnabled}, secBounce={tracerGi.RadianceCacheSecondaryBounce}, giDebug={_scene.LightingDebugView}");
+            }
+
             World3DRasterGiSettings gi = _scene.RasterGi;
             bool screenActive = gi.Enabled && gi.SsrtgiEnabled;
             string mode = !screenActive ? "off" : gi.SsrtgiOnly ? "only" : "hybrid";
-            int directions = !screenActive ? 0 : gi.SsrtgiReference ? 8 : 4;
+            int directions = !screenActive ? 0 : gi.SsrtgiReference ? 8 : Math.Clamp(gi.SsrtgiRaysPerReceiver, 2, 8);
             return FormattableString.Invariant($"giEnabled={gi.Enabled}, giTrace={(gi.HalfResolutionTrace ? "half" : "full")}, ssrtgi={mode}, ssrtgiDirs={directions}, ssrtgiRange={gi.SsrtgiMaxDistanceMeters:G}m, giDebug={_scene.LightingDebugView}");
         }
     }
@@ -453,6 +478,8 @@ internal sealed class Game : GameEngine
                 DrawAutoExposureControls();
             if (_scene.ActiveLightingPipeline == World3DLightingPipelineKind.Tracer)
             {
+                if (ImGui.CollapsingHeader("Tracer GI & SSRTGI", ImGuiTreeNodeFlags.DefaultOpen))
+                    DrawTracerGiControls();
                 if (ImGui.CollapsingHeader("Tracer (BVH & RT Sun Shadow)", ImGuiTreeNodeFlags.DefaultOpen))
                     DrawTracerControls();
             }
@@ -691,7 +718,7 @@ internal sealed class Game : GameEngine
     {
         int debugView = (int)_scene.LightingDebugView;
         if (ImGui.Combo("Debug view", ref debugView,
-            "None\0Cascade Index\0Shadow Factor\0Min-Max Early-Out\0Far Shadow Blend\0Hi-Z Mip0\0RSM Flux\0GI Diffuse\0GI Specular\0GI Visibility\0GI Raw Trace\0Cloud Opacity\0SSR Reflection\0SSR Confidence\0Motion Vectors\0SSRTGI Coverage\0"))
+            "None\0Cascade Index\0Shadow Factor\0Min-Max Early-Out\0Far Shadow Blend\0Hi-Z Mip0\0RSM Flux\0GI Diffuse\0GI Specular\0GI Visibility\0GI Raw Trace\0Cloud Opacity\0SSR Reflection\0SSR Confidence\0Motion Vectors\0SSRTGI Coverage\0Bent Cones\0"))
             _scene.LightingDebugView = (World3DLightingDebugView)debugView;
     }
 
@@ -767,6 +794,98 @@ internal sealed class Game : GameEngine
             $"BLAS Mem: {totalBlasMb:F2} MB (saved {savedBlasMb:F2} MB)  LODs={stats.Lod0InstanceCount}/{stats.Lod1InstanceCount}/{stats.Lod2InstanceCount}/{stats.Lod3InstanceCount}  Cones={stats.NormalConeMipCount} mips"));
     }
 
+    private void DrawTracerGiControls()
+    {
+        World3DTracerGiSettings gi = _scene.Tracer.Gi;
+        bool enabled = gi.Enabled;
+        bool halfRes = gi.HalfResolutionTrace;
+        bool alphaMask = gi.EnableAlphaMask;
+        if (ImGui.Checkbox("GI enabled", ref enabled)) gi.Enabled = enabled;
+        ImGui.SameLine();
+        if (ImGui.Checkbox("Half-res trace", ref halfRes)) gi.HalfResolutionTrace = halfRes;
+        ImGui.SameLine();
+        if (ImGui.Checkbox("Alpha-mask GI", ref alphaMask)) gi.EnableAlphaMask = alphaMask;
+
+        bool ssrtgiEnabled = gi.SsrtgiEnabled;
+        bool ssrtgiOnly = gi.SsrtgiOnly;
+        bool ssrtgiReference = gi.SsrtgiReference;
+        int raysPerReceiver = gi.SsrtgiRaysPerReceiver;
+        bool adaptiveBudget = gi.SsrtgiAdaptiveRayBudget;
+        bool bounceMip = gi.SsrtgiBounceMipEnabled;
+        float ssrtgiRange = gi.SsrtgiMaxDistanceMeters;
+        bool svgfEnabled = gi.SsrtgiSvgfEnabled;
+        int atrousIters = gi.SsrtgiAtrousIterations;
+        bool bentCones = gi.BentConesEnabled;
+        if (DrawSharedSsrtgiControls(enabled, ref ssrtgiEnabled, ref ssrtgiOnly, ref ssrtgiReference,
+            ref raysPerReceiver, ref adaptiveBudget, ref bounceMip, ref ssrtgiRange,
+            ref svgfEnabled, ref atrousIters, ref bentCones))
+        {
+            gi.SsrtgiEnabled = ssrtgiEnabled;
+            gi.SsrtgiOnly = ssrtgiOnly;
+            gi.SsrtgiReference = ssrtgiReference;
+            gi.SsrtgiRaysPerReceiver = raysPerReceiver;
+            gi.SsrtgiAdaptiveRayBudget = adaptiveBudget;
+            gi.SsrtgiBounceMipEnabled = bounceMip;
+            gi.SsrtgiMaxDistanceMeters = ssrtgiRange;
+            gi.SsrtgiSvgfEnabled = svgfEnabled;
+            gi.SsrtgiAtrousIterations = atrousIters;
+            gi.BentConesEnabled = bentCones;
+        }
+
+        bool bvhEnabled = enabled && !gi.SsrtgiOnly;
+        ImGui.BeginDisabled(!bvhEnabled);
+        float maxTraceDist = gi.MaxTraceDistanceMeters;
+        int maxPointLights = gi.MaxPointLights;
+        bool radCache = gi.RadianceCacheEnabled;
+        if (ImGui.SliderFloat("BVH max trace", ref maxTraceDist, 1f, 1024f, "%.0f m", ImGuiSliderFlags.Logarithmic | ImGuiSliderFlags.AlwaysClamp))
+            gi.MaxTraceDistanceMeters = maxTraceDist;
+        if (ImGui.SliderInt("GI point lights", ref maxPointLights, 0, 64))
+            gi.MaxPointLights = maxPointLights;
+        if (ImGui.Checkbox("Radiance cache", ref radCache))
+            gi.RadianceCacheEnabled = radCache;
+        ImGui.EndDisabled();
+
+        bool cacheActive = bvhEnabled && gi.RadianceCacheEnabled;
+        ImGui.BeginDisabled(!cacheActive);
+        ImGui.SameLine();
+        bool secondaryBounce = gi.RadianceCacheSecondaryBounce;
+        if (ImGui.Checkbox("Secondary bounce", ref secondaryBounce))
+            gi.RadianceCacheSecondaryBounce = secondaryBounce;
+        ImGui.SameLine();
+        bool collectCounters = gi.RadianceCacheCollectCounters;
+        if (ImGui.Checkbox("Cache counters", ref collectCounters))
+            gi.RadianceCacheCollectCounters = collectCounters;
+        float multiBounce = gi.RadianceCacheMultiBounceIntensity;
+        if (ImGui.SliderFloat("Multi-bounce", ref multiBounce, 0f, 3f, "%.2f", ImGuiSliderFlags.AlwaysClamp))
+            gi.RadianceCacheMultiBounceIntensity = multiBounce;
+        ImGui.EndDisabled();
+
+        float diff = gi.IndirectDiffuseIntensity;
+        float spec = gi.IndirectSpecularIntensity;
+        float emis = gi.EmissiveBoost;
+        if (DrawSharedGiIntensitySliders(enabled, ref diff, ref spec, ref emis))
+        {
+            gi.IndirectDiffuseIntensity = diff;
+            gi.IndirectSpecularIntensity = spec;
+            gi.EmissiveBoost = emis;
+        }
+
+        if (ImGui.Button("Reset Tracer GI"))
+            _scene.InvalidateTracerGi();
+        ImGui.SameLine();
+        ImGui.BeginDisabled(!cacheActive || !gi.RadianceCacheCollectCounters);
+        if (ImGui.Button("Sample Cache Counters"))
+            _scene.TryReadTracerRadianceCacheCounters(out _);
+        ImGui.EndDisabled();
+
+        World3DTracerGiStats stats = _scene.LastRecordedTracerGi;
+        World3DTracerRadianceCacheCounters c = stats.LastReadbackCounters;
+        ImGui.Text(FormattableString.Invariant(
+            $"Active={stats.Enabled}  RadCache={stats.RadianceCacheEnabled}  Frame={stats.RadianceCacheFrameIndex}  Lights={stats.PointLightCount}"));
+        ImGui.Text(FormattableString.Invariant(
+            $"Slots={c.ActiveSlots}  Evict={c.EvictedThisFrame}  Inj={c.InjectedSamples}  Hit/Miss={c.LookupHits}/{c.LookupMisses}  SecRays={c.SecondaryRays}  Ovf={c.InsertOverflows}"));
+    }
+
     private void ApplyLightingPipelineChange()
     {
         if (_pendingLightingPipeline is not World3DLightingPipelineKind requested)
@@ -802,36 +921,42 @@ internal sealed class Game : GameEngine
         if (ImGui.Checkbox("Bootstrap reset", ref bootstrap))
             gi.BootstrapFullVolumeOnReset = bootstrap;
 
-        bool screen = gi.SsrtgiEnabled;
-        ImGui.BeginDisabled(!enabled);
-        if (ImGui.Checkbox("SSRTGI", ref screen))
-            gi.SsrtgiEnabled = screen;
-        ImGui.EndDisabled();
-        ImGui.SameLine();
-        ImGui.BeginDisabled(!enabled || !screen);
-        bool only = gi.SsrtgiOnly;
-        if (ImGui.Checkbox("SSRTGI only", ref only))
-            gi.SsrtgiOnly = only;
-        ImGui.SameLine();
-        bool reference = gi.SsrtgiReference;
-        if (ImGui.Checkbox("Reference (8 rays)", ref reference))
-            gi.SsrtgiReference = reference;
-        float range = gi.SsrtgiMaxDistanceMeters;
-        if (ImGui.SliderFloat("SSRTGI range", ref range, SandboxOptions.MinSsrtgiDistance, SandboxOptions.MaxSsrtgiDistance,
-            "%.2f m", ImGuiSliderFlags.Logarithmic | ImGuiSliderFlags.AlwaysClamp))
-            gi.SsrtgiMaxDistanceMeters = range;
-        ImGui.EndDisabled();
+        bool ssrtgiEnabled = gi.SsrtgiEnabled;
+        bool ssrtgiOnly = gi.SsrtgiOnly;
+        bool ssrtgiReference = gi.SsrtgiReference;
+        int raysPerReceiver = gi.SsrtgiRaysPerReceiver;
+        bool adaptiveBudget = gi.SsrtgiAdaptiveRayBudget;
+        bool bounceMip = gi.SsrtgiBounceMipEnabled;
+        float ssrtgiRange = gi.SsrtgiMaxDistanceMeters;
+        bool svgfEnabled = gi.SsrtgiSvgfEnabled;
+        int atrousIters = gi.SsrtgiAtrousIterations;
+        bool bentCones = gi.BentConesEnabled;
+        if (DrawSharedSsrtgiControls(enabled, ref ssrtgiEnabled, ref ssrtgiOnly, ref ssrtgiReference,
+            ref raysPerReceiver, ref adaptiveBudget, ref bounceMip, ref ssrtgiRange,
+            ref svgfEnabled, ref atrousIters, ref bentCones))
+        {
+            gi.SsrtgiEnabled = ssrtgiEnabled;
+            gi.SsrtgiOnly = ssrtgiOnly;
+            gi.SsrtgiReference = ssrtgiReference;
+            gi.SsrtgiRaysPerReceiver = raysPerReceiver;
+            gi.SsrtgiAdaptiveRayBudget = adaptiveBudget;
+            gi.SsrtgiBounceMipEnabled = bounceMip;
+            gi.SsrtgiMaxDistanceMeters = ssrtgiRange;
+            gi.SsrtgiSvgfEnabled = svgfEnabled;
+            gi.SsrtgiAtrousIterations = atrousIters;
+            gi.BentConesEnabled = bentCones;
+        }
 
         float diff = gi.IndirectDiffuseIntensity;
         float spec = gi.IndirectSpecularIntensity;
         float emis = gi.EmissiveBoost;
-        float decay = gi.PropagationDecay;
-        if (ImGui.SliderFloat("Indirect diffuse", ref diff, 0f, 3f, "%.2f", ImGuiSliderFlags.AlwaysClamp))
+        if (DrawSharedGiIntensitySliders(enabled, ref diff, ref spec, ref emis))
+        {
             gi.IndirectDiffuseIntensity = diff;
-        if (ImGui.SliderFloat("Indirect specular", ref spec, 0f, 3f, "%.2f", ImGuiSliderFlags.AlwaysClamp))
             gi.IndirectSpecularIntensity = spec;
-        if (ImGui.SliderFloat("Emissive boost", ref emis, 0f, 4f, "%.2f", ImGuiSliderFlags.AlwaysClamp))
             gi.EmissiveBoost = emis;
+        }
+        float decay = gi.PropagationDecay;
         if (ImGui.SliderFloat("Propagation decay", ref decay, 0f, 1.2f, "%.2f", ImGuiSliderFlags.AlwaysClamp))
             gi.PropagationDecay = decay;
 
@@ -846,6 +971,74 @@ internal sealed class Game : GameEngine
         ImGui.Text($"Shift: 0x{stats.ShiftedCascadeMask:X}  Reset: 0x{stats.ResetCascadeMask:X}  Evicted: {stats.EvictedStaticBricksThisFrame}");
         World3DRasterGiGpuCounters c = stats.LastReadbackCounters;
         ImGui.Text($"Used(S/D): {c.StaticUsedBricks}/{c.DynamicUsedBricks}  Fallback: {c.StaticFallbackBricks}/{c.DynamicFallbackBricks}  Chunks: {c.BrickDispatchChunks}");
+    }
+
+    private static bool DrawSharedSsrtgiControls(
+        bool giEnabled,
+        ref bool ssrtgiEnabled,
+        ref bool ssrtgiOnly,
+        ref bool ssrtgiReference,
+        ref int raysPerReceiver,
+        ref bool adaptiveBudget,
+        ref bool bounceMip,
+        ref float maxDistanceMeters,
+        ref bool svgfEnabled,
+        ref int atrousIterations,
+        ref bool bentConesEnabled)
+    {
+        bool changed = false;
+
+        ImGui.BeginDisabled(!giEnabled);
+        changed |= ImGui.Checkbox("SSRTGI", ref ssrtgiEnabled);
+        ImGui.EndDisabled();
+
+        bool screenActive = giEnabled && ssrtgiEnabled;
+        ImGui.BeginDisabled(!screenActive);
+        ImGui.SameLine();
+        changed |= ImGui.Checkbox("SSRTGI only", ref ssrtgiOnly);
+        ImGui.SameLine();
+        changed |= ImGui.Checkbox("Reference (8 rays)", ref ssrtgiReference);
+        ImGui.EndDisabled();
+
+        ImGui.BeginDisabled(!giEnabled || ssrtgiReference);
+        int rayChoice = raysPerReceiver <= 2 ? 0 : (raysPerReceiver <= 4 ? 1 : 2);
+        if (ImGui.Combo("Rays / cell", ref rayChoice, "2\0" + "4\0" + "8\0"))
+        {
+            raysPerReceiver = rayChoice switch { 0 => 2, 1 => 4, _ => 8 };
+            changed = true;
+        }
+        ImGui.EndDisabled();
+
+        ImGui.BeginDisabled(!screenActive);
+        changed |= ImGui.Checkbox("Adaptive 4->2", ref adaptiveBudget);
+        ImGui.SameLine();
+        changed |= ImGui.Checkbox("Bounce mip", ref bounceMip);
+        changed |= ImGui.SliderFloat("SSRTGI range", ref maxDistanceMeters,
+            SandboxOptions.MinSsrtgiDistance, SandboxOptions.MaxSsrtgiDistance,
+            "%.2f m", ImGuiSliderFlags.Logarithmic | ImGuiSliderFlags.AlwaysClamp);
+        ImGui.EndDisabled();
+
+        ImGui.BeginDisabled(!giEnabled);
+        changed |= ImGui.Checkbox("SVGF", ref svgfEnabled);
+        ImGui.SameLine();
+        changed |= ImGui.Checkbox("Bent cones", ref bentConesEnabled);
+        ImGui.EndDisabled();
+
+        ImGui.BeginDisabled(!giEnabled || !svgfEnabled);
+        changed |= ImGui.SliderInt("A-Trous iters", ref atrousIterations, 0, 4);
+        ImGui.EndDisabled();
+
+        return changed;
+    }
+
+    private static bool DrawSharedGiIntensitySliders(bool giEnabled, ref float diff, ref float spec, ref float emis)
+    {
+        ImGui.BeginDisabled(!giEnabled);
+        bool changed = ImGui.SliderFloat("Indirect diffuse", ref diff, 0f, 3f, "%.2f", ImGuiSliderFlags.AlwaysClamp);
+        changed |= ImGui.SliderFloat("Indirect specular", ref spec, 0f, 3f, "%.2f", ImGuiSliderFlags.AlwaysClamp);
+        changed |= ImGui.SliderFloat("Emissive boost", ref emis, 0f, 4f, "%.2f", ImGuiSliderFlags.AlwaysClamp);
+        ImGui.EndDisabled();
+        return changed;
     }
 
     private void DrawForwardControls()
@@ -1356,6 +1549,9 @@ internal sealed class Game : GameEngine
         name.StartsWith("World3D.LocalLightClusters.", StringComparison.Ordinal) ||
         name.StartsWith("World3D.PointShadow.", StringComparison.Ordinal) ||
         name.StartsWith("World3D.PointShadows.", StringComparison.Ordinal) ||
+        name.StartsWith("World3D.Gi.", StringComparison.Ordinal) ||
+        name.StartsWith("World3D.BentCones.", StringComparison.Ordinal) ||
+        name.StartsWith("World3D.TracerGi.", StringComparison.Ordinal) ||
         name.StartsWith("World3D.Tracer.", StringComparison.Ordinal);
 
     private void LogTimingSummary()
