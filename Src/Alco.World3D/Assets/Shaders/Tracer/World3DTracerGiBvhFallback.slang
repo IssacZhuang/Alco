@@ -36,7 +36,7 @@ public struct TracerGiBvhFallbackRoot
     public GPUTextureId PrevGeometryTex;
     public float SsrtgiMaxDistance;
     public uint MaxRaysPerCell;
-    public uint Mode; // 0 = Octant binned misses, 1 = Legacy compacted cells, 2 = Full direct BVH RTGI, 3 = Direct BVH raygen
+    public uint Mode; // 0 = Octant binned misses, 1 = Legacy compacted cells, 3 = Direct BVH raygen
     public uint OctantIndex;
     public uint RestirFlags; // bit 0 = OutputReservoirs, bit 1 = UseReceiverHistory
 };
@@ -392,22 +392,13 @@ public void csMain<let collectWork : bool>(uint3 id : SV_DispatchThreadID, uint3
         return;
     }
 
-    // Mode 1 (compacted legacy cells) and Mode 2 (full direct BVH RTGI).
-    bool isLegacyMode = root.Mode == 1u;
-    uint2 cell = id.xy;
-    if (isLegacyMode)
-    {
-        uint linearIdx = groupId.x * 64u + lane;
-        uint legacyCount = gpu_load<uint>(root.BinMeta, 24u);
-        if (linearIdx >= legacyCount)
-            return;
-        uint cellIdx = gpu_load<uint>(root.LegacyCells, linearIdx);
-        cell = uint2(cellIdx % traceSize.x, cellIdx / traceSize.x);
-    }
-    else if (any(cell >= traceSize))
-    {
+    // Mode 1: Compacted legacy cells.
+    uint linearIdx = groupId.x * 64u + lane;
+    uint legacyCount = gpu_load<uint>(root.BinMeta, 24u);
+    if (linearIdx >= legacyCount)
         return;
-    }
+    uint cellIdx = gpu_load<uint>(root.LegacyCells, linearIdx);
+    uint2 cell = uint2(cellIdx % traceSize.x, cellIdx / traceSize.x);
 
     uint2 fullPixel = voxel_trace_receiver(cell, frameIdx, sharedFrame.HalfResMode, fullSize, root.ReceiverOffsets);
     float depth = depthTex.Load(int3(fullPixel, 0));

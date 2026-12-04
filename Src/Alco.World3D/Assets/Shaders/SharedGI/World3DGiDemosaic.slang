@@ -162,12 +162,12 @@ public void csMain(uint3 id : SV_DispatchThreadID, uint3 groupId : SV_GroupID, u
     float4 maxSpec = float4(-1e9);
 
     bool reblurMode = (root.InterleavedDiffuse & 2u) != 0u;
-    Texture2D<float4> emissiveTex = gpu_texture<Texture2D<float4>>(root.EmissiveTex.index);
     if (reblurMode && root.HalfResMode == 0u)
-        centerN = decodeGeometryNormal(float2(normalSample.a, emissiveTex.Load(centerFullInt).a));
+        centerN = decodeGeometryNormal(float2(normalSample.a, gpu_texture<Texture2D<float4>>(root.EmissiveTex.index).Load(centerFullInt).a));
 
     if (reblurMode && root.HalfResMode != 0u)
     {
+        Texture2D<float4> emissiveTex = gpu_texture<Texture2D<float4>>(root.EmissiveTex.index);
         float3 centerGeomN = decodeGeometryNormal(float2(normalSample.a, emissiveTex.Load(centerFullInt).a));
         int2 maxTrace = int2(traceSize) - 1;
         float mY = 0.0;
@@ -361,7 +361,8 @@ public void csMain(uint3 id : SV_DispatchThreadID, uint3 groupId : SV_GroupID, u
                 {
                     int2 candP = clamp(int2(id.xy) + int2(dx, dy), int2(0), maxTrace);
                     int3 candInt = int3(candP, 0);
-                    nNormal = decodeGeometryNormal(float2(normalTex.Load(candInt).a, emissiveTex.Load(candInt).a));
+                    nNormal = decodeGeometryNormal(float2(normalTex.Load(candInt).a,
+                        gpu_texture<Texture2D<float4>>(root.EmissiveTex.index).Load(candInt).a));
                     if (dot(centerN, nNormal) < 0.85 || abs(nDepth - centerDepth) > 0.03 * centerDepth)
                         continue;
                 }
@@ -435,27 +436,21 @@ public void csMain(uint3 id : SV_DispatchThreadID, uint3 groupId : SV_GroupID, u
 
     if (root.HalfResMode != 0u)
     {
+        float invWeight = rcp(max(sumW, 1e-5));
+        float2 meanOffset = fit.offset * invWeight;
+        float4 response = normalResponse(fit, invWeight, meanOffset, lobeLuminance(spatialDiff.rgb, spatialSpec.rgb));
         if (root.InterleavedDiffuse != 0u)
-        {
             spatialDiff = reuseScreenDiffuse(root, int2(id.xy), int2(centerFull), centerDepth, centerN,
                 depthTex, normalTex, rawDiffTex, sumDiff, sumW);
-            gpu_texture<RWTexture2D<float4>>(root.OutNormalResponseTex.index)[id.xy] = float4(0.0);
-        }
-        else
-        {
-            float invWeight = rcp(max(sumW, 1e-5));
-            float2 meanOffset = fit.offset * invWeight;
-            float4 response = normalResponse(fit, invWeight, meanOffset, lobeLuminance(spatialDiff.rgb, spatialSpec.rgb));
-            float geomY = gpu_texture<Texture2D<float4>>(root.EmissiveTex.index).Load(centerFullInt).a;
-            float3 geomNormal = decodeGeometryNormal(float2(normalSample.a, geomY));
-            float2 toGeometry = voxel_normal_coords(geomNormal - centerN, axis) - meanOffset;
-            float2 shift = float2(dot(response.xy, toGeometry), dot(response.zw, toGeometry));
-            float2 scale = rcp(max(1.0, max(-2.0 * shift, shift)));
-            float2 gain = 1.0 + shift * scale;
-            spatialDiff.rgb *= gain.x;
-            spatialSpec.rgb *= gain.y;
-            gpu_texture<RWTexture2D<float4>>(root.OutNormalResponseTex.index)[id.xy] = response * (scale / gain).xxyy;
-        }
+        float geomY = gpu_texture<Texture2D<float4>>(root.EmissiveTex.index).Load(centerFullInt).a;
+        float3 geomNormal = decodeGeometryNormal(float2(normalSample.a, geomY));
+        float2 toGeometry = voxel_normal_coords(geomNormal - centerN, axis) - meanOffset;
+        float2 shift = float2(dot(response.xy, toGeometry), dot(response.zw, toGeometry));
+        float2 scale = rcp(max(1.0, max(-2.0 * shift, shift)));
+        float2 gain = 1.0 + shift * scale;
+        spatialDiff.rgb *= gain.x;
+        spatialSpec.rgb *= gain.y;
+        gpu_texture<RWTexture2D<float4>>(root.OutNormalResponseTex.index)[id.xy] = response * (scale / gain).xxyy;
     }
     else
     {

@@ -6,7 +6,6 @@ import World3DSceneData;
 import World3DAtmosphere;
 
 public static const uint WORLD3D_GI_INVALID_INDEX = 0xFFFFFFFFu;
-public static const uint WORLD3D_GI_CELL_OFFSET_MASK = 3u;
 public static const uint WORLD3D_GI_CELL_SKY = 4u;
 public static const uint WORLD3D_GI_CELL_FALLBACK_DIRECT = 8u;
 public static const uint WORLD3D_GI_CELL_LOBE_SHIFT = 4u;
@@ -71,47 +70,6 @@ public float4 gi_pack_receiver(float3 normal, float logDepth, uint carriedFrames
     if (code > 0x3fffu)
         return float4(0.0);
     return float4(encodeGeometryNormal(normal), float2(code & 255u, (code >> 8u) | (carriedFrames << 6u)) / 255.0);
-}
-
-public bool gi_try_sample_history(GiHistoryTextures tex, uint2 receiver, uint2 size, float logDepth,
-    float3 normal, bool packedGeometry, uint maxCarried, out GiHistorySample history)
-{
-    history = (GiHistorySample)0;
-    int3 p = int3(receiver, 0);
-    float4 material = gpu_texture<Texture2D<float4>>(tex.Material.index).Load(p);
-    history.roughness = material.g;
-    float2 pixel;
-    float expected;
-    if (!world3d_try_gi_history_position(tex.Motion, receiver, size, material.a, logDepth, pixel, expected))
-        return false;
-    int2 base = int2(floor(pixel));
-    float2 fraction = frac(pixel);
-    float sum = 0.0;
-    [unroll]
-    for (int y = 0; y < 2; ++y)
-    {
-        [unroll]
-        for (int x = 0; x < 2; ++x)
-        {
-            float w = (x == 0 ? 1.0 - fraction.x : fraction.x) * (y == 0 ? 1.0 - fraction.y : fraction.y);
-            if (w <= 0.0)
-                continue;
-            int3 tap = int3(clamp(base + int2(x, y), int2(0), int2(size) - 1), 0);
-            float4 geometry = gpu_texture<Texture2D<float4>>(tex.Geometry.index).Load(tap);
-            uint age;
-            if (!world3d_gi_history_geometry_matches(geometry, packedGeometry, expected, normal, maxCarried, age))
-                continue;
-            history.diffuse += gpu_texture<Texture2D<float4>>(tex.Diffuse.index).Load(tap) * w;
-            history.specular += gpu_texture<Texture2D<float4>>(tex.Specular.index).Load(tap) * w;
-            history.carriedFrames = max(history.carriedFrames, age);
-            sum += w;
-        }
-    }
-    if (sum < 0.25)
-        return false;
-    history.diffuse /= sum;
-    history.specular /= sum;
-    return true;
 }
 
 /// Reprojects previous GI diffuse/specular alongside SVGF moments (m1, m2, histLen).
@@ -496,21 +454,6 @@ public float3 gi_sample_diffuse_pair(uint i, uint count, float2 phase, float3 no
     float2 disk = float2(cos(phi), sin(phi)) * sqrt(radiusSq);
     disk = (i & 1u) == 0u ? disk : -disk;
     return tangent * disk.x + bitangent * disk.y + normal * sqrt(1.0 - radiusSq);
-}
-
-[ForceInline]
-public uint gi_pack_clear_residual(float minDistNorm, float residualWeight)
-{
-    uint m16 = uint(round(saturate(minDistNorm) * 65535.0));
-    uint w16 = residualWeight > 0.0 ? max(1u, uint(round(saturate(residualWeight) * 65535.0))) : 0u;
-    return m16 | (w16 << 16u);
-}
-
-[ForceInline]
-public void gi_unpack_clear_residual(uint packed, out float minDistNorm, out float residualWeight)
-{
-    minDistNorm = float(packed & 0xFFFFu) / 65535.0;
-    residualWeight = float(packed >> 16u) / 65535.0;
 }
 
 [ForceInline]

@@ -140,10 +140,10 @@ public sealed partial class World3DScene
             RasterGi.BentConeSpecularOcclusion,
             RasterGi.EmissiveBoost,
             RasterGi.IndirectDiffuseIntensity,
-            RasterGi.IndirectSpecularIntensity,
             RasterGi.TemporalBlendSpeed,
             forceHistoryReset,
-            RasterGi.SsrtgiEnabled);
+            StochasticDiffuse: RasterGi.SsrtgiEnabled,
+            ReblurDenoiser: false);
 
         private void MarkRasterGiSpatialDirty(World3DInstanceSpatialGpu spatial)
         {

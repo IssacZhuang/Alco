@@ -144,7 +144,6 @@ struct SpatialEstimate
     float4 minS;
     float4 maxS;
     float variance;
-    bool isolated;
 };
 
 SpatialEstimate singleTap(SharedGiUpsampleRoot root, int2 h, float3 normal, float3 perturbation)
@@ -154,7 +153,6 @@ SpatialEstimate singleTap(SharedGiUpsampleRoot root, int2 h, float3 normal, floa
     s.minD = s.maxD = s.diffuse;
     s.minS = s.maxS = s.specular;
     s.variance = 0.001;
-    s.isolated = false;
     return s;
 }
 
@@ -271,7 +269,6 @@ bool reconstruct(SharedGiUpsampleRoot root, uint2 pixel, float depth, float3 nor
             }
             float meanLum = lumSum / wSum;
             s.variance = max(0.0, (lumSqSum / wSum) - meanLum * meanLum);
-            s.isolated = wSum <= 1.05;
             if (reblurMode)
                 preMoments = pmSum / wSum;
         }
@@ -372,7 +369,7 @@ bool reconstruct(SharedGiUpsampleRoot root, uint2 pixel, float depth, float3 nor
 
     if (bestScore <= 0.0)
     {
-        if (root.InterleavedDiffuse == 0u)
+        if (!reblurMode)
             return false;
 
         int2 depthBest = int2(0);
@@ -463,7 +460,7 @@ public void csMain(uint3 id : SV_DispatchThreadID)
     float rejectedWeight;
     float4 preMoments;
     bool supported = reconstruct(root, pixel, depth, reblurMode ? geomNormal : normal, receiver.xyz - geomNormal,
-        root.InterleavedDiffuse != 0u && hasOutMoments, s, rejectedWeight, preMoments);
+        reblurMode && hasOutMoments, s, rejectedWeight, preMoments);
     float noise = root.InterleavedDiffuse != 0u ? gi_unpack_diffuse_noise(s.specular) : 0.0;
     if (reblurMode)
         noise = max(noise, preMoments.w);
@@ -544,15 +541,14 @@ public void csMain(uint3 id : SV_DispatchThreadID)
         {
             if (partialFootprint)
             {
-                bool stochasticEdge = supported && root.InterleavedDiffuse != 0u;
-                float coverage = supported ? (stochasticEdge ? max(saturate(1.0 - rejectedWeight), 0.25) : saturate(1.0 - rejectedWeight)) : 0.0;
+                float coverage = supported ? saturate(1.0 - rejectedWeight) : 0.0;
                 float histLen = coverage > 0.0 ? min(prevMom.histLen + coverage, 32.0) : max(1.0, prevMom.histLen);
                 float alphaD = hasOutMoments ? max(root.TemporalBlendAlpha, rcp(histLen)) : root.TemporalBlendAlpha;
                 float alphaS = 1.0 - gi_specular_retention(1.0 - alphaD, h.roughness);
                 s.diffuse = lerp(h.diffuse, s.diffuse, coverage * alphaD);
                 s.specular.rgb = lerp(h.specular.rgb, s.specular.rgb, coverage * alphaS);
                 s.specular.a = coverage > 0.0 ? s.specular.a : h.specular.a;
-                age = stochasticEdge ? 0u : (h.carriedFrames + 1u);
+                age = h.carriedFrames + 1u;
                 supported = true;
 
                 float momAlpha = coverage * max(0.2, rcp(histLen));
@@ -568,17 +564,7 @@ public void csMain(uint3 id : SV_DispatchThreadID)
             {
                 float histLen = min(prevMom.histLen + 1.0, 32.0);
                 float alphaD = hasOutMoments ? max(root.TemporalBlendAlpha, rcp(histLen)) : root.TemporalBlendAlpha;
-                if (s.isolated && root.InterleavedDiffuse != 0u)
-                {
-                    float alphaIso = min(alphaD, max(root.TemporalBlendAlpha, 0.08));
-                    float alphaS = 1.0 - gi_specular_retention(1.0 - alphaIso, h.roughness);
-                    s.diffuse = lerp(h.diffuse, s.diffuse, alphaIso);
-                    s.specular.rgb = lerp(h.specular.rgb, s.specular.rgb, alphaS);
-                }
-                else
-                {
-                    gi_blend_history(h, alphaD, root.InterleavedDiffuse != 0u, noise, s.minD, s.maxD, s.minS, s.maxS, s.diffuse, s.specular);
-                }
+                gi_blend_history(h, alphaD, root.InterleavedDiffuse != 0u, noise, s.minD, s.maxD, s.minS, s.maxS, s.diffuse, s.specular);
                 float momAlpha = max(0.2, rcp(histLen));
                 outM1 = lerp(prevMom.moments.x, spatialLum, momAlpha);
                 outM2 = lerp(prevMom.moments.y, spatialLum * spatialLum, momAlpha);

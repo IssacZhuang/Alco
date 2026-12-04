@@ -125,46 +125,8 @@ public struct World3DVoxelFrameGpu
     public uint Reserved1;
 };
 
-public struct VoxelHistoryTextures
-{
-    public GPUTextureId Motion;
-    public GPUTextureId Material;
-    public GPUTextureId Diffuse;
-    public GPUTextureId Specular;
-    public GPUTextureId Geometry;
-};
-
-public struct VoxelHistorySample
-{
-    public float4 diffuse;
-    public float4 specular;
-    public float roughness;
-    public uint carriedFrames;
-};
-
-[ForceInline]
-public float voxel_luma(float3 rgb) { return gi_luma(rgb); }
-
-[ForceInline]
-public float voxel_tonemap_luma(float lum) { return gi_tonemap_luma(lum); }
-
-[ForceInline]
-public float3 voxel_tonemap_rgb(float3 rgb) { return gi_tonemap_rgb(rgb); }
-
-[ForceInline]
-public float3 voxel_untonemap_rgb(float3 tm) { return gi_untonemap_rgb(tm); }
-
 [ForceInline]
 public float voxel_specular_horizon(float3 reflection, float3 geometryNormal) { return gi_specular_horizon(reflection, geometryNormal); }
-
-[ForceInline]
-public float voxel_specular_retention(float keep, float roughness) { return gi_specular_retention(keep, roughness); }
-
-[ForceInline]
-public float voxel_unpack_diffuse_noise(inout float4 specular) { return gi_unpack_diffuse_noise(specular); }
-
-[ForceInline]
-public float4 voxel_pack_receiver(float3 normal, float logDepth, uint carriedFrames) { return gi_pack_receiver(normal, logDepth, carriedFrames); }
 
 // PoolState byte/uint layout (12 uints = 48 bytes):
 // [0] StaticFreeTop
@@ -312,37 +274,7 @@ public uint3 voxel_texel_coord(uint3 toroidalBrick, uint localVoxelLinear)
 public static const uint WORLD3D_GI_CELL_LEGACY_VOXEL = WORLD3D_GI_CELL_FALLBACK_DIRECT;
 
 [ForceInline]
-public uint voxel_encode_lobe_bits(uint lobeCount) { return gi_encode_lobe_bits(lobeCount); }
-
-[ForceInline]
-public uint voxel_decode_lobe_count(uint cellCode, uint defaultLobes) { return gi_decode_lobe_count(cellCode, defaultLobes); }
-
-[ForceInline]
-public uint voxel_oct_pack_u16(float3 dir) { return gi_oct_pack_u16(dir); }
-
-[ForceInline]
 public float3 voxel_oct_unpack_u16(uint packed) { return gi_oct_unpack_u16(packed); }
-
-[ForceInline]
-public uint voxel_octant_bin(float3 dir) { return gi_octant_bin(dir); }
-
-[ForceInline]
-public float2 voxel_diffuse_screen_phase(uint2 cell, uint frameIndex, float2 noise) { return gi_diffuse_screen_phase(cell, frameIndex, noise); }
-
-[ForceInline]
-public float3 voxel_sample_diffuse_pair(uint i, uint count, float2 phase, float3 normal, float3 tangent, float3 bitangent)
-{
-    return gi_sample_diffuse_pair(i, count, phase, normal, tangent, bitangent);
-}
-
-[ForceInline]
-public uint voxel_pack_clear_residual(float minDistNorm, float residualWeight) { return gi_pack_clear_residual(minDistNorm, residualWeight); }
-
-[ForceInline]
-public void voxel_unpack_clear_residual(uint packed, out float minDistNorm, out float residualWeight)
-{
-    gi_unpack_clear_residual(packed, minDistNorm, residualWeight);
-}
 
 [ForceInline]
 public void voxel_count_work(GPUBufferView counters, SsrtgiCounter counter, uint count) { gi_count_work(counters, counter, count); }

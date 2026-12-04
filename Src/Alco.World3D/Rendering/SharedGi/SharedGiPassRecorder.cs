@@ -48,10 +48,10 @@ public sealed partial class World3DScene
         float BentConeSpecularOcclusion,
         float EmissiveBoost,
         float IndirectDiffuseIntensity,
-        float IndirectSpecularIntensity,
         float TemporalBlendSpeed,
         bool ForceHistoryReset,
-        bool StochasticDiffuse);
+        bool StochasticDiffuse,
+        bool ReblurDenoiser = false);
 
     private sealed class SharedGiController : IDisposable
     {
@@ -111,7 +111,6 @@ public sealed partial class World3DScene
         private float _recordedTemporalAlpha = 1f;
         private float _recordedEmissiveBoost = 1f;
         private float _recordedIndirectDiffuseScale = 1f;
-        private float _recordedIndirectSpecularScale = 1f;
         private float _recordedBentConeRadiusMeters = 1f;
         private float _recordedBentConeSpecOccScale = 1f;
         private uint _recordedBounceMipCount = 1u;
@@ -162,17 +161,9 @@ public sealed partial class World3DScene
         }
 
         public bool Enabled => _recordedEnabled;
-        public bool BentConesEnabled => _recordedBentConesEnabled;
-        public bool HalfRes => _recordedHalfRes;
         public bool HistoryCompatible => _recordedHistoryCompatible;
-        public bool SubmittedHalfRes => _submittedHalfRes;
         public bool HasWorkDiagnostics => _ssrtgiWorkCounters != null;
         public bool SsrtgiMatchesSubmitted => _recordedSsrtgi == _submittedSsrtgi;
-        public float TemporalAlpha => _recordedTemporalAlpha;
-        public float EmissiveBoost => _recordedEmissiveBoost;
-        public float IndirectDiffuseScale => _recordedIndirectDiffuseScale;
-        public float IndirectSpecularScale => _recordedIndirectSpecularScale;
-        public float BentConeSpecOccScale => _recordedBentConeSpecOccScale;
         public uint FrameIndex => (uint)((_submittedFrames + 1u) & 1023u);
         public SsrtgiTraceState Ssrtgi => _recordedSsrtgi;
         public BufferSlice FrameSlice => _frameSharedGi;
@@ -181,12 +172,10 @@ public sealed partial class World3DScene
         public Texture RawDiffuseTexture => _rawDiffuse!;
         public Texture RawSpecularTexture => _rawSpecular!;
 
-        public RGTexture FrameBounceSourceRG => _frameBounceSourceRG;
         public RGTexture FrameDirectBaseRG => _frameDirectBaseRG;
         public RGTexture FrameReceiverOffsetsRG => _frameReceiverOffsetsRG;
         public RGTexture FrameCoverageRG => _frameCoverageRG;
         public RGTexture FrameBentConesRG => _frameBentConesRG;
-        public RGTexture FrameRawDiffuseRG => _frameRawDiffuseRG;
         public RGTexture FrameOutputDiffuseRG => _frameOutputDiffuseRG;
         public RGTexture FrameOutputSpecularRG => _frameOutputSpecularRG;
 
@@ -195,9 +184,7 @@ public sealed partial class World3DScene
         public RGTexture RawSpecRG => _rawSpecRG;
         public RGTexture CellFlagsRG => _cellFlagsRG;
         public RGTexture PrevGeometryRG => _prevGeometryRG;
-        public RGTexture PrevHistMomentsRG => _prevHistMomentsRG;
         public bool UseReceiverHistory => _recordedHistoryCompatible && _submittedHalfRes && _recordedTemporalAlpha < 0.999f;
-        public bool CanReadPrevMoments => _recordedHistoryCompatible && _recordedSsrtgi.SvgfEnabled && _prevHistMomentsRG.IsValid;
         public RGBuffer MissRequestsRG => _missRequestsRG;
         public RGBuffer MissResultsRG => _missResultsRG;
         public RGBuffer BinMetaRG => _binMetaRG;
@@ -275,7 +262,6 @@ public sealed partial class World3DScene
             _recordedCollectWork = collectWork;
             _recordedEmissiveBoost = MathF.Max(0f, config.EmissiveBoost);
             _recordedIndirectDiffuseScale = MathF.Max(0f, config.IndirectDiffuseIntensity);
-            _recordedIndirectSpecularScale = MathF.Max(0f, config.IndirectSpecularIntensity);
             _recordedBentConeRadiusMeters = Math.Max(0.05f, config.BentConeRadiusMeters);
             _recordedBentConeSpecOccScale = Math.Clamp(config.BentConeSpecularOcclusion, 0f, 1f);
 
@@ -290,7 +276,8 @@ public sealed partial class World3DScene
                 config.SsrtgiBounceMipEnabled,
                 config.SsrtgiSvgfEnabled,
                 Math.Clamp(config.SsrtgiAtrousIterations, 0, 4),
-                config.StochasticDiffuse);
+                config.StochasticDiffuse,
+                config.ReblurDenoiser);
 
             _recordedHistoryCompatible = _scene.LastRecordedMotionHistoryValid && !config.ForceHistoryReset
                 && _submittedHistoryFrame != 0 && _submittedHistoryFrame == _scene._recordedFrame - 1
@@ -676,7 +663,7 @@ public sealed partial class World3DScene
             GBufferTargets gbuffer = _scene._gbufferTargets;
             int atrousIters = _recordedSsrtgi.SvgfEnabled ? _recordedSsrtgi.AtrousIterations : 0;
             int atrousPasses = _recordedSsrtgi.ReblurMode && atrousIters == 3 ? 4 : atrousIters;
-            bool feedHistoryFromAtrous0 = _recordedSsrtgi.SvgfEnabled && atrousPasses > 0;
+            bool feedHistoryFromAtrous0 = _recordedSsrtgi.ReblurMode && atrousPasses > 0;
             _recordedHistoryFromAtrous0 = feedHistoryFromAtrous0;
 
             RGTexture temporalDiffOutRG = _currHistDiffRG;
@@ -695,7 +682,8 @@ public sealed partial class World3DScene
             RenderGraphPassBuilder demosaic = builder.AddPass("World3D.Gi.Demosaic", owner, PassDemosaic);
             demosaic.Read(gbuffer.Depth, RGUsage.ComputeRead);
             demosaic.Read(gbuffer.Normal, RGUsage.ComputeRead);
-            demosaic.Read(gbuffer.Emissive, RGUsage.ComputeRead);
+            if (_recordedHalfRes || _recordedSsrtgi.ReblurMode)
+                demosaic.Read(gbuffer.Emissive, RGUsage.ComputeRead);
             demosaic.Read(_rawDiffRG, RGUsage.ComputeRead);
             demosaic.Read(_rawSpecRG, RGUsage.ComputeRead);
 
@@ -1092,7 +1080,7 @@ public sealed partial class World3DScene
                 halfRes ? 1u : 0u,
                 FrameIndex,
                 _recordedTemporalAlpha,
-                GPUTextureId.FromSampled(context.GetTexture(gbuffer.Emissive)),
+                (halfRes || _recordedSsrtgi.ReblurMode) ? GPUTextureId.FromSampled(context.GetTexture(gbuffer.Emissive)) : GPUTextureId.Invalid,
                 halfRes ? context.GetTexture(_normalResponseRG).GetStorageId(0) : GPUTextureId.Invalid,
                 _recordedSsrtgi.InterleavedDiffuse,
                 GetReceiverOffsets(in context),
@@ -1267,13 +1255,13 @@ public sealed partial class World3DScene
     private readonly record struct SsrtgiTraceState(
         bool Enabled, bool Only, bool Reference, float MaxDistanceMeters,
         int MaxRaysPerCell, bool AdaptiveRayBudget, bool BounceMipEnabled, bool SvgfEnabled, int AtrousIterations,
-        bool StochasticDiffuse)
+        bool StochasticDiffuse, bool ReblurDenoiser)
     {
         /// <summary>Gets the mode bits consumed by the diffuse tracer.</summary>
         public uint Flags => (Enabled ? 1u : 0u) | (Only ? 2u : 0u) | (Reference ? 4u : 0u) | (AdaptiveRayBudget ? 8u : 0u);
 
         /// <summary>Gets whether ReBLUR-style geometry-normal multi-scale denoising is active.</summary>
-        public bool ReblurMode => StochasticDiffuse && SvgfEnabled && !Only;
+        public bool ReblurMode => ReblurDenoiser && SvgfEnabled && !Only;
 
         /// <summary>Gets whether reconstruction uses the bounds for spatially interleaved screen directions.</summary>
         public uint InterleavedDiffuse => ((Enabled || StochasticDiffuse) ? 1u : 0u) | (ReblurMode ? 2u : 0u);
@@ -1282,6 +1270,6 @@ public sealed partial class World3DScene
         public bool MatchesHistory(in SsrtgiTraceState other) =>
             Enabled == other.Enabled && Only == other.Only && Reference == other.Reference
             && MaxDistanceMeters == other.MaxDistanceMeters && MaxRaysPerCell == other.MaxRaysPerCell
-            && StochasticDiffuse == other.StochasticDiffuse;
+            && StochasticDiffuse == other.StochasticDiffuse && ReblurDenoiser == other.ReblurDenoiser;
     }
 }

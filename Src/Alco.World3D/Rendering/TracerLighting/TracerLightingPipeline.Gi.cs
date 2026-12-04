@@ -98,10 +98,10 @@ public sealed partial class World3DScene
             gi.BentConeSpecularOcclusion,
             gi.EmissiveBoost,
             gi.IndirectDiffuseIntensity,
-            gi.IndirectSpecularIntensity,
             gi.TemporalBlendSpeed,
             ForceHistoryReset: false,
-            StochasticDiffuse: true);
+            StochasticDiffuse: true,
+            ReblurDenoiser: true);
 
         private void PrepareGi(RenderContext context, in World3DCamera camera, Extent2D viewport,
             in World3DView primaryView, float deltaTime)
@@ -406,7 +406,6 @@ public sealed partial class World3DScene
             private const int PassRadCacheClear = 40;
             private const int PassFallbackOctants = 41;
             private const int PassFallbackLegacy = 42;
-            private const int PassFallbackDirect = 43;
             private const int PassRadCacheInjectScreen = 44;
             private const int PassRadCacheMaintain = 45;
             private const int PassDirectRayGen = 46;
@@ -681,8 +680,7 @@ public sealed partial class World3DScene
                     case PassRadCacheClear: ExecuteRadCache(in context, mode: 0u); break;
                     case PassDirectRayGen: ExecuteDirectRayGen(in context); break;
                     case PassFallbackOctants: ExecuteFallbackOctants(in context); break;
-                    case PassFallbackLegacy: ExecuteFallbackDirectOrLegacy(in context, mode: 1u); break;
-                    case PassFallbackDirect: ExecuteFallbackDirectOrLegacy(in context, mode: 2u); break;
+                    case PassFallbackLegacy: ExecuteFallbackLegacy(in context); break;
                     case PassRestirTemporal: ExecuteRestir(in context, mode: 0u); break;
                     case PassRestirSpatial: ExecuteRestir(in context, mode: 1u); break;
                     case PassRadCacheUpdate: ExecuteRadCacheUpdate(in context); break;
@@ -718,7 +716,7 @@ public sealed partial class World3DScene
                 bool writeReceiverOffsets = mode == 3u && gi.FrameReceiverOffsetsRG.IsValid;
                 bool useReceiverHistory = writeReceiverOffsets && gi.UseReceiverHistory;
                 uint restirFlags = (useRestirDirect ? 1u : 0u) | (useReceiverHistory ? 2u : 0u);
-                bool writeTextures = mode is 1u or 2u || (mode == 3u && !useRestirDirect);
+                bool writeTextures = mode == 1u || (mode == 3u && !useRestirDirect);
 
                 return new TracerGiBvhFallbackRoot(
                     gi.FrameSlice.View,
@@ -735,7 +733,7 @@ public sealed partial class World3DScene
                     GPUTextureId.FromSampled(context.GetTexture(gbuffer.Depth)),
                     GPUTextureId.FromSampled(context.GetTexture(gbuffer.Normal)),
                     GPUTextureId.FromSampled(context.GetTexture(gbuffer.Emissive)),
-                    (mode is 1u or 2u || writeReceiverOffsets) ? GPUTextureId.FromSampled(context.GetTexture(gbuffer.Material)) : GPUTextureId.Invalid,
+                    (mode == 1u || writeReceiverOffsets) ? GPUTextureId.FromSampled(context.GetTexture(gbuffer.Material)) : GPUTextureId.Invalid,
                     writeReceiverOffsets ? gi.GetReceiverOffsetsStorage(in context) : gi.GetReceiverOffsets(in context),
                     writeTextures ? gi.RawDiffuseTexture.GetStorageId(0) : GPUTextureId.Invalid,
                     writeTextures ? gi.RawSpecularTexture.GetStorageId(0) : GPUTextureId.Invalid,
@@ -777,25 +775,17 @@ public sealed partial class World3DScene
                 }
             }
 
-            private void ExecuteFallbackDirectOrLegacy(in RenderGraphContext context, uint mode)
+            private void ExecuteFallbackLegacy(in RenderGraphContext context)
             {
                 SharedGiController gi = _pipeline._sharedGi;
                 Material fallback = !gi.HasWorkDiagnostics ? _pipeline._bvhFallbackMaterial! : _pipeline._bvhWorkFallbackMaterial!;
-                TracerGiBvhFallbackRoot root = CreateFallbackRoot(in context, mode, octantIndex: 0u);
+                TracerGiBvhFallbackRoot root = CreateFallbackRoot(in context, mode: 1u, octantIndex: 0u);
                 Tlas? tlas = _pipeline._bvh.ActiveTlas;
 
                 using RenderContext.ComputeScope compute = context.RenderContext.BeginCompute();
                 if (tlas != null)
                     compute.SetRayQueryScene(tlas);
-                if (mode == 2u)
-                {
-                    Extent3D traceExt = gi.TraceExtent;
-                    compute.Dispatch(fallback, in root, new Extent3D((traceExt.X + 7u) / 8u, (traceExt.Y + 7u) / 8u, 1u));
-                }
-                else
-                {
-                    compute.DispatchIndirect(fallback, in root, context.GetBuffer(gi.BinIndirectArgsRG).Slice(8UL * 16UL, 12UL));
-                }
+                compute.DispatchIndirect(fallback, in root, context.GetBuffer(gi.BinIndirectArgsRG).Slice(8UL * 16UL, 12UL));
             }
 
             private void ExecuteRestir(in RenderGraphContext context, uint mode)

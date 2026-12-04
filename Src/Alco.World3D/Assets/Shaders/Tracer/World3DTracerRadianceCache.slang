@@ -25,7 +25,6 @@ public static const uint TRACER_RADCACHE_COUNTER_LOOKUP_HITS = 3u;
 public static const uint TRACER_RADCACHE_COUNTER_LOOKUP_MISSES = 4u;
 public static const uint TRACER_RADCACHE_COUNTER_INSERT_OVERFLOWS = 5u;
 public static const uint TRACER_RADCACHE_COUNTER_SECONDARY_RAYS = 6u;
-public static const uint TRACER_RADCACHE_COUNTER_RESERVED = 7u;
 
 public struct World3DTracerGiFrameGpu
 {

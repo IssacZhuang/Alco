@@ -119,14 +119,9 @@ bool evalSampleAtReceiver(
 
 void reconstructReceiver(
     TracerGiRestirRoot root,
-    World3DSharedGiFrameGpu sharedFrame,
     World3DView view,
-    uint2 cell,
-    uint2 traceSize,
-    uint2 fullSize,
-    uint frameIdx,
+    uint2 fullPixel,
     float depth,
-    out uint2 fullPixel,
     out int3 fullCoord,
     out float3 anchorPos,
     out float3 eyeRelPos,
@@ -136,7 +131,6 @@ void reconstructReceiver(
     out float3 viewDir,
     out float3 biasNormal)
 {
-    fullPixel = voxel_trace_receiver(cell, frameIdx, sharedFrame.HalfResMode, fullSize, root.ReceiverOffsets);
     fullCoord = int3(int2(fullPixel), 0);
     float2 uv = (float2(fullPixel) + 0.5) * view.ViewportSizeInvSize.zw;
     float2 ndc = uv * float2(2.0, -2.0) + float2(-1.0, 1.0);
@@ -186,7 +180,6 @@ public void csMain(uint3 id : SV_DispatchThreadID)
             return;
         }
 
-        uint2 fullPixel;
         int3 fullCoord;
         float3 anchorPos;
         float3 eyeRelPos;
@@ -195,8 +188,8 @@ public void csMain(uint3 id : SV_DispatchThreadID)
         float3 geomNormal;
         float3 viewDir;
         float3 biasNormal;
-        reconstructReceiver(root, sharedFrame, view, cell, traceSize, fullSize, frameIdx, depth,
-            fullPixel, fullCoord, anchorPos, eyeRelPos, logDepth, shadingNormal, geomNormal, viewDir, biasNormal);
+        reconstructReceiver(root, view, fullPixelPre, depth,
+            fullCoord, anchorPos, eyeRelPos, logDepth, shadingNormal, geomNormal, viewDir, biasNormal);
 
         currGeoTex[cell] = float4(geomNormal, logDepth);
 
@@ -237,7 +230,7 @@ public void csMain(uint3 id : SV_DispatchThreadID)
             float encodedPrevDepth = gpu_texture<Texture2D<float4>>(root.MaterialTex.index).Load(fullCoord).a;
             float2 prevFullPixel;
             float expectedLogDepth;
-            if (world3d_try_gi_history_position(root.MotionTex, fullPixel, fullSize, encodedPrevDepth, logDepth,
+            if (world3d_try_gi_history_position(root.MotionTex, fullPixelPre, fullSize, encodedPrevDepth, logDepth,
                     prevFullPixel, expectedLogDepth))
             {
                 int2 prevCellI = sharedFrame.HalfResMode != 0u
@@ -341,7 +334,6 @@ public void csMain(uint3 id : SV_DispatchThreadID)
         return;
     }
 
-    uint2 fullPixel;
     int3 fullCoord;
     float3 anchorPos;
     float3 eyeRelPos;
@@ -350,8 +342,8 @@ public void csMain(uint3 id : SV_DispatchThreadID)
     float3 geomNormal;
     float3 viewDir;
     float3 biasNormal;
-    reconstructReceiver(root, sharedFrame, view, cell, traceSize, fullSize, frameIdx, depth,
-        fullPixel, fullCoord, anchorPos, eyeRelPos, logDepth, shadingNormal, geomNormal, viewDir, biasNormal);
+    reconstructReceiver(root, view, fullPixelPre, depth,
+        fullCoord, anchorPos, eyeRelPos, logDepth, shadingNormal, geomNormal, viewDir, biasNormal);
 
     Texture2D<float4> currGeoTex = gpu_texture<Texture2D<float4>>(root.CurrGeoTex.index);
     float2 bn = gpu_texture<Texture2D<float4>>(sharedFrame.BlueNoiseTex.index).Load(int3(int2(cell & 63u), 0)).xy;

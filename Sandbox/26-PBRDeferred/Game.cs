@@ -1560,8 +1560,7 @@ internal sealed class Game : GameEngine
     }
 
     private static bool IsComparisonPass(string name) =>
-        name is "World3D.DeferredDirect" or "World3D.DeferredLighting" or "World3D.Forward.Draw" or
-            "World3D.RasterGi.Trace" or "World3D.RasterGi.Demosaic" or "World3D.RasterGi.Upsample" ||
+        name is "World3D.DeferredDirect" or "World3D.DeferredLighting" or "World3D.Forward.Draw" ||
         name.StartsWith("World3D.SceneSync.", StringComparison.Ordinal) ||
         name.StartsWith("World3D.LocalLights.", StringComparison.Ordinal) ||
         name.StartsWith("World3D.LocalLightClusters.", StringComparison.Ordinal) ||

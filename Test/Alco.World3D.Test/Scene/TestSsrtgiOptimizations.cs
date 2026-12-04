@@ -298,6 +298,47 @@ public sealed class TestSsrtgiOptimizations
         Assert.That(bNew, Is.GreaterThan(b30 + 15.0), $"Only->Hybrid transition must refresh static voxel lighting on frame 1 (bOld={b30:F2}, bNew={bNew:F2}, rNew={rNew:F2}).");
     }
 
+    /// <summary>Verifies RasterGI retains real voxel cone-traced specular reflections when SSRTGI and SVGF are both enabled.</summary>
+    [TestCase(true), TestCase(false)]
+    [NonParallelizable, Category("AlcoGpu"), Category("VulkanCompact")]
+    public void VulkanCompactSsrtgi_RasterGiPreservesVoxelSpecularReflectionsWithSvgf(bool halfRes)
+    {
+        using Harness h = new();
+        using Texture output = h.CreateOutput(Size, Size);
+        ConfigureBase(h.Scene, half: halfRes);
+        World3DScene scene = h.Scene;
+        scene.RasterGi.SsrtgiEnabled = true;
+        scene.RasterGi.SsrtgiOnly = false;
+        scene.RasterGi.SsrtgiSvgfEnabled = true;
+        scene.RasterGi.SsrtgiAtrousIterations = 3;
+        scene.RasterGi.IndirectDiffuseIntensity = 1.0f;
+        scene.RasterGi.IndirectSpecularIntensity = 1.0f;
+
+        World3DInstanceDesc floor = AddFloor(scene, new World3DMaterialDesc { BaseColor = Vector4.One, Metallic = 1.0f, Roughness = 0.06f }, source: false);
+        Assert.That(scene.TryRegisterMaterial(new World3DMaterialDesc { BaseColor = new(0.05f, 0.05f, 0.05f, 1f), Emissive = new(0.0f, 0.05f, 0.9f) }, out var blueWallMat), Is.True);
+        Assert.That(scene.TryAddInstance(floor with { Material = blueWallMat, Dynamic = false, AffectsGlobalIllumination = true, Transform = new(new(2.525, 0, 0.65), Quaternion.Identity, new(0.125f, 2.0f, 0.65f)) }, out _), Is.True);
+
+        Assert.That(scene.TryRegisterMaterial(new World3DMaterialDesc { BaseColor = new(0.05f, 0.05f, 0.05f, 1f), Emissive = new(1.6f, 0.02f, 0.0f) }, out var redCeilingMat), Is.True);
+        Assert.That(scene.TryAddInstance(floor with { Material = redCeilingMat, Dynamic = false, AffectsGlobalIllumination = true, Transform = new(new(1.35, 0, 1.65), Quaternion.Identity, new(1.0f, 3.5f, 0.1f)) }, out _), Is.True);
+
+        scene.LightingDebugView = World3DLightingDebugView.GiSpecular;
+        byte[] specPx = Capture(h, output, 8);
+        (double specR, _, double specB) = AverageRegionRgb(specPx, Size, 40, 88, 99, 107);
+
+        scene.LightingDebugView = World3DLightingDebugView.GiDiffuse;
+        byte[] diffPx = Capture(h, output, 1);
+        (double diffR, _, double diffB) = AverageRegionRgb(diffPx, Size, 40, 88, 99, 107);
+
+        scene.LightingDebugView = World3DLightingDebugView.None;
+        byte[] litPx = Capture(h, output, 1);
+        (double litR, _, double litB) = AverageRegionRgb(litPx, Size, 40, 88, 99, 107);
+
+        Assert.That(specB, Is.GreaterThan(25.0), $"RasterGI GiSpecular should reflect the bright blue wall (halfRes={halfRes}, specR={specR:F2}, specB={specB:F2}).");
+        Assert.That(specB, Is.GreaterThan(specR * 1.5), $"GiSpecular must reflect blue wall rather than red diffuse ceiling (halfRes={halfRes}, specR={specR:F2}, specB={specB:F2}).");
+        Assert.That(diffR, Is.GreaterThan(diffB), $"GiDiffuse on the same floor should be red-dominant from the ceiling (halfRes={halfRes}, diffR={diffR:F2}, diffB={diffB:F2}).");
+        Assert.That(litB, Is.GreaterThan(litR), $"Final lit metallic floor must show the blue voxel reflection (halfRes={halfRes}, litR={litR:F2}, litB={litB:F2}).");
+    }
+
     private static void ConfigureBase(World3DScene scene, bool half)
     {
         scene.Occlusion.Enabled = scene.Shadows.Enabled = scene.Shadows.Rsm.Enabled = false;

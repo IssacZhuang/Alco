@@ -84,8 +84,8 @@ public void csMain(uint3 id : SV_DispatchThreadID)
     Texture2D<float4> momentsTex = gpu_texture<Texture2D<float4>>(root.MomentsTex.index);
     float4 centerMom = momentsTex.Load(p3);
     float histLen = centerMom.z;
-    float relVar = centerMom.w / max(centerMom.x * centerMom.x, 4e-6);
     bool reblurMode = (root.Reserved0 & 1u) != 0u;
+    float relVar = centerMom.w / max(centerMom.x * centerMom.x, reblurMode ? 4e-6 : 1e-4);
     if (reblurMode)
     {
         float darkGuard = 1.0 - smoothstep(0.01, 0.12, centerMom.x);
@@ -95,7 +95,7 @@ public void csMain(uint3 id : SV_DispatchThreadID)
             return;
         }
     }
-    else if (root.PassIndex > 0u && histLen >= 24.0 && relVar < 0.0001)
+    else if (histLen >= 24.0 && relVar < 0.0001)
     {
         dstTex[id.xy] = centerDiff;
         return;
@@ -420,8 +420,6 @@ public void csMain(uint3 id : SV_DispatchThreadID)
     static const float kernel1D[3] = { 0.25, 0.5, 0.25 };
     float4 accum = centerDiff * 0.25;
     float weightSum = 0.25;
-    float4 isoAccum = float4(0.0);
-    float isoWeight = 0.0;
 
     [unroll]
     for (int dy = -1; dy <= 1; ++dy)
@@ -448,19 +446,6 @@ public void csMain(uint3 id : SV_DispatchThreadID)
 
             float3 tapNormal = normalize(normalTex.Load(q3).xyz * 2.0 - 1.0);
             float cosN = dot(centerNormal, tapNormal);
-            float kW = kernel1D[dy + 1] * kernel1D[dx + 1];
-
-            float4 tapDiff = float4(0.0);
-            bool loadedTap = false;
-            if (root.PassIndex == 0u && relDepth <= 0.015 && cosN > -0.1)
-            {
-                tapDiff = srcTex.Load(q3);
-                loadedTap = true;
-                float isoW = kW * saturate(1.0 - relDepth / 0.015) * (0.2 + 0.8 * saturate(cosN));
-                isoAccum += tapDiff * isoW;
-                isoWeight += isoW;
-            }
-
             if (cosN < 0.8)
                 continue;
 
@@ -469,10 +454,10 @@ public void csMain(uint3 id : SV_DispatchThreadID)
             if (planeErr > maxPlaneErr)
                 continue;
 
-            if (!loadedTap)
-                tapDiff = srcTex.Load(q3);
+            float4 tapDiff = srcTex.Load(q3);
             float tapLum = gi_tonemap_luma(gi_luma(tapDiff.rgb));
 
+            float kW = kernel1D[dy + 1] * kernel1D[dx + 1];
             float nW = pow(saturate(cosN), 32.0);
             float dW = exp(-relDepth * 40.0);
             float pW = saturate(1.0 - planeErr / maxPlaneErr);
@@ -484,17 +469,5 @@ public void csMain(uint3 id : SV_DispatchThreadID)
         }
     }
 
-    float4 result = weightSum > 1e-5 ? accum / weightSum : centerDiff;
-    if (root.PassIndex == 0u && weightSum < 0.52 && isoWeight > 1e-4)
-    {
-        float4 isoAvg = isoAccum / isoWeight;
-        float isoFactor = saturate((0.52 - weightSum) / 0.22);
-        result.rgb = gi_luma(result.rgb) > gi_luma(isoAvg.rgb)
-            ? lerp(result.rgb, isoAvg.rgb, 0.75 * isoFactor)
-            : lerp(result.rgb, isoAvg.rgb, 0.35 * isoFactor);
-        result.a = result.a > isoAvg.a
-            ? lerp(result.a, isoAvg.a, 0.80 * isoFactor)
-            : lerp(result.a, isoAvg.a, 0.35 * isoFactor);
-    }
-    dstTex[id.xy] = result;
+    dstTex[id.xy] = weightSum > 1e-5 ? accum / weightSum : centerDiff;
 }
