@@ -9,7 +9,7 @@ namespace Alco.Graphics;
 
 /// <summary>Owns two queue-zero recording slots; each concurrent recording task needs its own context.</summary>
 /// <remarks>Serialize submissions with all other queue-zero operations that submit work.</remarks>
-public sealed class RenderContext : RenderingResource
+public sealed partial class RenderContext : RenderingResource
 {
     private struct OverflowPage
     {
@@ -29,6 +29,9 @@ public sealed class RenderContext : RenderingResource
         internal List<OverflowPage>? OverflowPages;
         internal GPUHeap UploadHeap;
         internal BumpAllocator? UploadData;
+        internal GPUHeap ScratchHeap;
+        internal ulong ScratchCursor;
+        internal List<GPUHeap>? SupersededScratchHeaps;
         internal TimelinePoint Completion;
         internal ulong SubmissionValue;
         internal ulong FrameId;
@@ -347,6 +350,7 @@ public sealed class RenderContext : RenderingResource
                 frame.OverflowPages[index].Allocator.Reset();
         }
         frame.UploadData?.Reset();
+        ResetScratchSlot(frame);
         _commands = frame.Pool.BeginCommands();
         _recording = true;
         _recordingId = _system.OnBeginRecording();
@@ -425,6 +429,7 @@ public sealed class RenderContext : RenderingResource
                 frame.OverflowPages[index].Allocator.Reset();
         }
         frame.UploadData?.Reset();
+        ResetScratchSlot(frame);
         frame.FrameId = 0;
         _system.OnDiscardRecording(DetachActiveRecording());
         _commands = null;
@@ -470,6 +475,7 @@ public sealed class RenderContext : RenderingResource
             frame.FrameId = 0;
             frame.Pool.Destroy();
             frame.UploadHeap.Destroy();
+            DestroyScratchSlot(frame);
             if (frame.OverflowPages != null)
             {
                 for (int index = 0; index < frame.OverflowPages.Count; ++index)
@@ -1328,6 +1334,14 @@ public sealed class RenderContext : RenderingResource
             _context._lastVariant = null;
         }
 
+        /// <summary>Binds or clears the active top-level acceleration structure for shader ray queries in subsequent draws.</summary>
+        /// <param name="scene">The built <see cref="Tlas"/> to query, or <see langword="null"/> to clear the binding.</param>
+        public void SetRayQueryScene(Tlas? scene)
+        {
+            _context.AssertScope(ScopeKind.Render, _id);
+            _context.SetRayQuerySceneCore(scene);
+        }
+
         /// <summary>Ends this render pass without submitting the frame.</summary>
         public void End()
         {
@@ -1502,6 +1516,14 @@ public sealed class RenderContext : RenderingResource
         {
             _context.AssertScope(ScopeKind.Compute, _id);
             _context.RecordingCommands.Barrier(before, beforeAccess, after, afterAccess);
+        }
+
+        /// <summary>Binds or clears the active top-level acceleration structure for shader ray queries in subsequent dispatches.</summary>
+        /// <param name="scene">The built <see cref="Tlas"/> to query, or <see langword="null"/> to clear the binding.</param>
+        public void SetRayQueryScene(Tlas? scene)
+        {
+            _context.AssertScope(ScopeKind.Compute, _id);
+            _context.SetRayQuerySceneCore(scene);
         }
 
         /// <summary>Closes compute recording without submitting commands or inserting a barrier.</summary>

@@ -222,6 +222,18 @@ internal static unsafe class D3D12BindingTests
             (int)Marshal.OffsetOf<SwapchainDesc1>(nameof(SwapchainDesc1.SampleCount)) == 16 &&
             (int)Marshal.OffsetOf<SwapchainDesc1>(nameof(SwapchainDesc1.BufferCount)) == 28 &&
             (int)Marshal.OffsetOf<SwapchainDesc1>(nameof(SwapchainDesc1.Flags)) == 44, "SwapchainDesc1 retains its 48-byte DXGI layout");
+
+        check(sizeof(RaytracingGeometryTrianglesDesc) == 48 &&
+            sizeof(RaytracingGeometryDesc) == 56 &&
+            sizeof(BuildRaytracingAccelerationStructureInputs) == 24 &&
+            sizeof(BuildRaytracingAccelerationStructureDesc) == 48 &&
+            sizeof(RaytracingAccelerationStructurePrebuildInfo) == 24 &&
+            sizeof(RaytracingInstanceDesc) == 64 &&
+            (int)Marshal.OffsetOf<RaytracingInstanceDesc>(nameof(RaytracingInstanceDesc.AccelerationStructure)) == 56 &&
+            sizeof(RaytracingAccelerationStructurePostbuildInfoDesc) == 16 &&
+            ResourceFlagRaytracingAccelerationStructure == 0x100u &&
+            RayQueryRootParameter == 2u,
+            "DXR 1.1 ray query native structs and constants retain exact Windows SDK 10.0.26100.0 layouts");
     }
 
     private static void CheckAlignment<T>(Action<bool, string> check) where T : unmanaged

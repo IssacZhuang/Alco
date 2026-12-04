@@ -674,8 +674,14 @@ namespace Metal
             ObjectiveCRuntime.objc_msgSend(NativePtr, sel_setAddressatIndex, gpuAddress, bindingIndex);
         }
 
+        public void SetResource(MTLResourceID resourceId, ulong bindingIndex)
+        {
+            ObjectiveCRuntime.objc_msgSend(NativePtr, sel_setResourceatBufferIndex, resourceId, bindingIndex);
+        }
+
         private static readonly Selector sel_release = "release";
         private static readonly Selector sel_setAddressatIndex = "setAddress:atIndex:";
+        private static readonly Selector sel_setResourceatBufferIndex = "setResource:atBufferIndex:";
     }
 
     internal struct MTL4CommandQueueDescriptor : IDisposable
@@ -1062,6 +1068,138 @@ namespace Metal
         private static readonly Selector sel_stencilAttachment = "stencilAttachment";
     }
 
+    internal struct MTL4AccelerationStructureTriangleGeometryDescriptor : IDisposable
+    {
+        public IntPtr NativePtr;
+
+        public static implicit operator IntPtr(MTL4AccelerationStructureTriangleGeometryDescriptor obj) => obj.NativePtr;
+
+        public MTL4AccelerationStructureTriangleGeometryDescriptor()
+        {
+            var cls = new ObjectiveCClass("MTL4AccelerationStructureTriangleGeometryDescriptor");
+            NativePtr = cls.AllocInit();
+        }
+
+        public void Dispose()
+        {
+            ObjectiveCRuntime.objc_msgSend(NativePtr, sel_release);
+        }
+
+        public MTL4BufferRange VertexBuffer
+        {
+            set => ObjectiveCRuntime.objc_msgSend(NativePtr, sel_setVertexBuffer, value);
+        }
+
+        public ulong VertexStride
+        {
+            set => ObjectiveCRuntime.objc_msgSend(NativePtr, sel_setVertexStride, value);
+        }
+
+        public MTL4BufferRange IndexBuffer
+        {
+            set => ObjectiveCRuntime.objc_msgSend(NativePtr, sel_setIndexBuffer, value);
+        }
+
+        public MTLIndexType IndexType
+        {
+            set => ObjectiveCRuntime.objc_msgSend(NativePtr, sel_setIndexType, (ulong)value);
+        }
+
+        public ulong TriangleCount
+        {
+            set => ObjectiveCRuntime.objc_msgSend(NativePtr, sel_setTriangleCount, value);
+        }
+
+        public bool Opaque
+        {
+            set => ObjectiveCRuntime.objc_msgSend(NativePtr, sel_setOpaque, (byte)(value ? 1 : 0));
+        }
+
+        private static readonly Selector sel_release = "release";
+        private static readonly Selector sel_setIndexBuffer = "setIndexBuffer:";
+        private static readonly Selector sel_setIndexType = "setIndexType:";
+        private static readonly Selector sel_setOpaque = "setOpaque:";
+        private static readonly Selector sel_setTriangleCount = "setTriangleCount:";
+        private static readonly Selector sel_setVertexBuffer = "setVertexBuffer:";
+        private static readonly Selector sel_setVertexStride = "setVertexStride:";
+    }
+
+    internal struct MTL4PrimitiveAccelerationStructureDescriptor : IDisposable
+    {
+        public IntPtr NativePtr;
+
+        public static implicit operator IntPtr(MTL4PrimitiveAccelerationStructureDescriptor obj) => obj.NativePtr;
+
+        public MTL4PrimitiveAccelerationStructureDescriptor()
+        {
+            var cls = new ObjectiveCClass("MTL4PrimitiveAccelerationStructureDescriptor");
+            NativePtr = cls.AllocInit();
+        }
+
+        public void Dispose()
+        {
+            ObjectiveCRuntime.objc_msgSend(NativePtr, sel_release);
+        }
+
+        public NSArray GeometryDescriptors
+        {
+            set => ObjectiveCRuntime.objc_msgSend(NativePtr, sel_setGeometryDescriptors, value);
+        }
+
+        public MTLAccelerationStructureUsage Usage
+        {
+            set => ObjectiveCRuntime.objc_msgSend(NativePtr, sel_setUsage, (ulong)value);
+        }
+
+        private static readonly Selector sel_release = "release";
+        private static readonly Selector sel_setGeometryDescriptors = "setGeometryDescriptors:";
+        private static readonly Selector sel_setUsage = "setUsage:";
+    }
+
+    internal struct MTL4InstanceAccelerationStructureDescriptor : IDisposable
+    {
+        public IntPtr NativePtr;
+
+        public static implicit operator IntPtr(MTL4InstanceAccelerationStructureDescriptor obj) => obj.NativePtr;
+
+        public MTL4InstanceAccelerationStructureDescriptor()
+        {
+            var cls = new ObjectiveCClass("MTL4InstanceAccelerationStructureDescriptor");
+            NativePtr = cls.AllocInit();
+        }
+
+        public void Dispose()
+        {
+            ObjectiveCRuntime.objc_msgSend(NativePtr, sel_release);
+        }
+
+        public ulong InstanceCount
+        {
+            set => ObjectiveCRuntime.objc_msgSend(NativePtr, sel_setInstanceCount, value);
+        }
+
+        public MTL4BufferRange InstanceDescriptorBuffer
+        {
+            set => ObjectiveCRuntime.objc_msgSend(NativePtr, sel_setInstanceDescriptorBuffer, value);
+        }
+
+        public MTLMatrixLayout InstanceTransformationMatrixLayout
+        {
+            set => ObjectiveCRuntime.objc_msgSend(NativePtr, sel_setInstanceTransformationMatrixLayout, (long)value);
+        }
+
+        public MTLAccelerationStructureUsage Usage
+        {
+            set => ObjectiveCRuntime.objc_msgSend(NativePtr, sel_setUsage, (ulong)value);
+        }
+
+        private static readonly Selector sel_release = "release";
+        private static readonly Selector sel_setInstanceCount = "setInstanceCount:";
+        private static readonly Selector sel_setInstanceDescriptorBuffer = "setInstanceDescriptorBuffer:";
+        private static readonly Selector sel_setInstanceTransformationMatrixLayout = "setInstanceTransformationMatrixLayout:";
+        private static readonly Selector sel_setUsage = "setUsage:";
+    }
+
     internal struct MTL4ComputeCommandEncoder : IDisposable
     {
         public IntPtr NativePtr;
@@ -1079,9 +1217,39 @@ namespace Metal
             ObjectiveCRuntime.objc_msgSend(NativePtr, sel_release);
         }
 
+        public void BarrierAfterQueueStages(MTLStages afterQueueStages, MTLStages beforeStages, MTL4VisibilityOptions visibilityOptions)
+        {
+            ObjectiveCRuntime.objc_msgSend(NativePtr, sel_barrierAfterQueueStagesbeforeStagesvisibilityOptions,
+                (ulong)afterQueueStages, (ulong)beforeStages, (ulong)visibilityOptions);
+        }
+
         public void BarrierAfterStages(MTLStages afterStages, MTLStages beforeQueueStages, MTL4VisibilityOptions visibilityOptions)
         {
             ObjectiveCRuntime.objc_msgSend(NativePtr, sel_barrierAfterStagesbeforeQueueStagesvisibilityOptions, (ulong)afterStages, (ulong)beforeQueueStages, (ulong)visibilityOptions);
+        }
+
+        public void BuildAccelerationStructure(MTLAccelerationStructure accelerationStructure, nint descriptor, MTL4BufferRange scratch)
+        {
+            ObjectiveCRuntime.objc_msgSend(NativePtr, sel_buildAccelerationStructuredescriptorscratchBuffer,
+                accelerationStructure, descriptor, scratch);
+        }
+
+        public void RefitAccelerationStructure(MTLAccelerationStructure source, nint descriptor, MTLAccelerationStructure destination, MTL4BufferRange scratch)
+        {
+            ObjectiveCRuntime.objc_msgSend(NativePtr, sel_refitAccelerationStructuredescriptordestinationscratchBuffer,
+                source, descriptor, destination, scratch);
+        }
+
+        public void WriteCompactedAccelerationStructureSize(MTLAccelerationStructure source, MTL4BufferRange destination)
+        {
+            ObjectiveCRuntime.objc_msgSend(NativePtr, sel_writeCompactedAccelerationStructureSizetoBuffer,
+                source, destination);
+        }
+
+        public void CopyAndCompactAccelerationStructure(MTLAccelerationStructure source, MTLAccelerationStructure destination)
+        {
+            ObjectiveCRuntime.objc_msgSend(NativePtr, sel_copyAndCompactAccelerationStructuretoAccelerationStructure,
+                source, destination);
         }
 
         public void CopyFromBuffer(MTLBuffer sourceBuffer, ulong sourceOffset, ulong sourceBytesPerRow, ulong sourceBytesPerImage, MTLSize sourceSize, MTLTexture destinationTexture, ulong destinationSlice, ulong destinationLevel, MTLOrigin destinationOrigin)
@@ -1129,7 +1297,10 @@ namespace Metal
             ObjectiveCRuntime.objc_msgSend(NativePtr, sel_setComputePipelineState, state);
         }
 
+        private static readonly Selector sel_barrierAfterQueueStagesbeforeStagesvisibilityOptions = "barrierAfterQueueStages:beforeStages:visibilityOptions:";
         private static readonly Selector sel_barrierAfterStagesbeforeQueueStagesvisibilityOptions = "barrierAfterStages:beforeQueueStages:visibilityOptions:";
+        private static readonly Selector sel_buildAccelerationStructuredescriptorscratchBuffer = "buildAccelerationStructure:descriptor:scratchBuffer:";
+        private static readonly Selector sel_copyAndCompactAccelerationStructuretoAccelerationStructure = "copyAndCompactAccelerationStructure:toAccelerationStructure:";
         private static readonly Selector sel_copyFromBuffersourceOffsetsourceBytesPerRowsourceBytesPerImagesourceSizetoTexturedestinationSlicedestinationLeveldestinationOrigin = "copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:";
         private static readonly Selector sel_copyFromBuffersourceOffsettoBufferdestinationOffsetsize = "copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:";
         private static readonly Selector sel_copyFromTexturesourceSlicesourceLevelsourceOriginsourceSizetoBufferdestinationOffsetdestinationBytesPerRowdestinationBytesPerImage = "copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:";
@@ -1137,9 +1308,11 @@ namespace Metal
         private static readonly Selector sel_dispatchThreadgroupsWithIndirectBufferthreadsPerThreadgroup = "dispatchThreadgroupsWithIndirectBuffer:threadsPerThreadgroup:";
         private static readonly Selector sel_dispatchThreadgroupsthreadsPerThreadgroup = "dispatchThreadgroups:threadsPerThreadgroup:";
         private static readonly Selector sel_endEncoding = "endEncoding";
+        private static readonly Selector sel_refitAccelerationStructuredescriptordestinationscratchBuffer = "refitAccelerationStructure:descriptor:destination:scratchBuffer:";
         private static readonly Selector sel_release = "release";
         private static readonly Selector sel_setArgumentTable = "setArgumentTable:";
         private static readonly Selector sel_setComputePipelineState = "setComputePipelineState:";
+        private static readonly Selector sel_writeCompactedAccelerationStructureSizetoBuffer = "writeCompactedAccelerationStructureSize:toBuffer:";
     }
 
     internal struct MTL4RenderCommandEncoder : IDisposable

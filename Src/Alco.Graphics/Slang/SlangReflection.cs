@@ -45,7 +45,8 @@ internal static unsafe class SlangLayoutReader
         IReadOnlyList<SlangEntryPointInfo> compiledEntries,
         string programName)
     {
-        List<ShaderParameterInfo> globals = ReadGlobalParameters(reflection);
+        bool isMetal = target is SlangCodeTarget.Msl or SlangCodeTarget.MetalLib;
+        List<ShaderParameterInfo> globals = ReadGlobalParameters(reflection, isMetal);
         ShaderRootLayout? root = ReadProgramRootLayout(
             reflection, moduleDecl, compiledEntries.Count, SlangCompileSession.ToPublicTarget(target), programName);
         List<ShaderTypeLayout> types = ReadModuleTypes(reflection, moduleDecl);
@@ -59,10 +60,11 @@ internal static unsafe class SlangLayoutReader
         };
     }
 
-    private static List<ShaderParameterInfo> ReadGlobalParameters(IntPtr reflection)
+    private static List<ShaderParameterInfo> ReadGlobalParameters(IntPtr reflection, bool isMetal)
     {
         uint count = SlangNative.spReflection_GetParameterCount(reflection);
         List<ShaderParameterInfo> parameters = new((int)count);
+        const int metalBuffer = SlangNative.SLANG_PARAMETER_CATEGORY_METAL_BUFFER;
         for (uint index = 0; index < count; index++)
         {
             IntPtr parameter = SlangNative.spReflection_GetParameterByIndex(reflection, index);
@@ -71,11 +73,19 @@ internal static unsafe class SlangLayoutReader
             IntPtr variable = SlangNative.spReflectionVariableLayout_GetVariable(parameter);
             string? name = variable != IntPtr.Zero ? SlangNative.StringFromPtr(SlangNative.spReflectionVariable_GetName(variable)) : null;
             IntPtr typeLayout = SlangNative.spReflectionVariableLayout_GetTypeLayout(parameter);
+            // For a Metal buffer declared with register(tN), Slang can reflect a zero-sized SRV
+            // category in addition to MetalBuffer. Query MetalBuffer explicitly: the generic
+            // binding accessors see a mixed category and return 0 instead of the [[buffer(N)]] slot.
+            bool hasMetalBuffer = isMetal && SlangNative.spReflectionTypeLayout_GetSize(typeLayout, metalBuffer) != 0;
             parameters.Add(new ShaderParameterInfo
             {
                 Name = name ?? string.Empty,
-                BindingIndex = SlangNative.spReflectionParameter_GetBindingIndex(parameter),
-                BindingSpace = SlangNative.spReflectionParameter_GetBindingSpace(parameter),
+                BindingIndex = hasMetalBuffer
+                    ? (uint)SlangNative.spReflectionVariableLayout_GetOffset(parameter, metalBuffer)
+                    : SlangNative.spReflectionParameter_GetBindingIndex(parameter),
+                BindingSpace = hasMetalBuffer
+                    ? (uint)SlangNative.spReflectionVariableLayout_GetSpace(parameter, metalBuffer)
+                    : SlangNative.spReflectionParameter_GetBindingSpace(parameter),
                 Type = ReadTypeLayout(typeLayout),
             });
         }
@@ -83,11 +93,12 @@ internal static unsafe class SlangLayoutReader
     }
 
     /// <summary>Gets the reflected declarations of the reserved globals from the built-in Core module.</summary>
-    public static (IntPtr RootStorage, IntPtr DrawIndex) ReadCoreGlobalDeclarations(SlangModule coreModule)
+    public static (IntPtr RootStorage, IntPtr DrawIndex, IntPtr RayQueryScene) ReadCoreGlobalDeclarations(SlangModule coreModule)
     {
         IntPtr layout = coreModule.AsComponentType().GetLayout(out _);
         IntPtr rootStorage = IntPtr.Zero;
         IntPtr drawIndex = IntPtr.Zero;
+        IntPtr rayQueryScene = IntPtr.Zero;
         uint count = SlangNative.spReflection_GetParameterCount(layout);
         for (uint index = 0; index < count; index++)
         {
@@ -100,8 +111,10 @@ internal static unsafe class SlangLayoutReader
                 rootStorage = variable;
             else if (name == "gpu_draw_index_data")
                 drawIndex = variable;
+            else if (name == "gpu_ray_query_scene")
+                rayQueryScene = variable;
         }
-        return (rootStorage, drawIndex);
+        return (rootStorage, drawIndex, rayQueryScene);
     }
 
     /// <summary>Checks whether linked code omits root storage in every compiled entry point.</summary>
@@ -625,6 +638,9 @@ internal static unsafe class SlangLayoutReader
         uint alignment = (uint)SlangNative.spReflectionTypeLayout_getAlignment(typeLayout, SlangNative.SLANG_PARAMETER_CATEGORY_UNIFORM);
         IntPtr type = SlangNative.spReflectionTypeLayout_GetType(typeLayout);
         string? typeName = type != IntPtr.Zero ? SlangNative.StringFromPtr(SlangNative.spReflectionType_GetName(type)) : null;
+        if (type != IntPtr.Zero && kind == ShaderTypeKind.Resource &&
+            SlangNative.spReflectionType_GetResourceShape(type) == SlangNative.SLANG_ACCELERATION_STRUCTURE)
+            kind = ShaderTypeKind.AccelerationStructure;
 
         ShaderScalarType scalarType = ShaderScalarType.None;
         byte vectorLength = 0;

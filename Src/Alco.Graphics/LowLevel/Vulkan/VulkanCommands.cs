@@ -211,6 +211,8 @@ internal abstract unsafe partial class VulkanCommandBuffer
 {
     internal abstract void PushAddress(uint offset, ulong address);
     internal abstract void BindIndexRange(VulkanGpuHeapOwner buffer, GPURange indices, IndexType type);
+    internal virtual void ResetRayQuery() { }
+    internal virtual void DestroyRayQuery() { }
 
     /// <summary>Binds a pipeline for subsequent draws and dispatches.</summary>
     /// <param name="pipeline">The pipeline to bind.</param>

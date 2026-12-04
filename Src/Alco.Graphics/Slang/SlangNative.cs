@@ -118,6 +118,7 @@ internal static class SlangNative
     public const int SLANG_PARAMETER_CATEGORY_PUSH_CONSTANT_BUFFER = 11;
     public const int SLANG_PARAMETER_CATEGORY_REGISTER_SPACE = 12;
     public const int SLANG_PARAMETER_CATEGORY_GENERIC = 13;
+    public const int SLANG_PARAMETER_CATEGORY_METAL_BUFFER = SLANG_PARAMETER_CATEGORY_CONSTANT_BUFFER;
 
     // 鈹€鈹€ SlangLayoutRules 鈹€鈹€
     public const int SLANG_LAYOUT_RULES_STRUCTURED_BUFFER = 2;
@@ -131,6 +132,7 @@ internal static class SlangNative
     public const int SLANG_TEXTURE_BUFFER = 0x05;
     public const int SLANG_STRUCTURED_BUFFER = 0x06;
     public const int SLANG_BYTE_ADDRESS_BUFFER = 0x07;
+    public const int SLANG_ACCELERATION_STRUCTURE = 0x09;
     public const int SLANG_TEXTURE_SHADOW_FLAG = 0x20;
     public const int SLANG_TEXTURE_ARRAY_FLAG = 0x40;
     public const int SLANG_TEXTURE_MULTISAMPLE_FLAG = 0x80;

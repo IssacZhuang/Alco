@@ -33,6 +33,8 @@ public enum RGUsage : uint
     IndirectRead = 1u << 8,
     /// <summary>Host readback visibility after transfer completion (exit barriers only).</summary>
     HostRead = 1u << 9,
+    /// <summary>Hardware acceleration structure read (tracing or TLAS build/compaction input).</summary>
+    AccelerationStructureRead = 1u << 10,
 
     // Write usages.
     /// <summary>Storage shader write in the pixel stage.</summary>
@@ -45,6 +47,8 @@ public enum RGUsage : uint
     DepthStencilWrite = 1u << 19,
     /// <summary>Transfer copy destination write.</summary>
     TransferWrite = 1u << 20,
+    /// <summary>Hardware acceleration structure build, refit, or compact-copy write.</summary>
+    AccelerationStructureWrite = 1u << 21,
 
     // Common combined shorthands.
     /// <summary>Compute shader read and storage write.</summary>
@@ -55,6 +59,8 @@ public enum RGUsage : uint
     DepthStencil = DepthStencilRead | DepthStencilWrite,
     /// <summary>Shader read in both vertex and pixel stages.</summary>
     GraphicsRead = VertexRead | PixelRead,
+    /// <summary>Hardware acceleration structure read and write (in-place refit).</summary>
+    AccelerationStructureReadWrite = AccelerationStructureRead | AccelerationStructureWrite,
 }
 
 internal static class RGUsageInfo
@@ -62,17 +68,21 @@ internal static class RGUsageInfo
     internal const RGUsage AllReads =
         RGUsage.VertexRead | RGUsage.MeshRead | RGUsage.PixelRead | RGUsage.ComputeRead |
         RGUsage.ColorAttachmentRead | RGUsage.DepthStencilRead | RGUsage.TransferRead |
-        RGUsage.IndexRead | RGUsage.IndirectRead | RGUsage.HostRead;
+        RGUsage.IndexRead | RGUsage.IndirectRead | RGUsage.HostRead | RGUsage.AccelerationStructureRead;
 
     internal const RGUsage AllWrites =
         RGUsage.PixelWrite | RGUsage.ComputeWrite | RGUsage.ColorAttachmentWrite |
-        RGUsage.DepthStencilWrite | RGUsage.TransferWrite;
+        RGUsage.DepthStencilWrite | RGUsage.TransferWrite | RGUsage.AccelerationStructureWrite;
 
     internal const RGUsage TextureOnly =
         RGUsage.ColorAttachmentRead | RGUsage.ColorAttachmentWrite |
         RGUsage.DepthStencilRead | RGUsage.DepthStencilWrite;
 
     internal const RGUsage BufferOnly = RGUsage.IndexRead | RGUsage.IndirectRead;
+
+    internal const RGUsage AccelerationStructureAllowed =
+        RGUsage.VertexRead | RGUsage.MeshRead | RGUsage.PixelRead | RGUsage.ComputeRead |
+        RGUsage.AccelerationStructureRead | RGUsage.AccelerationStructureWrite;
 
     internal static RGUsage ReadBits(RGUsage usage) => usage & AllReads;
 
@@ -161,6 +171,16 @@ internal static class RGUsageInfo
             stages |= Stage.Transfer;
             access |= Access.TransferWrite;
         }
+        if ((usage & RGUsage.AccelerationStructureRead) != 0)
+        {
+            stages |= Stage.AccelerationStructureBuild;
+            access |= Access.AccelerationStructureRead;
+        }
+        if ((usage & RGUsage.AccelerationStructureWrite) != 0)
+        {
+            stages |= Stage.AccelerationStructureBuild;
+            access |= Access.AccelerationStructureWrite;
+        }
     }
 
     // Returns every read usage flag whose stage and access bits are fully covered by the given barrier destination scope.
@@ -187,6 +207,8 @@ internal static class RGUsageInfo
             covered |= RGUsage.IndirectRead;
         if ((afterAccess & Access.HostRead) != 0 && (afterStages & Stage.Host) != 0)
             covered |= RGUsage.HostRead;
+        if ((afterAccess & Access.AccelerationStructureRead) != 0 && (all || (afterStages & Stage.AccelerationStructureBuild) != 0))
+            covered |= RGUsage.AccelerationStructureRead;
         return covered;
     }
 
@@ -314,6 +336,40 @@ public readonly struct RGBuffer : IEquatable<RGBuffer>
 
     /// <inheritdoc />
     public override string ToString() => IsValid ? $"RGBuffer(#{Index}v{Generation})" : "RGBuffer(Invalid)";
+}
+
+/// <summary>A lightweight handle identifying an acceleration structure imported into a <see cref="RenderGraph"/>.</summary>
+public readonly struct RGAccelerationStructure : IEquatable<RGAccelerationStructure>
+{
+    internal readonly ushort Index;
+    internal readonly ushort Generation;
+
+    internal RGAccelerationStructure(ushort index, ushort generation)
+    {
+        Index = index;
+        Generation = generation;
+    }
+
+    /// <summary>Whether this handle refers to a registered resource slot rather than <see langword="default"/>.</summary>
+    public bool IsValid => Generation != 0;
+
+    /// <inheritdoc />
+    public bool Equals(RGAccelerationStructure other) => Index == other.Index && Generation == other.Generation;
+
+    /// <inheritdoc />
+    public override bool Equals(object? obj) => obj is RGAccelerationStructure other && Equals(other);
+
+    /// <inheritdoc />
+    public override int GetHashCode() => (Generation << 16) | Index;
+
+    /// <summary>Tests whether two acceleration structure handles refer to the same slot and generation.</summary>
+    public static bool operator ==(RGAccelerationStructure left, RGAccelerationStructure right) => left.Equals(right);
+
+    /// <summary>Tests whether two acceleration structure handles differ.</summary>
+    public static bool operator !=(RGAccelerationStructure left, RGAccelerationStructure right) => !left.Equals(right);
+
+    /// <inheritdoc />
+    public override string ToString() => IsValid ? $"RGAccelerationStructure(#{Index}v{Generation})" : "RGAccelerationStructure(Invalid)";
 }
 
 /// <summary>Describes a transient texture resource pooled and lifetime-aliased by a <see cref="RenderGraph"/>.</summary>

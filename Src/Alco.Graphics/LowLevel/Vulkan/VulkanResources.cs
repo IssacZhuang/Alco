@@ -526,6 +526,7 @@ internal sealed unsafe partial class VulkanCommandPool
             if (!commands.TimestampPool.IsNull) this.Owner.Api.vkDestroyQueryPool(commands.TimestampPool, null);
             commands.TimestampDestinations = null;
             commands.TimestampResults = null;
+            commands.DestroyRayQuery();
         }
         this.Owner.Api.vkDestroyCommandPool(this.Handle, null);
     }

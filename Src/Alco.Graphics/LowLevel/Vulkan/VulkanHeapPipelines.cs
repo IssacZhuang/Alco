@@ -11,7 +11,7 @@ namespace Alco.Graphics.LowLevel;
 
 internal sealed unsafe partial class VulkanDevice
 {
-    private static void BufferMappings(Vk.VkDescriptorSetAndBindingMappingEXT* mappings)
+    private static uint BufferMappings(Vk.VkDescriptorSetAndBindingMappingEXT* mappings, bool inlineRayQuery)
     {
         mappings[0] = new Vk.VkDescriptorSetAndBindingMappingEXT
         {
@@ -27,6 +27,18 @@ internal sealed unsafe partial class VulkanDevice
             source = Vk.VkDescriptorMappingSourceEXT.PushAddress,
             sourceData = new Vk.VkDescriptorMappingSourceDataEXT { pushAddressOffset = 8 },
         };
+        if (!inlineRayQuery)
+            return 2;
+        mappings[2] = new Vk.VkDescriptorSetAndBindingMappingEXT
+        {
+            descriptorSet = Backend.RayQuerySet,
+            firstBinding = Backend.RayQueryBinding,
+            bindingCount = 1,
+            resourceMask = Vk.VkSpirvResourceTypeFlagsEXT.AccelerationStructure,
+            source = Vk.VkDescriptorMappingSourceEXT.PushAddress,
+            sourceData = new Vk.VkDescriptorMappingSourceDataEXT { pushAddressOffset = 16 },
+        };
+        return 3;
     }
 
     private static VulkanPso CreateHeapRasterPso(VulkanDevice device, ShaderStage firstStage, ShaderStage pixel, ReadOnlySpan<ColorTargetDesc> ColorTargets,
@@ -58,16 +70,16 @@ internal sealed unsafe partial class VulkanDevice
                 codeSize = (nuint)pixel.Code.Length,
                 pCode = (uint*)pixelCode,
             };
-            Vk.VkDescriptorSetAndBindingMappingEXT* mappings = stackalloc Vk.VkDescriptorSetAndBindingMappingEXT[2];
-            BufferMappings(mappings);
-            Vk.VkShaderDescriptorSetAndBindingMappingInfoEXT taskMapping = new() { pNext = &taskModuleInfo, mappingCount = 2, pMappings = mappings };
+            Vk.VkDescriptorSetAndBindingMappingEXT* mappings = stackalloc Vk.VkDescriptorSetAndBindingMappingEXT[3];
+            uint mappingCount = BufferMappings(mappings, device.Capabilities.InlineRayQuery);
+            Vk.VkShaderDescriptorSetAndBindingMappingInfoEXT taskMapping = new() { pNext = &taskModuleInfo, mappingCount = mappingCount, pMappings = mappings };
             Vk.VkShaderDescriptorSetAndBindingMappingInfoEXT firstStageMapping = new()
             {
                 pNext = &firstStageModuleInfo,
-                mappingCount = 2,
+                mappingCount = mappingCount,
                 pMappings = mappings,
             };
-            Vk.VkShaderDescriptorSetAndBindingMappingInfoEXT pixelMapping = new() { pNext = &pixelModuleInfo, mappingCount = 2, pMappings = mappings };
+            Vk.VkShaderDescriptorSetAndBindingMappingInfoEXT pixelMapping = new() { pNext = &pixelModuleInfo, mappingCount = mappingCount, pMappings = mappings };
             Vk.VkPipelineShaderStageCreateInfo* stages = stackalloc Vk.VkPipelineShaderStageCreateInfo[3];
             stages[0] = new Vk.VkPipelineShaderStageCreateInfo
             {
@@ -166,9 +178,9 @@ internal sealed unsafe partial class VulkanDevice
                 codeSize = (nuint)compute.Code.Length,
                 pCode = (uint*)computeCode,
             };
-            Vk.VkDescriptorSetAndBindingMappingEXT* mappings = stackalloc Vk.VkDescriptorSetAndBindingMappingEXT[2];
-            BufferMappings(mappings);
-            Vk.VkShaderDescriptorSetAndBindingMappingInfoEXT mappingInfo = new() { pNext = &moduleInfo, mappingCount = 2, pMappings = mappings };
+            Vk.VkDescriptorSetAndBindingMappingEXT* mappings = stackalloc Vk.VkDescriptorSetAndBindingMappingEXT[3];
+            uint mappingCount = BufferMappings(mappings, this.Capabilities.InlineRayQuery);
+            Vk.VkShaderDescriptorSetAndBindingMappingInfoEXT mappingInfo = new() { pNext = &moduleInfo, mappingCount = mappingCount, pMappings = mappings };
             Vk.VkPipelineShaderStageCreateInfo stage = new()
             {
                 pNext = &mappingInfo,

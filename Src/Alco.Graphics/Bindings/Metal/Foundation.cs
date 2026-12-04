@@ -184,12 +184,18 @@ namespace Metal
             return new(ObjectiveCRuntime.IntPtr_objc_msgSend(new ObjectiveCClass("NSArray"), sel_arrayWithObject, pObject));
         }
 
+        public static unsafe NSArray Array(nint* objects, ulong count)
+        {
+            return new(ObjectiveCRuntime.IntPtr_objc_msgSend(new ObjectiveCClass("NSArray"), sel_arrayWithObjectscount, (nint)objects, count));
+        }
+
         public IntPtr Object(ulong index)
         {
             return new(ObjectiveCRuntime.IntPtr_objc_msgSend(NativePtr, sel_objectAtIndex, index));
         }
 
         private static readonly Selector sel_arrayWithObject = "arrayWithObject:";
+        private static readonly Selector sel_arrayWithObjectscount = "arrayWithObjects:count:";
         private static readonly Selector sel_count = "count";
         private static readonly Selector sel_objectAtIndex = "objectAtIndex:";
         private static readonly Selector sel_release = "release";

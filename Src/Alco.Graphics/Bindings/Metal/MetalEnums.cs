@@ -41,6 +41,17 @@ namespace Metal
         ResourceAlias = 1 << 1,
     }
 
+    [Flags]
+    internal enum MTLAccelerationStructureUsage : ulong
+    {
+        None = 0,
+        Refit = 1 << 0,
+        PreferFastBuild = 1 << 1,
+        ExtendedLimits = 1 << 2,
+        PreferFastIntersection = 1 << 4,
+        MinimizeMemory = 1 << 5,
+    }
+
     internal enum MTLBlendFactor : ulong
     {
         Zero = 0,
@@ -170,6 +181,12 @@ namespace Metal
         DontCare = 0,
         Load = 1,
         Clear = 2,
+    }
+
+    internal enum MTLMatrixLayout : long
+    {
+        ColumnMajor = 0,
+        RowMajor = 1,
     }
 
     internal enum MTLPixelFormat : ulong

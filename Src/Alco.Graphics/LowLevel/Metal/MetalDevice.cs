@@ -44,6 +44,7 @@ internal sealed class NativeCommandBuffer : IDisposable
     public int FirstIndirect;
     public int IndirectCount;
     public bool HasGpuWork;
+    public bool RayQueryBuildBoundary;
     public NativeCommandBuffer? Next;
 
     /// <summary>The optional preparation buffer recorded before this buffer.</summary>
@@ -231,6 +232,8 @@ internal sealed unsafe partial class MetalDevice : GPUDevice
             device.BufferViews = new BufferViewSlots((ulong*)device.BufferViewTable.Contents);
             device.CreateDrawOrdinals();
             device.TimestampQueryCount = desc.TimestampQueryCount;
+            bool apple9 = device.MtlDevice.SupportsFamily(Mtl.MTLGPUFamily.Apple9);
+            bool rayQuery = apple9 && device.MtlDevice.SupportsRaytracing && device.MtlDevice.SupportsRaytracingFromRender;
             device.Capabilities = new DeviceCaps
             {
                 DeviceName = device.MtlDevice.Name.ToString()!,
@@ -248,8 +251,11 @@ internal sealed unsafe partial class MetalDevice : GPUDevice
                 TextureCompressionBc = device.MtlDevice.SupportsBCTextureCompression,
                 TextureCompressionAstc = true,
                 StorageInputOutput16 = true,
-                IndirectMeshDraw = device.MtlDevice.SupportsFamily(Mtl.MTLGPUFamily.Apple9),
+                IndirectMeshDraw = apple9,
                 MaxIndirectDrawCount = IndirectDrawCapacity,
+                InlineRayQuery = rayQuery,
+                AccelerationStructureUpdate = rayQuery,
+                AccelerationStructureCompaction = rayQuery,
             };
             return device;
         }

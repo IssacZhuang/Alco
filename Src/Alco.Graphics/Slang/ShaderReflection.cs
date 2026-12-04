@@ -30,6 +30,8 @@ public enum ShaderTypeKind : byte
     Pointer = 18,
     DynamicResource = 19,
     Enum = 20,
+    /// <summary>A raytracing acceleration structure bound for inline ray queries.</summary>
+    AccelerationStructure = byte.MaxValue,
 }
 
 /// <summary>The scalar component type of a scalar, vector, matrix, or enum layout.</summary>

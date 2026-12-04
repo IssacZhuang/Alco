@@ -40,12 +40,13 @@ internal static unsafe partial class VulkanBackend
     internal static void RecordBarrier(VulkanDeviceBase state, Vk.VkCommandBuffer commandBuffer, Stage before, Access beforeAccess,
                                        Stage after, Access afterAccess)
     {
+        bool inlineRayQuery = state.Capabilities.InlineRayQuery;
         Vk.VkMemoryBarrier2 memoryBarrier = new()
         {
-            srcStageMask = Backend.ToVk(before),
-            srcAccessMask = Backend.ToVk(beforeAccess, state.DescriptorReadAccess),
-            dstStageMask = Backend.ToVk(after),
-            dstAccessMask = Backend.ToVk(afterAccess, state.DescriptorReadAccess),
+            srcStageMask = Backend.ToVk(before, inlineRayQuery),
+            srcAccessMask = Backend.ToVk(beforeAccess, state.DescriptorReadAccess, inlineRayQuery),
+            dstStageMask = Backend.ToVk(after, inlineRayQuery),
+            dstAccessMask = Backend.ToVk(afterAccess, state.DescriptorReadAccess, inlineRayQuery),
         };
         Vk.VkDependencyInfo dependency = new()
         {
@@ -249,6 +250,7 @@ internal sealed unsafe partial class VulkanCommandPool
             }
             commands.Submitted = false;
             commands.TimestampCount = 0;
+            commands.ResetRayQuery();
         }
         Backend.AssertVk(this.Owner.Api.vkResetCommandPool(this.Handle, Vk.VkCommandPoolResetFlags.None));
         this.NextBuffer = this.First;

@@ -18,7 +18,9 @@ public sealed unsafe class GPUHeapPool
     }
 
     private readonly GPUDevice Device;
+    private readonly Func<ulong, GPUHeap>? CreateHeap;
     private readonly MemoryType Memory;
+    private readonly ulong MinimumAlignment;
     private readonly ulong MaxHeapSize;
     private readonly ulong Budget;
     private readonly HeapPoolRanges Ranges;
@@ -32,11 +34,17 @@ public sealed unsafe class GPUHeapPool
     /// <param name="desc">Positive heap sizes, budget, and metadata capacity; the maximum heap size must cover the initial size.</param>
     /// <param name="memory">The memory type of every backing heap.</param>
     public GPUHeapPool(GPUDevice device, in HeapPoolDesc desc, MemoryType memory = MemoryType.CpuVisible)
+        : this(device, in desc, memory, null, Alignment) { }
+
+    internal GPUHeapPool(GPUDevice device, in HeapPoolDesc desc, MemoryType memory, Func<ulong, GPUHeap>? createHeap, ulong alignment = Alignment)
     {
         Debug.Assert(desc.InitialHeapSize != 0 && desc.MaxHeapSize >= desc.InitialHeapSize && desc.Budget != 0);
         Debug.Assert(desc.InitialAllocationCapacity != 0);
+        Debug.Assert(alignment >= Alignment && (alignment & (alignment - 1)) == 0);
         Device = device;
+        CreateHeap = createHeap;
         Memory = memory;
+        MinimumAlignment = alignment;
         MaxHeapSize = desc.MaxHeapSize;
         Budget = desc.Budget;
         NextHeapSize = desc.InitialHeapSize;
@@ -56,22 +64,25 @@ public sealed unsafe class GPUHeapPool
         Destroyed = true;
     }
 
-    /// <summary>Allocates bytes at a 16-byte-aligned buffer offset, reserving a multiple of 16 bytes.</summary>
+    /// <summary>Allocates bytes at a pool-aligned buffer offset, reserving a multiple of the pool alignment.</summary>
     /// <param name="byteCount">The positive requested size in bytes.</param>
     /// <returns>The exact requested range, or an empty allocation when the budget cannot accommodate it; GPU-only memory has no CPU mapping.</returns>
     /// <exception cref="GPUException">A backing heap could not be created.</exception>
-    public HeapAllocation<byte> Allocate(ulong byteCount)
+    public HeapAllocation<byte> Allocate(ulong byteCount) => AllocateAligned(byteCount, MinimumAlignment);
+
+    internal HeapAllocation<byte> AllocateAligned(ulong byteCount, ulong alignment)
     {
-        Debug.Assert(!Destroyed && byteCount != 0);
+        ulong effectiveAlignment = Math.Max(alignment, MinimumAlignment);
+        Debug.Assert(!Destroyed && byteCount != 0 && (effectiveAlignment & (effectiveAlignment - 1)) == 0);
         if (byteCount > ulong.MaxValue - (Alignment - 1))
             return new HeapAllocation<byte>();
 
         ulong size = (byteCount + Alignment - 1) & ~(Alignment - 1);
-        if (!Ranges.TryAllocate(size, Alignment, out HeapPoolRanges.Allocation allocation))
+        if (!Ranges.TryAllocate(size, effectiveAlignment, out HeapPoolRanges.Allocation allocation))
         {
-            if (!Grow(byteCount, out uint heapIndex))
+            if (!Grow(size, out uint heapIndex))
                 return new HeapAllocation<byte>();
-            bool allocated = Ranges.TryAllocate(size, Alignment, out allocation);
+            bool allocated = Ranges.TryAllocate(size, effectiveAlignment, out allocation);
             Debug.Assert(allocated && allocation.HeapIndex == heapIndex);
         }
         if (EmptyHeap == allocation.HeapIndex)
@@ -173,8 +184,8 @@ public sealed unsafe class GPUHeapPool
         ulong targetSize = dedicated ? byteCount : NextHeapSize;
         while (targetSize < byteCount)
             targetSize = targetSize <= MaxHeapSize / 2 ? targetSize * 2 : MaxHeapSize;
-        ulong heapSize = (Math.Min(targetSize, available) + Alignment - 1) & ~(Alignment - 1);
-        GPUHeap heap = Device.CreateGPUHeap(heapSize, Memory);
+        ulong heapSize = (Math.Min(targetSize, available) + MinimumAlignment - 1) & ~(MinimumAlignment - 1);
+        GPUHeap heap = CreateHeap != null ? CreateHeap(heapSize) : Device.CreateGPUHeap(heapSize, Memory);
         heapIndex = Ranges.AddHeap(heapSize);
         if (heapIndex >= Heaps.Length)
             Array.Resize(ref Heaps, Math.Max(Heaps.Length * 2, (int)heapIndex + 1));

@@ -25,11 +25,12 @@ public readonly record struct RenderingMemoryStats(
     uint LiveSamplers,
     HeapPoolStatistics CpuBufferPool,
     HeapPoolStatistics GpuBufferPool,
-    HeapPoolStatistics TexturePool);
+    HeapPoolStatistics TexturePool,
+    uint LiveAccelerationStructures = 0);
 
 /// <summary>Owns shared GPU storage and descriptor heaps. Independent resources may be created and reclaimed concurrently.</summary>
 /// <remarks>Initialize and destroy with exclusive access; keep the device alive until destruction.</remarks>
-public sealed class RenderingSystem : IDisposable
+public sealed partial class RenderingSystem : IDisposable
 {
     private const ulong DefaultUploadStagingByteCount = 16 * 1024 * 1024;
 
@@ -76,6 +77,7 @@ public sealed class RenderingSystem : IDisposable
     private uint _liveBuffers;
     private uint _liveTextures;
     private uint _liveSamplers;
+    private uint _liveAccelerationStructures;
     private byte _pipelineMissPolicy;
     private readonly object _warmupSync = new();
     private readonly Dictionary<WarmUpKey, Task> _pendingWarmups = [];
@@ -234,7 +236,8 @@ public sealed class RenderingSystem : IDisposable
         uint liveSamplers;
         lock (_samplerLock)
             liveSamplers = _liveSamplers;
-        return new RenderingMemoryStats(liveBuffers, liveTextures, liveSamplers, cpuBufferPool, gpuBufferPool, texturePool);
+        return new RenderingMemoryStats(liveBuffers, liveTextures, liveSamplers, cpuBufferPool, gpuBufferPool, texturePool,
+            Volatile.Read(ref _liveAccelerationStructures));
     }
 
     /// <summary>Reports whether <paramref name="texture"/> is non-null, undisposed, and owned by this system.</summary>
@@ -985,7 +988,7 @@ public sealed class RenderingSystem : IDisposable
         _samplers.Destroy();
         _textureWhite.DestroyImmediate();
         ReclaimAllPostedReleases();
-        for (int pass = 0; pass < 2 && (_liveBuffers != 0 || _liveTextures != 0 || _liveSamplers != 0); ++pass)
+        for (int pass = 0; pass < 2 && (_liveBuffers != 0 || _liveTextures != 0 || _liveSamplers != 0 || _liveAccelerationStructures != 0); ++pass)
         {
             GC.Collect();
             GC.WaitForPendingFinalizers();
@@ -994,8 +997,8 @@ public sealed class RenderingSystem : IDisposable
         _frameTimeline.Destroy();
         _uploadQueue.Destroy();
         Debug.Assert(
-            _liveBuffers == 0 && _liveTextures == 0 && _liveSamplers == 0,
-            $"Leaked GPU resources on RenderingSystem.Dispose: buffers={_liveBuffers}, textures={_liveTextures}, samplers={_liveSamplers}");
+            _liveBuffers == 0 && _liveTextures == 0 && _liveSamplers == 0 && _liveAccelerationStructures == 0,
+            $"Leaked GPU resources on RenderingSystem.Dispose: buffers={_liveBuffers}, textures={_liveTextures}, samplers={_liveSamplers}, accelerationStructures={_liveAccelerationStructures}");
         _samplerDescriptors.Destroy();
         _textureDescriptors.Destroy();
         _texturePool.Destroy();

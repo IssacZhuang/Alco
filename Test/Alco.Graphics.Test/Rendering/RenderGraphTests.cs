@@ -14,6 +14,7 @@ internal static unsafe class RenderGraphTests
         TestValidation(check);
         TestAliasingAndPooling(check);
         TestBarrierPlanning(check);
+        TestAccelerationStructureSync(check);
         TestZeroSteadyStateAllocations(check);
     }
 
@@ -648,6 +649,86 @@ internal static unsafe class RenderGraphTests
         check(extSync.SyncedReads == RGUsage.PixelRead,
             "PropagateGlobalBarrier with Stage.AllCommands marks ColorWrite synced once beforeAccess covers ColorWrite");
         testPools.Destroy();
+    }
+
+    private static void TestAccelerationStructureSync(Action<bool, string> check)
+    {
+        RenderGraph graph = new(new Extent2D(64, 64), "RayQuerySyncGraph");
+        object blasToken = new();
+        object tlasToken = new();
+        object unusedBlasToken = new();
+        RGBuffer outBuf = graph.CreateTransientBuffer(new RGBufferDesc { Name = "rq_out", SizeBytes = 256 });
+        RGAccelerationStructure blas = graph.ImportDryRunAccelerationStructure(blasToken, "blas");
+        RGAccelerationStructure tlas = graph.ImportDryRunAccelerationStructure(tlasToken, "tlas");
+        RGAccelerationStructure unusedBlas = graph.ImportDryRunAccelerationStructure(unusedBlasToken, "unused_blas");
+
+        graph.Use(new LambdaNode(b =>
+        {
+            RenderGraphPassBuilder pUnused = b.AddPass("UnusedBlasBuild");
+            pUnused.Write(unusedBlas, RGUsage.AccelerationStructureWrite);
+
+            RenderGraphPassBuilder pBlas = b.AddPass("BuildBlas");
+            pBlas.Write(blas, RGUsage.AccelerationStructureWrite);
+
+            RenderGraphPassBuilder pTlas = b.AddPass("BuildTlas");
+            pTlas.Read(blas, RGUsage.AccelerationStructureRead);
+            pTlas.Write(tlas, RGUsage.AccelerationStructureWrite);
+
+            RenderGraphPassBuilder pTrace = b.AddPass("TraceRays");
+            pTrace.Read(tlas, RGUsage.ComputeRead);
+            pTrace.Write(outBuf, RGUsage.ComputeWrite);
+            pTrace.ProducesOutput();
+        }));
+
+        graph.CompileDryRun();
+        ReadOnlySpan<RenderGraphPassReport> f1 = graph.PassReports;
+        check(graph.Statistics.AlivePassCount == 3 && IsPassCulled(graph, "UnusedBlasBuild"),
+            "RenderGraph culls unreferenced AS build pass while keeping BLAS->TLAS->Compute chain alive");
+        check(f1[2].Barrier == new RGBarrier
+        {
+            Before = Stage.AccelerationStructureBuild,
+            BeforeAccess = Access.AccelerationStructureWrite,
+            After = Stage.AccelerationStructureBuild,
+            AfterAccess = Access.AccelerationStructureRead,
+        }, "BuildTlas emits exact BLAS write -> AS read barrier");
+        check(f1[3].Barrier == new RGBarrier
+        {
+            Before = Stage.AccelerationStructureBuild,
+            BeforeAccess = Access.AccelerationStructureWrite,
+            After = Stage.Compute | Stage.AccelerationStructureBuild,
+            AfterAccess = Access.ShaderRead | Access.AccelerationStructureRead,
+        }, "Compute trace pass reading TLAS emits exact AS write -> Compute + AS read barrier");
+
+        // Frame 2: TLAS read in Frame 1 TraceRays must force a WAR barrier before Frame 2 BuildTlas overwrites TLAS.
+        graph.CompileDryRun();
+        ReadOnlySpan<RenderGraphPassReport> f2 = graph.PassReports;
+        check((f2[2].Barrier.Before & Stage.Compute) != 0 &&
+            (f2[2].Barrier.After & Stage.AccelerationStructureBuild) != 0 &&
+            (f2[2].Barrier.AfterAccess & Access.AccelerationStructureWrite) != 0,
+            "Frame 2 emits cross-frame WAR + AS write visibility barrier before rebuilding TLAS read in Frame 1");
+        graph.Dispose();
+
+        // In-place refit + steady-state zero GC allocations test.
+        RenderGraph refitGraph = new(new Extent2D(64, 64), "RefitZeroAlloc");
+        object refitTlasToken = new();
+        RGAccelerationStructure refitTlas = refitGraph.ImportDryRunAccelerationStructure(refitTlasToken, "refit_tlas");
+        refitGraph.Use(new LambdaNode(b =>
+        {
+            RenderGraphPassBuilder pRefit = b.AddPass("RefitTlas");
+            pRefit.ReadWrite(refitTlas, RGUsage.AccelerationStructureReadWrite);
+
+            RenderGraphPassBuilder pQuery = b.AddPass("Query");
+            pQuery.Read(refitTlas, RGUsage.ComputeRead);
+            pQuery.ProducesOutput();
+        }));
+        for (int i = 0; i < 5; ++i)
+            refitGraph.CompileDryRun();
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 50; ++i)
+            refitGraph.CompileDryRun();
+        long alloc = GC.GetAllocatedBytesForCurrentThread() - before;
+        check(alloc == 0, $"RenderGraph AS steady-state compilation allocates 0 bytes (allocated={alloc})");
+        refitGraph.Dispose();
     }
 
     private static void TestZeroSteadyStateAllocations(Action<bool, string> check)

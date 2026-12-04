@@ -286,6 +286,9 @@ internal abstract unsafe partial class VulkanDeviceBase
         Vk.VkPhysicalDeviceShaderUntypedPointersFeaturesKHR enabledUntypedPointers = new() { shaderUntypedPointers = true };
         Vk.VkPhysicalDeviceUnifiedImageLayoutsFeaturesKHR enabledUnifiedImageLayouts = new() { unifiedImageLayouts = true };
         Vk.VkPhysicalDeviceMeshShaderFeaturesEXT enabledMeshShader = new() { taskShader = true, meshShader = true };
+        bool rayQueryRequested = !compact && selected.InlineRayQuery;
+        Vk.VkPhysicalDeviceAccelerationStructureFeaturesKHR enabledAccelerationStructure = new() { accelerationStructure = true };
+        Vk.VkPhysicalDeviceRayQueryFeaturesKHR enabledRayQuery = new() { rayQuery = true };
         Vk.VkPhysicalDeviceSwapchainMaintenance1FeaturesKHR enabledSwapchainMaintenance1 = new() { swapchainMaintenance1 = true };
         void* presentationFeatures = presentation ? &enabledSwapchainMaintenance1 : null;
         enabledFeatures.pNext = &enabledVulkan11;
@@ -319,7 +322,9 @@ internal abstract unsafe partial class VulkanDeviceBase
             enabledAddressCommands.pNext = &enabledUntypedPointers;
             enabledUntypedPointers.pNext = selected.UnifiedImageLayouts ? &enabledUnifiedImageLayouts : (void*)&enabledMeshShader;
             enabledUnifiedImageLayouts.pNext = &enabledMeshShader;
-            enabledMeshShader.pNext = presentationFeatures;
+            enabledMeshShader.pNext = rayQueryRequested ? &enabledAccelerationStructure : presentationFeatures;
+            enabledAccelerationStructure.pNext = &enabledRayQuery;
+            enabledRayQuery.pNext = presentationFeatures;
 
             enabledFeatures.features.shaderInt16 = true;
             enabledVulkan11.storageBuffer16BitAccess = true;
@@ -346,7 +351,7 @@ internal abstract unsafe partial class VulkanDeviceBase
         enabledVulkan11.shaderDrawParameters = true;
         enabledVulkan12.scalarBlockLayout = true;
         enabledVulkan12.timelineSemaphore = true;
-        enabledVulkan12.hostQueryReset = selected.Timestamps[0] || selected.Timestamps[1] || selected.Timestamps[2];
+        enabledVulkan12.hostQueryReset = selected.Timestamps[0] || selected.Timestamps[1] || selected.Timestamps[2] || rayQueryRequested;
         enabledVulkan12.bufferDeviceAddress = true;
 
         uint[] requestedCounts = { desc.DesiredQueueCount, desc.DesiredComputeQueueCount, desc.DesiredCopyQueueCount };
@@ -377,7 +382,7 @@ internal abstract unsafe partial class VulkanDeviceBase
             firstQueue += QueueCounts[type];
         }
 
-        const int maxDeviceExtensionCount = 8;
+        const int maxDeviceExtensionCount = 12;
         byte* deviceNameStorage = stackalloc byte[(int)(maxDeviceExtensionCount * VK_MAX_EXTENSION_NAME_SIZE)];
         byte** enabledDeviceExtensions = stackalloc byte*[maxDeviceExtensionCount];
         int deviceNameCursor = 0;
@@ -411,6 +416,15 @@ internal abstract unsafe partial class VulkanDeviceBase
                     CopyExtensionName(VK_KHR_UNIFIED_IMAGE_LAYOUTS_EXTENSION_NAME, deviceNameStorage, ref deviceNameCursor);
             enabledDeviceExtensions[enabledDeviceExtensionCount++] =
                 CopyExtensionName(VK_EXT_MESH_SHADER_EXTENSION_NAME, deviceNameStorage, ref deviceNameCursor);
+            if (rayQueryRequested)
+            {
+                enabledDeviceExtensions[enabledDeviceExtensionCount++] =
+                    CopyExtensionName(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME, deviceNameStorage, ref deviceNameCursor);
+                enabledDeviceExtensions[enabledDeviceExtensionCount++] =
+                    CopyExtensionName(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME, deviceNameStorage, ref deviceNameCursor);
+                enabledDeviceExtensions[enabledDeviceExtensionCount++] =
+                    CopyExtensionName(VK_KHR_RAY_QUERY_EXTENSION_NAME, deviceNameStorage, ref deviceNameCursor);
+            }
         }
         if (presentation)
         {
@@ -487,6 +501,10 @@ internal abstract unsafe partial class VulkanDeviceBase
         NativeMemory.Clear(device.BufferViewTable.mapped, BufferViewSlots.Capacity * sizeof(ulong));
         device.BufferViews = new BufferViewSlots((ulong*)device.BufferViewTable.mapped);
 
+        bool inlineRayQuery = rayQueryRequested && HasRayQueryEntryPoints(device) && SupportsRayQueryHeapMemory(device);
+        if (inlineRayQuery)
+            device.RayQueryProperties = selected.RayQueryProperties;
+
         fixed (byte* namePointer = device.PhysicalProperties.deviceName)
         {
             device.Capabilities = new DeviceCaps
@@ -506,6 +524,9 @@ internal abstract unsafe partial class VulkanDeviceBase
                 StorageInputOutput16 = selected.StorageInputOutput16,
                 IndirectMeshDraw = !compact,
                 MaxIndirectDrawCount = device.PhysicalProperties.limits.maxDrawIndirectCount,
+                InlineRayQuery = inlineRayQuery,
+                AccelerationStructureUpdate = inlineRayQuery,
+                AccelerationStructureCompaction = inlineRayQuery,
             };
         }
         if (!compact)

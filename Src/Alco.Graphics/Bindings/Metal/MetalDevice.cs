@@ -35,6 +35,23 @@ namespace Metal
 
         public bool SupportsBCTextureCompression => ObjectiveCRuntime.bool_objc_msgSend(NativePtr, sel_supportsBCTextureCompression);
 
+        public bool SupportsRaytracing => ObjectiveCRuntime.byte_objc_msgSend(NativePtr, sel_supportsRaytracing) != 0;
+
+        public bool SupportsRaytracingFromRender => ObjectiveCRuntime.byte_objc_msgSend(NativePtr, sel_supportsRaytracingFromRender) != 0;
+
+        public MTLAccelerationStructureSizes GetAccelerationStructureSizes(nint descriptor)
+        {
+            if (RuntimeInformation.ProcessArchitecture == Architecture.X64)
+            {
+                ObjectiveCRuntime.MTLAccelerationStructureSizes_objc_msgSend_stret(
+                    out var sizes, NativePtr, sel_accelerationStructureSizesWithDescriptor, descriptor);
+                return sizes;
+            }
+
+            return ObjectiveCRuntime.MTLAccelerationStructureSizes_objc_msgSend(
+                NativePtr, sel_accelerationStructureSizesWithDescriptor, descriptor);
+        }
+
         public MTLSizeAndAlign HeapBufferSizeAndAlign(ulong length, MTLResourceOptions options)
         {
             return ObjectiveCRuntime.MTLSizeAndAlign_objc_msgSend(NativePtr, sel_heapBufferSizeAndAlignWithLengthoptions, length, (ulong)options);
@@ -43,6 +60,11 @@ namespace Metal
         public MTLSizeAndAlign HeapTextureSizeAndAlign(MTLTextureDescriptor desc)
         {
             return ObjectiveCRuntime.MTLSizeAndAlign_objc_msgSend(NativePtr, sel_heapTextureSizeAndAlignWithDescriptor, desc);
+        }
+
+        public MTLAccelerationStructure NewAccelerationStructure(ulong size)
+        {
+            return new(ObjectiveCRuntime.IntPtr_objc_msgSend(NativePtr, sel_newAccelerationStructureWithSize, size));
         }
 
         public MTL4Archive NewArchive(NSURL url, ref NSError error)
@@ -143,10 +165,12 @@ namespace Metal
             return ObjectiveCRuntime.bool_objc_msgSend(NativePtr, sel_supportsFamily, (long)gpuFamily);
         }
 
+        private static readonly Selector sel_accelerationStructureSizesWithDescriptor = "accelerationStructureSizesWithDescriptor:";
         private static readonly Selector sel_heapBufferSizeAndAlignWithLengthoptions = "heapBufferSizeAndAlignWithLength:options:";
         private static readonly Selector sel_heapTextureSizeAndAlignWithDescriptor = "heapTextureSizeAndAlignWithDescriptor:";
         private static readonly Selector sel_maxArgumentBufferSamplerCount = "maxArgumentBufferSamplerCount";
         private static readonly Selector sel_name = "name";
+        private static readonly Selector sel_newAccelerationStructureWithSize = "newAccelerationStructureWithSize:";
         private static readonly Selector sel_newArchiveWithURLerror = "newArchiveWithURL:error:";
         private static readonly Selector sel_newArgumentTableWithDescriptorerror = "newArgumentTableWithDescriptor:error:";
         private static readonly Selector sel_newBufferWithByteslengthoptions = "newBufferWithBytes:length:options:";
@@ -169,6 +193,8 @@ namespace Metal
         private static readonly Selector sel_release = "release";
         private static readonly Selector sel_supportsBCTextureCompression = "supportsBCTextureCompression";
         private static readonly Selector sel_supportsFamily = "supportsFamily:";
+        private static readonly Selector sel_supportsRaytracing = "supportsRaytracing";
+        private static readonly Selector sel_supportsRaytracingFromRender = "supportsRaytracingFromRender";
     }
 
     internal struct MTLLibrary : IDisposable

@@ -173,6 +173,7 @@ internal sealed unsafe partial class D3D12CommandBuffer
         PackedArgumentsUsed = true;
         CommandRootSignature(Native, Owner.RootSignature, false);
         CommandRootAddress(Native, BoundRoot, false);
+        if (BoundTlas != 0) CommandRootTlas(Native, BoundTlas, false);
         NativePipeline = 0;
         PipelineDirty = true;
         BeginPackedSegment(preserveContents: true);

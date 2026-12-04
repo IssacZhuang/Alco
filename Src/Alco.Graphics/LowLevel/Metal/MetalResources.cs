@@ -370,7 +370,7 @@ internal sealed unsafe partial class MetalCommandBuffer : GPUCommandBuffer
         NativeBuffers = Native = new NativeCommandBuffer(Owner.MtlDevice);
         try
         {
-            using Mtl.MTL4ArgumentTableDescriptor descriptor = new() { MaxBufferBindCount = MetalInterop.ArgDrawOrdinalIndex + 1, InitializeBindings = true };
+            using Mtl.MTL4ArgumentTableDescriptor descriptor = new() { MaxBufferBindCount = MetalInterop.ArgRayQuerySceneIndex + 1, InitializeBindings = true };
             if (descriptor.NativePtr == 0) throw MetalBackend.CreationFailure(default, "command argument table descriptor");
             Mtl.NSError error = default;
             Arguments = Owner.MtlDevice.NewArgumentTable(descriptor, ref error);

@@ -137,6 +137,7 @@ internal static class ShaderCompilerTests
         TestComposedIrAndZeroSessionWarmStart(check);
         TestMultiTargetCacheIsolation(check);
         TestCacheStalenessAndCorruptionSafety(check);
+        TestRayQueryBindingAndAbi(check);
     }
 
     private static void TestEmbeddedIncludeReflectionAndLifetime(Action<bool, string> check)
@@ -318,6 +319,116 @@ internal static class ShaderCompilerTests
             ShaderPipelineKind.Compute);
         check(optedOut.Stages.Count == 1 && optedOut.Reflection.Globals.Count > 0,
             "ValidateAbi = false permits compiling shaders with non-ABI global bindings");
+    }
+
+    private static void TestRayQueryBindingAndAbi(Action<bool, string> check)
+    {
+        const string rayQuerySource = """
+            import Core;
+
+            [GPURoot]
+            struct RayRoot
+            {
+                GPUBufferView Output;
+                float3 Origin;
+                float TMax;
+            };
+
+            [shader("compute")]
+            [numthreads(1, 1, 1)]
+            void computeMain()
+            {
+                RayRoot root = gpu_load_root<RayRoot>();
+                RayDesc ray;
+                ray.Origin = root.Origin;
+                ray.Direction = float3(0.0, 0.0, 1.0);
+                ray.TMin = 0.001;
+                ray.TMax = root.TMax;
+                RayQuery<RAY_FLAG_NONE> query;
+                query.TraceRayInline(gpu_ray_query_scene, RAY_FLAG_NONE, 0xFF, ray);
+                query.Proceed();
+                uint hit = query.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? 1u : 0u;
+                gpu_store<uint>(root.Output, 0, hit);
+            }
+            """;
+
+        foreach (ShaderTarget target in new[] { ShaderTarget.Spirv, ShaderTarget.Dxil, ShaderTarget.MetalSource })
+        {
+            if (!ShaderCompiler.IsTargetSupported(target))
+                continue;
+            using ShaderCompiler compiler = new(target);
+            CompiledShader compiled = compiler.CompileSource($"ray_query_{target}", "ray_query_test.slang",
+                rayQuerySource, ShaderPipelineKind.Compute);
+            ShaderStage stage = compiled.GetGpuStage(ShaderStageKind.Compute);
+            bool hasGlobalAs = compiled.Reflection.Globals.Any(g =>
+                g.Type.Kind == ShaderTypeKind.AccelerationStructure &&
+                g.BindingIndex == Backend.RayQueryBinding &&
+                (target == ShaderTarget.MetalSource || g.BindingSpace == Backend.RayQuerySet));
+            check(compiled.Stages.Count == 1 && !stage.Code.IsEmpty && hasGlobalAs,
+                $"RayQuery shader with gpu_ray_query_scene compiles and reflects AS global at ABI slot 5 for {target}");
+        }
+
+        // VulkanCompact explicitly omits gpu_ray_query_scene via ALCO_GRAPHICS_VULKAN_COMPACT.
+        bool compactRejectedRayQuery = false;
+        using (ShaderCompiler compactCompiler = new(ShaderTarget.SpirvCompact))
+        {
+            try
+            {
+                compactCompiler.CompileSource("ray_query_compact_fail", "ray_query_test.slang",
+                    rayQuerySource, ShaderPipelineKind.Compute);
+            }
+            catch (ShaderCompilationException)
+            {
+                compactRejectedRayQuery = true;
+            }
+        }
+        check(compactRejectedRayQuery, "SpirvCompact rejects shaders referencing gpu_ray_query_scene");
+
+        // Regular shaders without ray query continue compiling on SpirvCompact without regression.
+        using (ShaderCompiler compactCompiler = new(ShaderTarget.SpirvCompact))
+        {
+            CompiledShader compactOk = compactCompiler.CompileSource("compact_non_rq", "compact_non_rq.slang",
+                EmbeddedIncludeSource, ShaderPipelineKind.Compute,
+                new ShaderCompileOptions { SpecializationArgs = ["MatteModel"] });
+            check(compactOk.Stages.Count == 1 && !compactOk.GetGpuStage(ShaderStageKind.Compute).Code.IsEmpty,
+                "SpirvCompact compiles Core shaders without ray queries cleanly");
+        }
+
+        // Custom RaytracingAccelerationStructure at a non-ABI slot or duplicate TLAS is rejected.
+        const string wrongSlotSource = """
+            import Core;
+            [[vk::binding(6, 0)]]
+            RaytracingAccelerationStructure IllegalScene : register(t6);
+            [GPURoot]
+            struct SimpleRoot { GPUBufferView Output; };
+            [shader("compute")] [numthreads(1, 1, 1)]
+            void computeMain()
+            {
+                SimpleRoot root = gpu_load_root<SimpleRoot>();
+                RayDesc ray;
+                ray.Origin = float3(0, 0, 0);
+                ray.Direction = float3(0, 0, 1);
+                ray.TMin = 0.01;
+                ray.TMax = 10.0;
+                RayQuery<RAY_FLAG_NONE> q;
+                q.TraceRayInline(IllegalScene, RAY_FLAG_NONE, 0xFF, ray);
+                q.Proceed();
+                gpu_store<uint>(root.Output, 0, q.CommittedStatus());
+            }
+            """;
+        bool wrongSlotRejected = false;
+        using (ShaderCompiler spirvCompiler = new(ShaderTarget.Spirv))
+        {
+            try
+            {
+                spirvCompiler.CompileSource("wrong_as_slot", "wrong_as_slot.slang", wrongSlotSource, ShaderPipelineKind.Compute);
+            }
+            catch (ShaderCompilationException)
+            {
+                wrongSlotRejected = true;
+            }
+        }
+        check(wrongSlotRejected, "ShaderCompiler rejects global RaytracingAccelerationStructure outside Set 0 Binding 5");
     }
 
     private static void TestSpecializedRoots(Action<bool, string> check)

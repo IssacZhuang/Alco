@@ -9,6 +9,7 @@ internal enum VkAccessFlags2 : ulong
     IndirectCommandRead = 0x1UL,
     IndexRead = 0x2UL,
     UniformRead = 0x8UL,
+    ShaderRead = 0x20UL,
     ColorAttachmentRead = 0x80UL,
     ColorAttachmentWrite = 0x100UL,
     DepthStencilAttachmentRead = 0x200UL,
@@ -18,11 +19,27 @@ internal enum VkAccessFlags2 : ulong
     HostRead = 0x2000UL,
     MemoryRead = 0x8000UL,
     MemoryWrite = 0x10000UL,
+    AccelerationStructureReadKHR = 0x00200000UL,
+    AccelerationStructureWriteKHR = 0x00400000UL,
     ShaderSampledRead = 0x100000000UL,
     ShaderStorageRead = 0x200000000UL,
     ShaderStorageWrite = 0x400000000UL,
     SamplerHeapReadEXT = 0x200000000000000UL,
     ResourceHeapReadEXT = 0x400000000000000UL,
+}
+
+internal enum VkAccelerationStructureBuildTypeKHR
+{
+    Host = 0,
+    Device = 1,
+    HostOrDevice = 2,
+}
+
+internal enum VkAccelerationStructureTypeKHR
+{
+    TopLevel = 0,
+    BottomLevel = 1,
+    Generic = 2,
 }
 
 [Flags]
@@ -101,7 +118,32 @@ internal enum VkBufferUsageFlags
     IndexBuffer = 0x40,
     IndirectBuffer = 0x100,
     ShaderDeviceAddress = 0x20000,
+    AccelerationStructureBuildInputReadOnlyKHR = 0x80000,
+    AccelerationStructureStorageKHR = 0x100000,
     DescriptorHeapEXT = 0x10000000,
+}
+
+[Flags]
+internal enum VkBuildAccelerationStructureFlagsKHR
+{
+    None = 0,
+    AllowUpdate = 0x1,
+    AllowCompaction = 0x2,
+    PreferFastTrace = 0x4,
+    PreferFastBuild = 0x8,
+    LowMemory = 0x10,
+}
+
+internal enum VkBuildAccelerationStructureModeKHR
+{
+    Build = 0,
+    Update = 1,
+}
+
+internal enum VkCopyAccelerationStructureModeKHR
+{
+    Clone = 0,
+    Compact = 1,
 }
 
 [Flags]
@@ -346,6 +388,7 @@ internal enum VkFormat
     R32Sfloat = 100,
     R32G32Uint = 101,
     R32G32Sfloat = 103,
+    R32G32B32Sfloat = 106,
     R32G32B32A32Uint = 107,
     R32G32B32A32Sfloat = 109,
     B10G11R11UfloatPack32 = 122,
@@ -389,6 +432,31 @@ internal enum VkFormatFeatureFlags2 : ulong
     TransferDst = 0x8000UL,
     StorageReadWithoutFormat = 0x80000000UL,
     StorageWriteWithoutFormat = 0x100000000UL,
+    AccelerationStructureVertexBufferKHR = 0x20000000UL,
+}
+
+internal enum VkGeometryTypeKHR
+{
+    Triangles = 0,
+    Aabbs = 1,
+    Instances = 2,
+}
+
+[Flags]
+internal enum VkGeometryFlagsKHR
+{
+    None = 0,
+    Opaque = 1,
+}
+
+[Flags]
+internal enum VkGeometryInstanceFlagsKHR
+{
+    None = 0,
+    TriangleFacingCullDisable = 0x1,
+    TriangleFlipFacing = 0x2,
+    ForceOpaque = 0x4,
+    ForceNoOpaque = 0x8,
 }
 
 internal enum VkFrontFace
@@ -636,6 +704,8 @@ internal enum VkPipelineStageFlags2 : ulong
     IndexInput = 0x1000000000UL,
     TaskShaderEXT = 0x80000UL,
     MeshShaderEXT = 0x100000UL,
+    AccelerationStructureBuildKHR = 0x02000000UL,
+    AccelerationStructureCopyKHR = 0x10000000UL,
 }
 
 [Flags]
@@ -710,11 +780,13 @@ internal enum VkQueryResultFlags
 {
     None = 0,
     Bit64 = 0x1,
+    Wait = 0x2,
 }
 
 internal enum VkQueryType
 {
     Timestamp = 2,
+    AccelerationStructureCompactedSizeKHR = 1000150000,
 }
 
 [Flags]
@@ -862,6 +934,7 @@ internal enum VkSpirvResourceTypeFlagsEXT
     None = 0,
     UniformBuffer = 0x20,
     ReadOnlyStorageBuffer = 0x40,
+    AccelerationStructure = 0x100,
 }
 
 [Flags]
@@ -1005,6 +1078,19 @@ internal enum VkStructureType
     SwapchainPresentModesCreateInfoKHR = 1000275002,
     ReleaseSwapchainImagesInfoKHR = 1000275005,
     PhysicalDeviceUnifiedImageLayoutsFeaturesKHR = 1000527000,
+    AccelerationStructureBuildGeometryInfoKHR = 1000150000,
+    AccelerationStructureDeviceAddressInfoKHR = 1000150002,
+    AccelerationStructureGeometryAabbsDataKHR = 1000150003,
+    AccelerationStructureGeometryInstancesDataKHR = 1000150004,
+    AccelerationStructureGeometryTrianglesDataKHR = 1000150005,
+    AccelerationStructureGeometryKHR = 1000150006,
+    AccelerationStructureVersionInfoKHR = 1000150009,
+    CopyAccelerationStructureInfoKHR = 1000150010,
+    PhysicalDeviceAccelerationStructureFeaturesKHR = 1000150013,
+    PhysicalDeviceAccelerationStructurePropertiesKHR = 1000150014,
+    AccelerationStructureCreateInfoKHR = 1000150017,
+    AccelerationStructureBuildSizesInfoKHR = 1000150020,
+    PhysicalDeviceRayQueryFeaturesKHR = 1000348013,
 }
 
 [Flags]

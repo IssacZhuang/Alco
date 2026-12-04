@@ -214,6 +214,7 @@ internal sealed unsafe partial class D3D12CommandPool : GPUCommandPool
         commands.NativePipeline = 0;
         commands.PipelineDirty = true;
         commands.BoundRoot = 0;
+        commands.BoundTlas = 0;
         commands.DepthState = new DepthStencilState();
         commands.HasIndices = false;
         commands.BoundIndices = default;
@@ -245,6 +246,7 @@ internal sealed unsafe partial class D3D12CommandPool : GPUCommandPool
             if (commands.Swapchain != null) commands.CancelSwapchainAcquire(commands.Swapchain);
             D3D12Interop.CheckExecution(CommandResetAllocator(commands.Allocator), "ID3D12CommandAllocator.Reset");
             commands.ResetPackedArguments();
+            commands.ResetRayQuery();
             Array.Clear(commands.UsedSwapchains, 0, (int)commands.SwapchainCount);
             Array.Clear(commands.ColorViews);
             Array.Clear(commands.ResolveViews);
@@ -340,6 +342,7 @@ internal sealed unsafe partial class D3D12CommandBuffer : GPUCommandBuffer
     internal nint NativePipeline;
     internal bool PipelineDirty;
     internal ulong BoundRoot;
+    internal ulong BoundTlas;
     internal bool HasIndices;
     internal nint ResourceHeap;
     internal nint SamplerHeap;
@@ -363,6 +366,7 @@ internal sealed unsafe partial class D3D12CommandBuffer : GPUCommandBuffer
         Release(Allocator);
         ResetPackedArguments();
         PackedArguments.Destroy();
+        DestroyRayQuery();
         Release(TimestampHeap);
         if (TimestampResults != null) CommandUnmapReadback(TimestampReadback);
         Release(TimestampReadback);
@@ -443,10 +447,12 @@ internal sealed unsafe partial class D3D12CommandBuffer : GPUCommandBuffer
         // Direct-indexed heaps must be bound before the root signature; heap changes must retain the root SRV on both bind points.
         CommandRootSignature(Native, Owner.RootSignature, false);
         CommandRootAddress(Native, BoundRoot, false);
+        if (BoundTlas != 0) CommandRootTlas(Native, BoundTlas, false);
         if (Owner.Queues[Pool.QueueIndex].Type == 0)
         {
             CommandRootSignature(Native, Owner.RootSignature, true);
             CommandRootAddress(Native, BoundRoot, true);
+            if (BoundTlas != 0) CommandRootTlas(Native, BoundTlas, true);
             CommandZeroDrawIndex(Native);
         }
     }
@@ -538,24 +544,36 @@ internal sealed unsafe partial class D3D12CommandBuffer : GPUCommandBuffer
                 destinationAccess |= 0x80;
             }
         }
-        CommandGlobalBarrier* barriers = stackalloc CommandGlobalBarrier[4];
+        CommandGlobalBarrier* barriers = stackalloc CommandGlobalBarrier[5];
         uint count = 0;
         bool execution = false;
-        uint classes = InRenderPass ? 3u : 1u;
+        uint* masks = stackalloc uint[4];
+        masks[0] = ~(CommandNoAccess | 0x28u | CommandAccessAccelerationStructureRead | CommandAccessAccelerationStructureWrite);
+        masks[1] = CommandAccessAccelerationStructureRead | CommandAccessAccelerationStructureWrite;
+        masks[2] = 8u;
+        masks[3] = 0x20u;
+        uint classes = InRenderPass ? 4u : 2u;
         for (uint i = 0; i < classes; ++i)
         {
-            // Global barriers cannot combine accesses that require different texture layouts.
-            uint mask = i == 0 ? ~(CommandNoAccess | 0x28u) : i == 1 ? 8u : 0x20u;
+            // Global barriers cannot combine accesses that require different texture layouts or incompatible AS sync scopes.
+            uint mask = masks[i];
             uint from = sourceAccess & mask;
             uint to = destinationAccess & mask;
             if (from == 0 && to == 0) continue;
             // A depth-write release must retain the writable layout and depth-cache scope.
-            bool depthRelease = i == 2 && from != 0 && to == 0;
+            bool depthRelease = i == 3 && from != 0 && to == 0;
             if (depthRelease) to = from;
             if (from == 0) from = CommandNoAccess;
             if (to == 0) to = CommandNoAccess;
             uint memorySource = depthRelease ? CommandSyncDepth : MemoryBarrierStages(source, from);
             uint memoryDestination = depthRelease ? CommandSyncDepth : MemoryBarrierStages(destination, to);
+            from = CompatibleAccess(memorySource, from);
+            to = CompatibleAccess(memoryDestination, to);
+            if (memorySource == 0 || memoryDestination == 0 || (from == CommandNoAccess && to == CommandNoAccess))
+            {
+                execution = true;
+                continue;
+            }
             barriers[count++] = new CommandGlobalBarrier
             {
                 SyncBefore = memorySource,
@@ -1299,8 +1317,16 @@ internal sealed unsafe partial class D3D12CommandBuffer : GPUCommandBuffer
             result |= colorOutput | (before ? CommandSyncIndirect | geometry | CommandSyncDepth | CommandSyncPixel : 0u);
         if ((stages & Stage.Compute) != 0) result |= CommandSyncCompute | (before ? CommandSyncIndirect : 0u);
         if ((stages & Stage.Transfer) != 0) result |= CommandSyncCopy;
+        if (Owner.Capabilities.InlineRayQuery && (stages & Stage.AccelerationStructureBuild) != 0)
+            result |= CommandSyncBuildRaytracing | CommandSyncCopyRaytracing | CommandSyncEmitPostbuildInfo;
         int queueType = Owner.Queues[Pool.QueueIndex].Type;
-        if (queueType == 2) result &= CommandSyncCompute | CommandSyncIndirect | CommandSyncCopy;
+        if (queueType == 2)
+        {
+            uint computeMask = CommandSyncCompute | CommandSyncIndirect | CommandSyncCopy;
+            if (Owner.Capabilities.InlineRayQuery)
+                computeMask |= CommandSyncBuildRaytracing | CommandSyncCopyRaytracing | CommandSyncEmitPostbuildInfo;
+            result &= computeMask;
+        }
         if (queueType == 3) result &= CommandSyncCopy;
         return result;
     }
@@ -1310,12 +1336,43 @@ internal sealed unsafe partial class D3D12CommandBuffer : GPUCommandBuffer
         if (stages == CommandSyncAll || access == CommandNoAccess) return stages;
         uint compatible = 0;
         if ((access & 0xc00) != 0) compatible |= CommandSyncCopy;
-        if ((access & 0x90) != 0) compatible |= CommandSyncVertex | CommandSyncPixel | CommandSyncCompute;
+        if ((access & 0x80) != 0) compatible |= CommandSyncVertex | CommandSyncPixel | CommandSyncCompute | CommandSyncBuildRaytracing;
+        if ((access & 0x10) != 0) compatible |= CommandSyncVertex | CommandSyncPixel | CommandSyncCompute | CommandSyncBuildRaytracing | CommandSyncEmitPostbuildInfo;
         if ((access & 8) != 0) compatible |= CommandSyncRender;
         if ((access & 0x60) != 0) compatible |= CommandSyncDepth;
         if ((access & 0x200) != 0) compatible |= CommandSyncIndirect;
         if ((access & 4) != 0) compatible |= CommandSyncIndex;
+        if ((access & CommandAccessAccelerationStructureRead) != 0)
+            compatible |= CommandSyncVertex | CommandSyncPixel | CommandSyncCompute | CommandSyncBuildRaytracing | CommandSyncCopyRaytracing | CommandSyncEmitPostbuildInfo;
+        if ((access & CommandAccessAccelerationStructureWrite) != 0)
+            compatible |= CommandSyncBuildRaytracing | CommandSyncCopyRaytracing;
         return stages & compatible;
+    }
+
+    private static uint CompatibleAccess(uint stages, uint access)
+    {
+        if (stages == CommandSyncAll || access == CommandNoAccess) return access;
+        if ((access & 0xc00) != 0 && (stages & CommandSyncCopy) == 0)
+            access &= ~0xc00u;
+        if ((access & 0x80) != 0 && (stages & (CommandSyncVertex | CommandSyncPixel | CommandSyncCompute | CommandSyncBuildRaytracing)) == 0)
+            access &= ~0x80u;
+        if ((access & 0x10) != 0 && (stages & (CommandSyncVertex | CommandSyncPixel | CommandSyncCompute | CommandSyncBuildRaytracing | CommandSyncEmitPostbuildInfo)) == 0)
+            access &= ~0x10u;
+        if ((access & 0x200) != 0 && (stages & CommandSyncIndirect) == 0)
+            access &= ~0x200u;
+        if ((access & 4) != 0 && (stages & CommandSyncIndex) == 0)
+            access &= ~4u;
+        if ((access & CommandAccessAccelerationStructureWrite) != 0 &&
+            (stages & (CommandSyncBuildRaytracing | CommandSyncCopyRaytracing)) == 0)
+        {
+            access &= ~CommandAccessAccelerationStructureWrite;
+        }
+        if ((access & CommandAccessAccelerationStructureRead) != 0 &&
+            (stages & (CommandSyncVertex | CommandSyncPixel | CommandSyncCompute | CommandSyncBuildRaytracing | CommandSyncCopyRaytracing | CommandSyncEmitPostbuildInfo)) == 0)
+        {
+            access &= ~CommandAccessAccelerationStructureRead;
+        }
+        return access == 0 ? CommandNoAccess : access;
     }
 
     private uint BarrierAccess(Access access)
@@ -1334,6 +1391,11 @@ internal sealed unsafe partial class D3D12CommandBuffer : GPUCommandBuffer
         if ((access & Access.IndirectRead) != 0) result |= 0x200;
         if ((access & Access.IndexRead) != 0) result |= 4;
         if ((access & Access.DescriptorRead) != 0) result |= 0x80;
+        if (Owner.Capabilities.InlineRayQuery)
+        {
+            if ((access & Access.AccelerationStructureRead) != 0) result |= CommandAccessAccelerationStructureRead | CommandAccessShaderResource;
+            if ((access & Access.AccelerationStructureWrite) != 0) result |= CommandAccessAccelerationStructureWrite | CommandAccessUnorderedAccess;
+        }
         return result == 0 ? CommandNoAccess : result;
     }
 

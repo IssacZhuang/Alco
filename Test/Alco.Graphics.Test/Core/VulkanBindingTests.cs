@@ -110,6 +110,23 @@ internal static unsafe class VulkanBindingTests
             sizeof(Vk.VkDeviceMemoryImageCopyKHR) == 88 && sizeof(Vk.VkBindIndexBuffer3InfoKHR) == 40 &&
             sizeof(Vk.VkPushDataInfoEXT) == 40,
             "submission, swapchain, and device-address command structs retain exact 64-bit sizes");
+
+        check(sizeof(Vk.VkAccelerationStructureKHR) == 8 &&
+            sizeof(Vk.VkAccelerationStructureInstanceKHR) == 64 &&
+            (int)Marshal.OffsetOf<Vk.VkAccelerationStructureInstanceKHR>(nameof(Vk.VkAccelerationStructureInstanceKHR.accelerationStructureReference)) == 56 &&
+            sizeof(Vk.VkAccelerationStructureGeometryTrianglesDataKHR) == 64 &&
+            sizeof(Vk.VkAccelerationStructureGeometryInstancesDataKHR) == 32 &&
+            sizeof(Vk.VkAccelerationStructureGeometryDataKHR) == 64 &&
+            sizeof(Vk.VkAccelerationStructureGeometryKHR) == 96 &&
+            sizeof(Vk.VkAccelerationStructureBuildGeometryInfoKHR) == 80 &&
+            sizeof(Vk.VkAccelerationStructureBuildRangeInfoKHR) == 16 &&
+            sizeof(Vk.VkAccelerationStructureBuildSizesInfoKHR) == 40 &&
+            sizeof(Vk.VkAccelerationStructureCreateInfoKHR) == 64 &&
+            sizeof(Vk.VkAccelerationStructureDeviceAddressInfoKHR) == 24 &&
+            sizeof(Vk.VkCopyAccelerationStructureInfoKHR) == 40 &&
+            (int)Vk.VkQueryType.AccelerationStructureCompactedSizeKHR == 1000150000 &&
+            Vk.VkPipelineStageFlags2.AccelerationStructureBuildKHR == (Vk.VkPipelineStageFlags2)(1UL << 25),
+            "Vulkan KHR acceleration structure structs and enums match vulkan_core.h 1.4 layout");
     }
 
     private static void RunDefaultStructureTypeChecks(Action<bool, string> check)
@@ -126,7 +143,18 @@ internal static unsafe class VulkanBindingTests
             new Vk.VkSubmitInfo2().sType == Vk.VkStructureType.SubmitInfo2 &&
             new Vk.VkSwapchainCreateInfoKHR().sType == Vk.VkStructureType.SwapchainCreateInfoKHR &&
             new Vk.VkPushDataInfoEXT().sType == Vk.VkStructureType.PushDataInfoEXT &&
-            new Vk.VkBindIndexBuffer3InfoKHR().sType == Vk.VkStructureType.BindIndexBuffer3InfoKHR,
+            new Vk.VkBindIndexBuffer3InfoKHR().sType == Vk.VkStructureType.BindIndexBuffer3InfoKHR &&
+            new Vk.VkPhysicalDeviceRayQueryFeaturesKHR().sType == Vk.VkStructureType.PhysicalDeviceRayQueryFeaturesKHR &&
+            new Vk.VkPhysicalDeviceAccelerationStructureFeaturesKHR().sType == Vk.VkStructureType.PhysicalDeviceAccelerationStructureFeaturesKHR &&
+            new Vk.VkPhysicalDeviceAccelerationStructurePropertiesKHR().sType == Vk.VkStructureType.PhysicalDeviceAccelerationStructurePropertiesKHR &&
+            new Vk.VkAccelerationStructureGeometryTrianglesDataKHR().sType == Vk.VkStructureType.AccelerationStructureGeometryTrianglesDataKHR &&
+            new Vk.VkAccelerationStructureGeometryInstancesDataKHR().sType == Vk.VkStructureType.AccelerationStructureGeometryInstancesDataKHR &&
+            new Vk.VkAccelerationStructureGeometryKHR().sType == Vk.VkStructureType.AccelerationStructureGeometryKHR &&
+            new Vk.VkAccelerationStructureBuildGeometryInfoKHR().sType == Vk.VkStructureType.AccelerationStructureBuildGeometryInfoKHR &&
+            new Vk.VkAccelerationStructureBuildSizesInfoKHR().sType == Vk.VkStructureType.AccelerationStructureBuildSizesInfoKHR &&
+            new Vk.VkAccelerationStructureCreateInfoKHR().sType == Vk.VkStructureType.AccelerationStructureCreateInfoKHR &&
+            new Vk.VkAccelerationStructureDeviceAddressInfoKHR().sType == Vk.VkStructureType.AccelerationStructureDeviceAddressInfoKHR &&
+            new Vk.VkCopyAccelerationStructureInfoKHR().sType == Vk.VkStructureType.CopyAccelerationStructureInfoKHR,
             "parameterless constructors auto-initialize Vulkan sType fields");
     }
 

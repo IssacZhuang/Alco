@@ -13,7 +13,7 @@ internal sealed unsafe partial class VulkanDevice
     internal override VulkanCommandBuffer AllocateCommands() => new VulkanHeapCommandBuffer { Owner = this };
 }
 
-internal sealed unsafe class VulkanHeapCommandBuffer : VulkanCommandBuffer
+internal sealed unsafe partial class VulkanHeapCommandBuffer : VulkanCommandBuffer
 {
     internal override void PushAddress(uint offset, ulong address)
     {

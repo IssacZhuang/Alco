@@ -16,6 +16,11 @@ internal static unsafe partial class Backend
     // Standard bindless heap capacities, uniform across backends and clamped by each backend's device limits.
     public const uint BindlessTextureDescriptorCapacity = 1_000_000;
     public const uint BindlessSamplerDescriptorCapacity = 1024;
+    // Set 0 binding 5 / register(t5) avoids Root(0), Metal tex(1)/sampler(2), BufferTable(3), and DrawIndex(4).
+    internal const uint RayQuerySet = 0;
+    internal const uint RayQueryBinding = 5;
+    internal const ulong AccelerationStructureStorageAlignment = 256;
+    internal const uint MaxAccelerationStructureInstanceId = 0xFFFFFFu;
 
     public static void RequireError(Error error, string operation)
     {

@@ -1027,11 +1027,12 @@ public sealed class ShaderCompiler : IDisposable
             SlangComponentType linked = program.Linked!;
             IntPtr layout = linked.GetLayout(out _);
             SlangModule? core = program.Owner?.FindLoadedModule("Core")?.Native;
-            (IntPtr coreRootStorage, IntPtr coreDrawIndex) =
+            (IntPtr coreRootStorage, IntPtr coreDrawIndex, IntPtr coreRayQueryScene) =
                 core is { FilePath: string path } && CanonicalizeVirtualOrDiskPath(path) == BuiltinModuleVirtualPath
                     ? SlangLayoutReader.ReadCoreGlobalDeclarations(core)
                     : default;
 
+            bool hasRayQueryScene = false;
             uint count = SlangNative.spReflection_GetParameterCount(layout);
             int index = 0;
             for (uint i = 0; i < count; i++)
@@ -1052,14 +1053,33 @@ public sealed class ShaderCompiler : IDisposable
 
                 // Slang reflects even unused Core globals; do not excuse a user global at the same slot.
                 bool isRootStorage = global.BindingSpace == 0 && global.Name == "gpu_root_storage" &&
-                    (hasRoot ? isMetal || global.BindingIndex == 0 :
+                    (hasRoot ? global.BindingIndex == 0 :
                         global.BindingIndex == 0 && variable != IntPtr.Zero && variable == coreRootStorage &&
                         SlangLayoutReader.IsRootStorageUnused(linked, Target, program.EntryPoints.Length));
-                bool isBufferTable = global.BindingSpace == 0 && (isMetal || global.BindingIndex == 3) &&
+                bool isBufferTable = global.BindingSpace == 0 && global.BindingIndex == 3 &&
                     global.Name == "gpu_buffer_table";
-                bool isMetalPool = isMetal && global.Name is "gpu_texture_pool_base" or "gpu_sampler_heap";
-                if (isRootStorage || isBufferTable || isMetalPool)
+                bool isMetalPool = isMetal && global.BindingSpace == 0 &&
+                    ((global.Name == "gpu_texture_pool_base" && global.BindingIndex == MetalInterop.ArgTextureHeapIndex) ||
+                     (global.Name == "gpu_sampler_heap" && global.BindingIndex == MetalInterop.ArgSamplerHeapIndex));
+                bool isAccelerationStructure = global.Type.Kind == ShaderTypeKind.AccelerationStructure;
+                bool isRayQueryTlas = Target != ShaderTarget.SpirvCompact && isAccelerationStructure &&
+                    global.BindingSpace == Backend.RayQuerySet && global.BindingIndex == Backend.RayQueryBinding &&
+                    !hasRayQueryScene &&
+                    (global.Name != "gpu_ray_query_scene" || coreRayQueryScene == IntPtr.Zero || variable == coreRayQueryScene);
+                if (isRayQueryTlas)
+                    hasRayQueryScene = true;
+                if (isRootStorage || isBufferTable || isMetalPool || isRayQueryTlas)
                     continue;
+
+                if (isAccelerationStructure)
+                {
+                    string message = Target == ShaderTarget.SpirvCompact
+                        ? $"Shader '{program.ModuleName}' declares TLAS '{global.Name}', which is unsupported on VulkanCompact."
+                        : hasRayQueryScene
+                            ? $"Shader '{program.ModuleName}' declares duplicate TLAS '{global.Name}' at binding {Backend.RayQueryBinding}; only one TLAS is supported."
+                            : $"Shader '{program.ModuleName}' declares TLAS '{global.Name}' (space {global.BindingSpace}, binding {global.BindingIndex}), violating the Alco.Graphics bindless ABI. Use register(t{Backend.RayQueryBinding}) in space {Backend.RayQuerySet} or gpu_ray_query_scene from Core.";
+                    throw new ShaderCompilationException(message, Target, program.ModuleName);
+                }
 
                 throw new ShaderCompilationException(
                     $"Shader '{program.ModuleName}' declares global parameter '{global.Name}' (space {global.BindingSpace}, binding {global.BindingIndex}), " +
@@ -1323,6 +1343,8 @@ public sealed class ShaderCompiler : IDisposable
         List<(string Name, string Value)> merged = MergeDefines(_options.Defines, requestDefines);
         if (Target is ShaderTarget.MetalSource or ShaderTarget.MetalLibrary)
             AddDefineIfAbsent(merged, "ALCO_GRAPHICS_METAL", "1");
+        else if (Target == ShaderTarget.SpirvCompact)
+            AddDefineIfAbsent(merged, "ALCO_GRAPHICS_VULKAN_COMPACT", "1");
         merged.Sort(static (a, b) => StringComparer.Ordinal.Compare(a.Name, b.Name));
         return merged;
     }

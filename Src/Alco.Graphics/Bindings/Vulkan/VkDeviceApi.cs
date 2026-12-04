@@ -137,6 +137,15 @@ internal sealed unsafe partial class VkDeviceApi
     public readonly PFN_vkVoidFunction vkReleaseSwapchainImagesEXT_ptr;
     public readonly PFN_vkVoidFunction vkCmdDrawMeshTasksEXT_ptr;
     public readonly PFN_vkVoidFunction vkCmdDrawMeshTasksIndirectEXT_ptr;
+    public readonly PFN_vkVoidFunction vkCmdResetQueryPool_ptr;
+    public readonly PFN_vkVoidFunction vkCmdCopyQueryPoolResults_ptr;
+    public readonly PFN_vkVoidFunction vkCreateAccelerationStructureKHR_ptr;
+    public readonly PFN_vkVoidFunction vkDestroyAccelerationStructureKHR_ptr;
+    public readonly PFN_vkVoidFunction vkGetAccelerationStructureDeviceAddressKHR_ptr;
+    public readonly PFN_vkVoidFunction vkGetAccelerationStructureBuildSizesKHR_ptr;
+    public readonly PFN_vkVoidFunction vkCmdBuildAccelerationStructuresKHR_ptr;
+    public readonly PFN_vkVoidFunction vkCmdWriteAccelerationStructuresPropertiesKHR_ptr;
+    public readonly PFN_vkVoidFunction vkCmdCopyAccelerationStructureKHR_ptr;
 
     public VkDeviceApi(VkInstanceApi api, in VkDevice device)
     {
@@ -270,6 +279,15 @@ internal sealed unsafe partial class VkDeviceApi
         vkReleaseSwapchainImagesEXT_ptr = api.vkGetDeviceProcAddr(device.Handle, "vkReleaseSwapchainImagesEXT"u8);
         vkCmdDrawMeshTasksEXT_ptr = api.vkGetDeviceProcAddr(device.Handle, "vkCmdDrawMeshTasksEXT"u8);
         vkCmdDrawMeshTasksIndirectEXT_ptr = api.vkGetDeviceProcAddr(device.Handle, "vkCmdDrawMeshTasksIndirectEXT"u8);
+        vkCmdResetQueryPool_ptr = api.vkGetDeviceProcAddr(device.Handle, "vkCmdResetQueryPool"u8);
+        vkCmdCopyQueryPoolResults_ptr = api.vkGetDeviceProcAddr(device.Handle, "vkCmdCopyQueryPoolResults"u8);
+        vkCreateAccelerationStructureKHR_ptr = api.vkGetDeviceProcAddr(device.Handle, "vkCreateAccelerationStructureKHR"u8);
+        vkDestroyAccelerationStructureKHR_ptr = api.vkGetDeviceProcAddr(device.Handle, "vkDestroyAccelerationStructureKHR"u8);
+        vkGetAccelerationStructureDeviceAddressKHR_ptr = api.vkGetDeviceProcAddr(device.Handle, "vkGetAccelerationStructureDeviceAddressKHR"u8);
+        vkGetAccelerationStructureBuildSizesKHR_ptr = api.vkGetDeviceProcAddr(device.Handle, "vkGetAccelerationStructureBuildSizesKHR"u8);
+        vkCmdBuildAccelerationStructuresKHR_ptr = api.vkGetDeviceProcAddr(device.Handle, "vkCmdBuildAccelerationStructuresKHR"u8);
+        vkCmdWriteAccelerationStructuresPropertiesKHR_ptr = api.vkGetDeviceProcAddr(device.Handle, "vkCmdWriteAccelerationStructuresPropertiesKHR"u8);
+        vkCmdCopyAccelerationStructureKHR_ptr = api.vkGetDeviceProcAddr(device.Handle, "vkCmdCopyAccelerationStructureKHR"u8);
     }
 
     public void vkDestroyDevice(VkAllocationCallbacks* allocator)
@@ -681,4 +699,47 @@ internal sealed unsafe partial class VkDeviceApi
 
     public void vkCmdDrawMeshTasksIndirectEXT(VkCommandBuffer commandBuffer, VkBuffer buffer, ulong offset, uint drawCount, uint stride) =>
         ((delegate* unmanaged<VkCommandBuffer, VkBuffer, ulong, uint, uint, void>)vkCmdDrawMeshTasksIndirectEXT_ptr.Value)(commandBuffer, buffer, offset, drawCount, stride);
+
+    public void vkCmdResetQueryPool(VkCommandBuffer commandBuffer, VkQueryPool queryPool, uint firstQuery, uint queryCount) =>
+        ((delegate* unmanaged<VkCommandBuffer, VkQueryPool, uint, uint, void>)vkCmdResetQueryPool_ptr.Value)(commandBuffer, queryPool, firstQuery, queryCount);
+
+    public void vkCmdCopyQueryPoolResults(VkCommandBuffer commandBuffer, VkQueryPool queryPool, uint firstQuery, uint queryCount,
+        VkBuffer dstBuffer, ulong dstOffset, ulong stride, VkQueryResultFlags flags) =>
+        ((delegate* unmanaged<VkCommandBuffer, VkQueryPool, uint, uint, VkBuffer, ulong, ulong, VkQueryResultFlags, void>)vkCmdCopyQueryPoolResults_ptr.Value)
+            (commandBuffer, queryPool, firstQuery, queryCount, dstBuffer, dstOffset, stride, flags);
+
+    public VkResult vkCreateAccelerationStructureKHR(VkAccelerationStructureCreateInfoKHR* createInfo, VkAllocationCallbacks* allocator,
+        out VkAccelerationStructureKHR accelerationStructure)
+    {
+        Unsafe.SkipInit(out accelerationStructure);
+        fixed (VkAccelerationStructureKHR* asPtr = &accelerationStructure)
+            return ((delegate* unmanaged<VkDevice, VkAccelerationStructureCreateInfoKHR*, VkAllocationCallbacks*, VkAccelerationStructureKHR*, VkResult>)
+                vkCreateAccelerationStructureKHR_ptr.Value)(Device, createInfo, allocator, asPtr);
+    }
+
+    public void vkDestroyAccelerationStructureKHR(VkAccelerationStructureKHR accelerationStructure, VkAllocationCallbacks* allocator) =>
+        ((delegate* unmanaged<VkDevice, VkAccelerationStructureKHR, VkAllocationCallbacks*, void>)vkDestroyAccelerationStructureKHR_ptr.Value)
+            (Device, accelerationStructure, allocator);
+
+    public ulong vkGetAccelerationStructureDeviceAddressKHR(VkAccelerationStructureDeviceAddressInfoKHR* info) =>
+        ((delegate* unmanaged<VkDevice, VkAccelerationStructureDeviceAddressInfoKHR*, ulong>)vkGetAccelerationStructureDeviceAddressKHR_ptr.Value)(Device, info);
+
+    public void vkGetAccelerationStructureBuildSizesKHR(VkAccelerationStructureBuildTypeKHR buildType,
+        VkAccelerationStructureBuildGeometryInfoKHR* buildInfo, uint* maxPrimitiveCounts, VkAccelerationStructureBuildSizesInfoKHR* sizeInfo) =>
+        ((delegate* unmanaged<VkDevice, VkAccelerationStructureBuildTypeKHR, VkAccelerationStructureBuildGeometryInfoKHR*, uint*,
+            VkAccelerationStructureBuildSizesInfoKHR*, void>)vkGetAccelerationStructureBuildSizesKHR_ptr.Value)
+            (Device, buildType, buildInfo, maxPrimitiveCounts, sizeInfo);
+
+    public void vkCmdBuildAccelerationStructuresKHR(VkCommandBuffer commandBuffer, uint infoCount,
+        VkAccelerationStructureBuildGeometryInfoKHR* infos, VkAccelerationStructureBuildRangeInfoKHR** rangeInfos) =>
+        ((delegate* unmanaged<VkCommandBuffer, uint, VkAccelerationStructureBuildGeometryInfoKHR*, VkAccelerationStructureBuildRangeInfoKHR**, void>)
+            vkCmdBuildAccelerationStructuresKHR_ptr.Value)(commandBuffer, infoCount, infos, rangeInfos);
+
+    public void vkCmdWriteAccelerationStructuresPropertiesKHR(VkCommandBuffer commandBuffer, uint accelerationStructureCount,
+        VkAccelerationStructureKHR* accelerationStructures, VkQueryType queryType, VkQueryPool queryPool, uint firstQuery) =>
+        ((delegate* unmanaged<VkCommandBuffer, uint, VkAccelerationStructureKHR*, VkQueryType, VkQueryPool, uint, void>)
+            vkCmdWriteAccelerationStructuresPropertiesKHR_ptr.Value)(commandBuffer, accelerationStructureCount, accelerationStructures, queryType, queryPool, firstQuery);
+
+    public void vkCmdCopyAccelerationStructureKHR(VkCommandBuffer commandBuffer, VkCopyAccelerationStructureInfoKHR* info) =>
+        ((delegate* unmanaged<VkCommandBuffer, VkCopyAccelerationStructureInfoKHR*, void>)vkCmdCopyAccelerationStructureKHR_ptr.Value)(commandBuffer, info);
 }

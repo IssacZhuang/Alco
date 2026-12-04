@@ -239,6 +239,13 @@ internal sealed unsafe partial class D3D12Device : GPUDevice
         }
         if (copyQueueTimestamps && options3.CopyQueueTimestampQueriesSupported == 0)
             throw D3D12Interop.CreationFailure(0, "timestamp queries on every requested queue class are required", Error.Unsupported);
+
+        FeatureOptions5 options5;
+        bool inlineRayQuery = CheckFeatureSupport(Native, FeatureD3D12Options5, &options5, (uint)sizeof(FeatureOptions5)) >= 0 &&
+            options5.RaytracingTier >= RaytracingTier11;
+        Capabilities.InlineRayQuery = inlineRayQuery;
+        Capabilities.AccelerationStructureUpdate = inlineRayQuery;
+        Capabilities.AccelerationStructureCompaction = inlineRayQuery;
     }
 
     private void InitializeFormats()
@@ -335,10 +342,21 @@ internal sealed unsafe partial class D3D12Device : GPUDevice
 
     private void InitializeRootSignature()
     {
-        RootParameter1* parameters = stackalloc RootParameter1[2];
+        RootParameter1* parameters = stackalloc RootParameter1[3];
         parameters[0] = new RootParameter1 { ParameterType = 3, Flags = 2 };
         parameters[DrawIndexRootParameter] = new RootParameter1 { ParameterType = 1, ShaderRegister = 4, ConstantCount = 1, ShaderVisibility = 1 };
-        RootSignature = CreateRootSignature(parameters, 2, 0x400 | 0x800);
+        uint parameterCount = 2;
+        if (Capabilities.InlineRayQuery)
+        {
+            parameters[RayQueryRootParameter] = new RootParameter1
+            {
+                ParameterType = 3,
+                ShaderRegister = Backend.RayQueryBinding,
+                RegisterSpace = Backend.RayQuerySet,
+            };
+            parameterCount = 3;
+        }
+        RootSignature = CreateRootSignature(parameters, parameterCount, 0x400 | 0x800);
     }
 
     private nint CreateRootSignature(RootParameter1* parameters, uint count, uint flags)
@@ -402,6 +420,7 @@ internal sealed unsafe partial class D3D12Device : GPUDevice
     public override void Destroy()
     {
         Debug.Assert(Volatile.Read(ref SwapchainCount) == 0);
+        DestroyRayQuery();
         for (int index = 0; index < Queues.Length; ++index)
         {
             D3D12Queue queue = Queues[index];

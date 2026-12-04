@@ -29,6 +29,7 @@ internal static unsafe partial class MetalInterop
     internal const ulong ArgSamplerHeapIndex = 2;
     internal const ulong ArgBufferViewTableIndex = 3;
     internal const ulong ArgDrawOrdinalIndex = 4;
+    internal const ulong ArgRayQuerySceneIndex = Backend.RayQueryBinding;
 
     internal const Mtl.MTLRenderStages RenderStages = Mtl.MTLRenderStages.RenderStageVertex | Mtl.MTLRenderStages.RenderStageFragment |
                                                        Mtl.MTLRenderStages.RenderStageObject | Mtl.MTLRenderStages.RenderStageMesh;
@@ -133,6 +134,7 @@ internal static unsafe partial class MetalInterop
         if ((mask & (ulong)(Stage.DepthStencilTests | Stage.Pixel | Stage.ColorOutput)) != 0) result |= raster | (source ? geometry : 0);
         if ((mask & (ulong)Stage.Compute) != 0) result |= Mtl.MTLStages.StageDispatch;
         if ((mask & (ulong)Stage.Transfer) != 0) result |= Mtl.MTLStages.StageBlit;
+        if ((mask & (ulong)Stage.AccelerationStructureBuild) != 0) result |= Mtl.MTLStages.StageAccelerationStructure;
         return result;
     }
 

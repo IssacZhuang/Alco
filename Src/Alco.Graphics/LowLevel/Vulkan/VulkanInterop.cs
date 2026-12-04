@@ -366,7 +366,7 @@ internal static unsafe partial class Backend
         _ => (Vk.VkBlendFactor)0x7fffffff,
     };
 
-    public static Vk.VkPipelineStageFlags2 ToVk(Stage stages)
+    public static Vk.VkPipelineStageFlags2 ToVk(Stage stages, bool inlineRayQuery = false)
     {
         Vk.VkPipelineStageFlags2 result = 0;
         if (HasFlag(stages, Stage.Indirect)) result |= Vk.VkPipelineStageFlags2.DrawIndirect;
@@ -380,11 +380,13 @@ internal static unsafe partial class Backend
         if (HasFlag(stages, Stage.Compute)) result |= Vk.VkPipelineStageFlags2.ComputeShader;
         if (HasFlag(stages, Stage.Transfer)) result |= Vk.VkPipelineStageFlags2.Copy;
         if (HasFlag(stages, Stage.Host)) result |= Vk.VkPipelineStageFlags2.Host;
+        if (inlineRayQuery && HasFlag(stages, Stage.AccelerationStructureBuild))
+            result |= Vk.VkPipelineStageFlags2.AccelerationStructureBuildKHR | Vk.VkPipelineStageFlags2.Copy;
         if (HasFlag(stages, Stage.AllCommands)) result |= Vk.VkPipelineStageFlags2.AllCommands;
         return result;
     }
 
-    public static Vk.VkAccessFlags2 ToVk(Access accesses, Vk.VkAccessFlags2 descriptorReadAccess)
+    public static Vk.VkAccessFlags2 ToVk(Access accesses, Vk.VkAccessFlags2 descriptorReadAccess, bool inlineRayQuery = false)
     {
         Vk.VkAccessFlags2 result = 0;
         if (HasFlag(accesses, Access.TransferRead)) result |= Vk.VkAccessFlags2.TransferRead;
@@ -400,6 +402,10 @@ internal static unsafe partial class Backend
         if (HasFlag(accesses, Access.IndexRead)) result |= Vk.VkAccessFlags2.IndexRead;
         if (HasFlag(accesses, Access.HostRead)) result |= Vk.VkAccessFlags2.HostRead;
         if (HasFlag(accesses, Access.DescriptorRead)) result |= descriptorReadAccess;
+        if (inlineRayQuery && HasFlag(accesses, Access.AccelerationStructureRead))
+            result |= Vk.VkAccessFlags2.AccelerationStructureReadKHR | Vk.VkAccessFlags2.ShaderRead;
+        if (inlineRayQuery && HasFlag(accesses, Access.AccelerationStructureWrite))
+            result |= Vk.VkAccessFlags2.AccelerationStructureWriteKHR | Vk.VkAccessFlags2.TransferWrite;
         return result;
     }
 

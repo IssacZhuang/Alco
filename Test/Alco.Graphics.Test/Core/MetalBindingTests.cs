@@ -27,7 +27,7 @@ internal static unsafe class MetalBindingTests
             .Where(static t => t.Namespace == "Metal" && !t.IsNested)
             .ToArray();
 
-        const int bindingTypeCount = 119;
+        const int bindingTypeCount = 127;
         check(metalTypes.Length == bindingTypeCount, $"Metal binding top-level type count == {bindingTypeCount} (got {metalTypes.Length})");
         check(metalTypes.All(static t => t.IsNotPublic), "All top-level Metal binding types are internal");
 
@@ -120,6 +120,13 @@ internal static unsafe class MetalBindingTests
         check(sizeof(Mtl.MTL4TimestampHeapEntry) == 8 &&
               Marshal.OffsetOf<Mtl.MTL4TimestampHeapEntry>(nameof(Mtl.MTL4TimestampHeapEntry.timestamp)) == 0,
             "MTL4TimestampHeapEntry ABI size/offsets match Metal (8B)");
+
+        check(sizeof(Mtl.MTL4BufferRange) == 16 &&
+              sizeof(Mtl.MTLAccelerationStructureSizes) == 24 &&
+              sizeof(Alco.Graphics.LowLevel.MetalRayQueryInstanceRecord) == 72 &&
+              Marshal.OffsetOf<Alco.Graphics.LowLevel.MetalRayQueryInstanceRecord>(nameof(Alco.Graphics.LowLevel.MetalRayQueryInstanceRecord.UserId)) == 60 &&
+              Marshal.OffsetOf<Alco.Graphics.LowLevel.MetalRayQueryInstanceRecord>(nameof(Alco.Graphics.LowLevel.MetalRayQueryInstanceRecord.AccelerationStructureId)) == 64,
+            "Metal 4 ray query buffer range, sizes, and 72-byte indirect instance record match Apple SDK layouts");
     }
 
     private static void RunWrapperHandleChecks(Action<bool, string> check)
@@ -146,7 +153,11 @@ internal static unsafe class MetalBindingTests
             Unsafe.SizeOf<Mtl.MTL4ComputeCommandEncoder>() == nint.Size &&
             Unsafe.SizeOf<Mtl.MTL4Compiler>() == nint.Size &&
             Unsafe.SizeOf<Mtl.MTL4Archive>() == nint.Size &&
-            Unsafe.SizeOf<Mtl.MTL4RenderPassDescriptor>() == nint.Size;
+            Unsafe.SizeOf<Mtl.MTL4RenderPassDescriptor>() == nint.Size &&
+            Unsafe.SizeOf<Mtl.MTLAccelerationStructure>() == nint.Size &&
+            Unsafe.SizeOf<Mtl.MTL4AccelerationStructureTriangleGeometryDescriptor>() == nint.Size &&
+            Unsafe.SizeOf<Mtl.MTL4PrimitiveAccelerationStructureDescriptor>() == nint.Size &&
+            Unsafe.SizeOf<Mtl.MTL4InstanceAccelerationStructureDescriptor>() == nint.Size;
         check(allPtrSized, "ObjC/Metal wrapper structs are pointer-sized");
         check(Unsafe.SizeOf<Mtl.MTLIndirectCommandBufferDescriptor>() == nint.Size &&
               Unsafe.SizeOf<Mtl.MTLIndirectCommandBuffer>() == nint.Size,
@@ -165,6 +176,12 @@ internal static unsafe class MetalBindingTests
         Mtl.MTLAllocation icbAllocation = icbResource;
         check(icb.NativePtr == (nint)0x9abc && icbResource.NativePtr == icb.NativePtr && icbAllocation.NativePtr == icb.NativePtr,
             "Indirect command buffer retains its handle when viewed as a resident allocation");
+
+        Mtl.MTLAccelerationStructure accel = new((nint)0xdef0);
+        Mtl.MTLResource accelResource = accel;
+        Mtl.MTLAllocation accelAllocation = accel;
+        check(accel.NativePtr == (nint)0xdef0 && accelResource.NativePtr == accel.NativePtr && accelAllocation.NativePtr == accel.NativePtr,
+            "Acceleration structure retains its handle when viewed as MTLResource or MTLAllocation");
     }
 
     private static void RunEnumChecks(Action<bool, string> check)
@@ -178,7 +195,9 @@ internal static unsafe class MetalBindingTests
               Enum.GetUnderlyingType(typeof(Mtl.MTLStages)) == typeof(ulong) &&
               Enum.GetUnderlyingType(typeof(Mtl.MTLRenderStages)) == typeof(ulong) &&
               Enum.GetUnderlyingType(typeof(Mtl.MTLResourceOptions)) == typeof(ulong) &&
-              Enum.GetUnderlyingType(typeof(Mtl.MTLColorWriteMask)) == typeof(ulong),
+              Enum.GetUnderlyingType(typeof(Mtl.MTLColorWriteMask)) == typeof(ulong) &&
+              Enum.GetUnderlyingType(typeof(Mtl.MTLAccelerationStructureUsage)) == typeof(ulong) &&
+              Enum.GetUnderlyingType(typeof(Mtl.MTLMatrixLayout)) == typeof(long),
             "Metal enums use expected 64-bit NSInteger/NSUInteger underlying types");
 
         check((ulong)Mtl.MTLPixelFormat.RGBA8Unorm == 70UL &&
@@ -189,7 +208,13 @@ internal static unsafe class MetalBindingTests
               (long)Mtl.MTLGPUFamily.Metal4 == 5002L &&
               (ulong)Mtl.MTLLanguageVersion.Version40 == 262144UL &&
               (ulong)Mtl.MTLStages.StageAll == 9223372036854775807UL &&
+              (ulong)Mtl.MTLStages.StageAccelerationStructure == (1UL << 29) &&
               (ulong)Mtl.MTLColorWriteMask.All == 15UL &&
+              (ulong)Mtl.MTLAccelerationStructureUsage.Refit == 1UL &&
+              (ulong)Mtl.MTLAccelerationStructureUsage.PreferFastBuild == 2UL &&
+              (ulong)Mtl.MTLAccelerationStructureUsage.PreferFastIntersection == (1UL << 4) &&
+              (ulong)Mtl.MTLAccelerationStructureUsage.MinimizeMemory == (1UL << 5) &&
+              (long)Mtl.MTLMatrixLayout.RowMajor == 1L &&
               (ulong)(Mtl.MTLResourceOptions.ResourceStorageModePrivate | Mtl.MTLResourceOptions.ResourceHazardTrackingModeUntracked) == ((1UL << 5) | (1UL << 8)),
             "Metal enum bitmasks and constants match Apple SDK values");
     }

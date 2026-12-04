@@ -23,7 +23,15 @@ public sealed unsafe class RenderGraph : IDisposable
         TransientBuffer,
         ImportedTexture,
         ImportedBuffer,
+        ImportedAccelerationStructure,
         SwapchainOutput,
+    }
+
+    private enum ResourceCategory : byte
+    {
+        Texture,
+        Buffer,
+        AccelerationStructure,
     }
 
     private struct ResourceSlot
@@ -38,6 +46,7 @@ public sealed unsafe class RenderGraph : IDisposable
         internal ulong BufferSizeBytes;
         internal Texture? ExternalTexture;
         internal Buffer? ExternalBuffer;
+        internal AccelerationStructure? ExternalAccelerationStructure;
         internal object? ExternalKey;
         internal RGUsage FinalUsage;
         internal RGUsage FrameFinalUsage;
@@ -355,7 +364,7 @@ public sealed unsafe class RenderGraph : IDisposable
         EnsureMutable();
         ArgumentNullException.ThrowIfNull(texture);
         Debug.Assert(!texture.IsDisposed);
-        ValidateFinalUsage(finalUsage, isTexture: true, texture.Desc.Usage, string.IsNullOrEmpty(name) ? "imported_texture" : name);
+        ValidateFinalUsage(finalUsage, ResourceCategory.Texture, texture.Desc.Usage, string.IsNullOrEmpty(name) ? "imported_texture" : name);
         int index = AllocateRetainedSlot();
         ushort generation = NextGeneration(_resources[index].Generation);
         _resources[index] = new ResourceSlot
@@ -386,7 +395,7 @@ public sealed unsafe class RenderGraph : IDisposable
         EnsureMutable();
         ArgumentNullException.ThrowIfNull(buffer);
         Debug.Assert(!buffer.IsDisposed);
-        ValidateFinalUsage(finalUsage, isTexture: false, TextureUsage.None, string.IsNullOrEmpty(name) ? "imported_buffer" : name);
+        ValidateFinalUsage(finalUsage, ResourceCategory.Buffer, TextureUsage.None, string.IsNullOrEmpty(name) ? "imported_buffer" : name);
         int index = AllocateRetainedSlot();
         ushort generation = NextGeneration(_resources[index].Generation);
         _resources[index] = new ResourceSlot
@@ -408,6 +417,39 @@ public sealed unsafe class RenderGraph : IDisposable
         return new RGBuffer((ushort)index, generation);
     }
 
+    /// <summary>Registers a retained imported acceleration structure (<see cref="Blas"/> or <see cref="Tlas"/>) handle without taking ownership.</summary>
+    /// <param name="structure">The caller-owned acceleration structure to track across frames.</param>
+    /// <param name="name">Optional diagnostic name.</param>
+    /// <param name="finalUsage">Optional external access performed after graph execution to emit a trailing barrier for.</param>
+    /// <returns>A retained acceleration structure handle.</returns>
+    public RGAccelerationStructure ImportAccelerationStructure(AccelerationStructure structure, string name = "",
+        RGUsage finalUsage = RGUsage.None)
+    {
+        EnsureMutable();
+        ArgumentNullException.ThrowIfNull(structure);
+        Debug.Assert(!structure.IsDisposed);
+        string resolvedName = string.IsNullOrEmpty(name) ? "imported_as" : name;
+        ValidateFinalUsage(finalUsage, ResourceCategory.AccelerationStructure, TextureUsage.None, resolvedName);
+        int index = AllocateRetainedSlot();
+        ushort generation = NextGeneration(_resources[index].Generation);
+        _resources[index] = new ResourceSlot
+        {
+            Active = true,
+            IsRetained = true,
+            IsTexture = false,
+            Kind = ResourceKind.ImportedAccelerationStructure,
+            Generation = generation,
+            Name = resolvedName,
+            ExternalAccelerationStructure = structure,
+            ExternalKey = structure,
+            FinalUsage = finalUsage,
+            StickyPoolIndex = -1,
+            FirstPass = -1,
+            LastPass = -1,
+        };
+        return new RGAccelerationStructure((ushort)index, generation);
+    }
+
     /// <summary>Rebinds an existing retained imported texture handle to a new backing <see cref="Texture"/>.</summary>
     /// <param name="handle">The retained imported texture handle.</param>
     /// <param name="texture">The new live texture.</param>
@@ -421,7 +463,7 @@ public sealed unsafe class RenderGraph : IDisposable
         ref ResourceSlot slot = ref _resources[index];
         if (!slot.IsRetained || slot.Kind != ResourceKind.ImportedTexture)
             throw new InvalidOperationException($"RenderGraph '{Name}': handle '{slot.Name}' is not a retained imported texture.");
-        ValidateFinalUsage(finalUsage, isTexture: true, texture.Desc.Usage, slot.Name);
+        ValidateFinalUsage(finalUsage, ResourceCategory.Texture, texture.Desc.Usage, slot.Name);
         slot.ExternalTexture = texture;
         slot.ExternalKey = texture;
         slot.FinalUsage = finalUsage;
@@ -440,10 +482,30 @@ public sealed unsafe class RenderGraph : IDisposable
         ref ResourceSlot slot = ref _resources[index];
         if (!slot.IsRetained || slot.Kind != ResourceKind.ImportedBuffer)
             throw new InvalidOperationException($"RenderGraph '{Name}': handle '{slot.Name}' is not a retained imported buffer.");
-        ValidateFinalUsage(finalUsage, isTexture: false, TextureUsage.None, slot.Name);
+        ValidateFinalUsage(finalUsage, ResourceCategory.Buffer, TextureUsage.None, slot.Name);
         slot.ExternalBuffer = buffer;
         slot.ExternalKey = buffer;
         slot.BufferSizeBytes = buffer.SizeBytes;
+        slot.FinalUsage = finalUsage;
+    }
+
+    /// <summary>Rebinds an existing retained imported acceleration structure handle to a new live instance.</summary>
+    /// <param name="handle">The retained imported acceleration structure handle.</param>
+    /// <param name="structure">The new live acceleration structure.</param>
+    /// <param name="finalUsage">Optional external access performed after graph execution.</param>
+    public void UpdateImportedAccelerationStructure(RGAccelerationStructure handle, AccelerationStructure structure,
+        RGUsage finalUsage = RGUsage.None)
+    {
+        EnsureMutable();
+        ArgumentNullException.ThrowIfNull(structure);
+        Debug.Assert(!structure.IsDisposed);
+        int index = ValidateAccelerationStructureHandle(handle);
+        ref ResourceSlot slot = ref _resources[index];
+        if (!slot.IsRetained || slot.Kind != ResourceKind.ImportedAccelerationStructure)
+            throw new InvalidOperationException($"RenderGraph '{Name}': handle '{slot.Name}' is not a retained imported acceleration structure.");
+        ValidateFinalUsage(finalUsage, ResourceCategory.AccelerationStructure, TextureUsage.None, slot.Name);
+        slot.ExternalAccelerationStructure = structure;
+        slot.ExternalKey = structure;
         slot.FinalUsage = finalUsage;
     }
 
@@ -464,6 +526,17 @@ public sealed unsafe class RenderGraph : IDisposable
     {
         EnsureMutable();
         int index = ValidateBufferHandle(handle);
+        if (!_resources[index].IsRetained)
+            throw new InvalidOperationException($"RenderGraph '{Name}': only retained handles can be released explicitly.");
+        ReleaseRetainedSlot(index);
+    }
+
+    /// <summary>Releases a retained acceleration structure handle so its slot can be reused and stale references are rejected.</summary>
+    /// <param name="handle">The retained acceleration structure handle to release.</param>
+    public void ReleaseResource(RGAccelerationStructure handle)
+    {
+        EnsureMutable();
+        int index = ValidateAccelerationStructureHandle(handle);
         if (!_resources[index].IsRetained)
             throw new InvalidOperationException($"RenderGraph '{Name}': only retained handles can be released explicitly.");
         ReleaseRetainedSlot(index);
@@ -599,7 +672,7 @@ public sealed unsafe class RenderGraph : IDisposable
     {
         EnsureMutable();
         ArgumentNullException.ThrowIfNull(token);
-        ValidateFinalUsage(finalUsage, isTexture: true, usage, name);
+        ValidateFinalUsage(finalUsage, ResourceCategory.Texture, usage, name);
         int index = AllocateRetainedSlot();
         ushort generation = NextGeneration(_resources[index].Generation);
         _resources[index] = new ResourceSlot
@@ -624,7 +697,7 @@ public sealed unsafe class RenderGraph : IDisposable
     {
         EnsureMutable();
         ArgumentNullException.ThrowIfNull(token);
-        ValidateFinalUsage(finalUsage, isTexture: false, TextureUsage.None, name);
+        ValidateFinalUsage(finalUsage, ResourceCategory.Buffer, TextureUsage.None, name);
         int index = AllocateRetainedSlot();
         ushort generation = NextGeneration(_resources[index].Generation);
         _resources[index] = new ResourceSlot
@@ -643,6 +716,30 @@ public sealed unsafe class RenderGraph : IDisposable
             LastPass = -1,
         };
         return new RGBuffer((ushort)index, generation);
+    }
+
+    internal RGAccelerationStructure ImportDryRunAccelerationStructure(object token, string name, RGUsage finalUsage = RGUsage.None)
+    {
+        EnsureMutable();
+        ArgumentNullException.ThrowIfNull(token);
+        ValidateFinalUsage(finalUsage, ResourceCategory.AccelerationStructure, TextureUsage.None, name);
+        int index = AllocateRetainedSlot();
+        ushort generation = NextGeneration(_resources[index].Generation);
+        _resources[index] = new ResourceSlot
+        {
+            Active = true,
+            IsRetained = true,
+            IsTexture = false,
+            Kind = ResourceKind.ImportedAccelerationStructure,
+            Generation = generation,
+            Name = name,
+            ExternalKey = token,
+            FinalUsage = finalUsage,
+            StickyPoolIndex = -1,
+            FirstPass = -1,
+            LastPass = -1,
+        };
+        return new RGAccelerationStructure((ushort)index, generation);
     }
 
     internal int CompileDryRun(RenderGraphTarget output = default, RGUsage outputFinalUsage = RGUsage.None)
@@ -793,8 +890,8 @@ public sealed unsafe class RenderGraph : IDisposable
         ArgumentNullException.ThrowIfNull(texture);
         Debug.Assert(!texture.IsDisposed);
         string resolvedName = string.IsNullOrEmpty(name) ? "frame_imported_texture" : name;
-        ValidateFinalUsage(finalUsage, isTexture: true, texture.Desc.Usage, resolvedName);
-        int existing = FindImportedSlot(texture, isTexture: true);
+        ValidateFinalUsage(finalUsage, ResourceCategory.Texture, texture.Desc.Usage, resolvedName);
+        int existing = FindImportedSlot(texture, ResourceKind.ImportedTexture);
         if (existing >= 0)
         {
             _resources[existing].FrameFinalUsage |= finalUsage;
@@ -828,8 +925,8 @@ public sealed unsafe class RenderGraph : IDisposable
         Debug.Assert(_inSetup);
         ArgumentNullException.ThrowIfNull(token);
         string resolvedName = string.IsNullOrEmpty(name) ? "frame_imported_texture" : name;
-        ValidateFinalUsage(finalUsage, isTexture: true, usage, resolvedName);
-        int existing = FindImportedSlot(token, isTexture: true);
+        ValidateFinalUsage(finalUsage, ResourceCategory.Texture, usage, resolvedName);
+        int existing = FindImportedSlot(token, ResourceKind.ImportedTexture);
         if (existing >= 0)
         {
             _resources[existing].FrameFinalUsage |= finalUsage;
@@ -863,8 +960,8 @@ public sealed unsafe class RenderGraph : IDisposable
         ArgumentNullException.ThrowIfNull(buffer);
         Debug.Assert(!buffer.IsDisposed);
         string resolvedName = string.IsNullOrEmpty(name) ? "frame_imported_buffer" : name;
-        ValidateFinalUsage(finalUsage, isTexture: false, TextureUsage.None, resolvedName);
-        int existing = FindImportedSlot(buffer, isTexture: false);
+        ValidateFinalUsage(finalUsage, ResourceCategory.Buffer, TextureUsage.None, resolvedName);
+        int existing = FindImportedSlot(buffer, ResourceKind.ImportedBuffer);
         if (existing >= 0)
         {
             _resources[existing].FrameFinalUsage |= finalUsage;
@@ -891,12 +988,76 @@ public sealed unsafe class RenderGraph : IDisposable
         return new RGBuffer((ushort)index, _frameGeneration);
     }
 
-    private int FindImportedSlot(object key, bool isTexture)
+    internal RGAccelerationStructure AddFrameImportedAccelerationStructure(AccelerationStructure structure, string name, RGUsage finalUsage)
+    {
+        Debug.Assert(_inSetup);
+        ArgumentNullException.ThrowIfNull(structure);
+        Debug.Assert(!structure.IsDisposed);
+        string resolvedName = string.IsNullOrEmpty(name) ? "frame_imported_as" : name;
+        ValidateFinalUsage(finalUsage, ResourceCategory.AccelerationStructure, TextureUsage.None, resolvedName);
+        int existing = FindImportedSlot(structure, ResourceKind.ImportedAccelerationStructure);
+        if (existing >= 0)
+        {
+            _resources[existing].FrameFinalUsage |= finalUsage;
+            return new RGAccelerationStructure((ushort)existing, _resources[existing].Generation);
+        }
+        int index = AllocateFrameSlot();
+        _resources[index] = new ResourceSlot
+        {
+            Active = true,
+            IsRetained = false,
+            IsTexture = false,
+            Kind = ResourceKind.ImportedAccelerationStructure,
+            Generation = _frameGeneration,
+            Name = resolvedName,
+            ExternalAccelerationStructure = structure,
+            ExternalKey = structure,
+            FinalUsage = finalUsage,
+            FrameFinalUsage = finalUsage,
+            StickyPoolIndex = -1,
+            FirstPass = -1,
+            LastPass = -1,
+        };
+        return new RGAccelerationStructure((ushort)index, _frameGeneration);
+    }
+
+    internal RGAccelerationStructure AddFrameDryRunImportedAccelerationStructure(object token, string name, RGUsage finalUsage)
+    {
+        Debug.Assert(_inSetup);
+        ArgumentNullException.ThrowIfNull(token);
+        string resolvedName = string.IsNullOrEmpty(name) ? "frame_imported_as" : name;
+        ValidateFinalUsage(finalUsage, ResourceCategory.AccelerationStructure, TextureUsage.None, resolvedName);
+        int existing = FindImportedSlot(token, ResourceKind.ImportedAccelerationStructure);
+        if (existing >= 0)
+        {
+            _resources[existing].FrameFinalUsage |= finalUsage;
+            return new RGAccelerationStructure((ushort)existing, _resources[existing].Generation);
+        }
+        int index = AllocateFrameSlot();
+        _resources[index] = new ResourceSlot
+        {
+            Active = true,
+            IsRetained = false,
+            IsTexture = false,
+            Kind = ResourceKind.ImportedAccelerationStructure,
+            Generation = _frameGeneration,
+            Name = resolvedName,
+            ExternalKey = token,
+            FinalUsage = finalUsage,
+            FrameFinalUsage = finalUsage,
+            StickyPoolIndex = -1,
+            FirstPass = -1,
+            LastPass = -1,
+        };
+        return new RGAccelerationStructure((ushort)index, _frameGeneration);
+    }
+
+    private int FindImportedSlot(object key, ResourceKind kind)
     {
         for (int index = 0; index < _resourceCount; ++index)
         {
             ref ResourceSlot slot = ref _resources[index];
-            if (slot.Active && slot.IsTexture == isTexture && ReferenceEquals(slot.ExternalKey, key))
+            if (slot.Active && slot.Kind == kind && ReferenceEquals(slot.ExternalKey, key))
                 return index;
         }
         return -1;
@@ -956,7 +1117,7 @@ public sealed unsafe class RenderGraph : IDisposable
     {
         Debug.Assert(_inSetup && passIndex >= 0 && passIndex < _passCount);
         int resourceIndex = ValidateTextureHandle(handle);
-        ValidatePassUsage(usage, isTexture: true, isLogicalRead, isLogicalWrite, _passes[passIndex].Name, _resources[resourceIndex].Name);
+        ValidatePassUsage(usage, ResourceCategory.Texture, isLogicalRead, isLogicalWrite, _passes[passIndex].Name, _resources[resourceIndex].Name);
         AddOrMergePassAccess(passIndex, resourceIndex, usage, isLogicalRead, isLogicalWrite);
     }
 
@@ -964,7 +1125,19 @@ public sealed unsafe class RenderGraph : IDisposable
     {
         Debug.Assert(_inSetup && passIndex >= 0 && passIndex < _passCount);
         int resourceIndex = ValidateBufferHandle(handle);
-        ValidatePassUsage(usage, isTexture: false, isLogicalRead, isLogicalWrite, _passes[passIndex].Name, _resources[resourceIndex].Name);
+        ValidatePassUsage(usage, ResourceCategory.Buffer, isLogicalRead, isLogicalWrite, _passes[passIndex].Name, _resources[resourceIndex].Name);
+        AddOrMergePassAccess(passIndex, resourceIndex, usage, isLogicalRead, isLogicalWrite);
+    }
+
+    internal void AddPassAccelerationStructureAccess(int passIndex, RGAccelerationStructure handle, RGUsage usage,
+        bool isLogicalRead, bool isLogicalWrite)
+    {
+        Debug.Assert(_inSetup && passIndex >= 0 && passIndex < _passCount);
+        int resourceIndex = ValidateAccelerationStructureHandle(handle);
+        ValidatePassUsage(usage, ResourceCategory.AccelerationStructure, isLogicalRead, isLogicalWrite,
+            _passes[passIndex].Name, _resources[resourceIndex].Name);
+        if ((usage & (RGUsage.VertexRead | RGUsage.MeshRead | RGUsage.PixelRead | RGUsage.ComputeRead)) != 0)
+            usage |= RGUsage.AccelerationStructureRead;
         AddOrMergePassAccess(passIndex, resourceIndex, usage, isLogicalRead, isLogicalWrite);
     }
 
@@ -1055,6 +1228,21 @@ public sealed unsafe class RenderGraph : IDisposable
         };
     }
 
+    internal AccelerationStructure ResolveAccelerationStructure(RGAccelerationStructure handle)
+    {
+        AccelerationStructure? structure = TryResolveAccelerationStructure(handle);
+        if (structure == null)
+            throw new InvalidOperationException($"RenderGraph '{Name}': acceleration structure handle {handle} cannot be resolved.");
+        return structure;
+    }
+
+    internal AccelerationStructure? TryResolveAccelerationStructure(RGAccelerationStructure handle)
+    {
+        if (!TryValidateAccelerationStructureHandle(handle, out int index))
+            return null;
+        return _resources[index].ExternalAccelerationStructure;
+    }
+
     // Core compilation pipeline: Setup -> Validate -> Cull -> Infer & Lifetimes -> Allocate -> Plan Barriers.
     private void CompileFrame(RenderGraphTarget output, RGUsage outputFinalUsage, bool dryRun, in FrameUse frameUse = default)
     {
@@ -1132,7 +1320,7 @@ public sealed unsafe class RenderGraph : IDisposable
         TextureUsage outputUsage = output.Texture != null
             ? output.Texture.Desc.Usage
             : TextureUsage.ColorAttachment | TextureUsage.TransferSource | TextureUsage.TransferDestination;
-        ValidateFinalUsage(outputFinalUsage, isTexture: true, outputUsage, "Output");
+        ValidateFinalUsage(outputFinalUsage, ResourceCategory.Texture, outputUsage, "Output");
 
         _outputGeneration = NextGeneration(_outputGeneration);
         _resources[0] = new ResourceSlot
@@ -1201,6 +1389,10 @@ public sealed unsafe class RenderGraph : IDisposable
                         Debug.Assert(!slot.ExternalBuffer.IsDisposed);
                         slot.BufferSizeBytes = slot.ExternalBuffer.SizeBytes;
                     }
+                    break;
+                case ResourceKind.ImportedAccelerationStructure:
+                    if (slot.ExternalAccelerationStructure != null)
+                        Debug.Assert(!slot.ExternalAccelerationStructure.IsDisposed);
                     break;
             }
         }
@@ -1417,7 +1609,7 @@ public sealed unsafe class RenderGraph : IDisposable
                 continue;
             if (slot.Kind == ResourceKind.SwapchainOutput)
                 slot.Physical = new PhysicalRef(PhysicalKind.SwapchainOutput, 0);
-            else if (slot.Kind is ResourceKind.ImportedTexture or ResourceKind.ImportedBuffer)
+            else if (slot.Kind is ResourceKind.ImportedTexture or ResourceKind.ImportedBuffer or ResourceKind.ImportedAccelerationStructure)
                 slot.Physical = new PhysicalRef(PhysicalKind.External, _pools.GetOrAddExternal(slot.ExternalKey!, _frameNumber, in frameUse));
         }
 
@@ -1883,6 +2075,7 @@ public sealed unsafe class RenderGraph : IDisposable
         {
             _resources[index].ExternalTexture = null;
             _resources[index].ExternalBuffer = null;
+            _resources[index].ExternalAccelerationStructure = null;
             _resources[index].ExternalKey = null;
             _resources[index].Name = "";
         }
@@ -1971,7 +2164,25 @@ public sealed unsafe class RenderGraph : IDisposable
         if (!handle.IsValid || index >= _resourceCount)
             return false;
         ref ResourceSlot slot = ref _resources[index];
-        return slot.Active && !slot.IsTexture && slot.Generation == handle.Generation;
+        return slot.Active && slot.Kind is ResourceKind.TransientBuffer or ResourceKind.ImportedBuffer &&
+            slot.Generation == handle.Generation;
+    }
+
+    private int ValidateAccelerationStructureHandle(RGAccelerationStructure handle)
+    {
+        if (!TryValidateAccelerationStructureHandle(handle, out int index))
+            throw new InvalidOperationException($"RenderGraph '{Name}': invalid or stale acceleration structure handle {handle}.");
+        return index;
+    }
+
+    private bool TryValidateAccelerationStructureHandle(RGAccelerationStructure handle, out int index)
+    {
+        index = handle.Index;
+        if (!handle.IsValid || index >= _resourceCount)
+            return false;
+        ref ResourceSlot slot = ref _resources[index];
+        return slot.Active && slot.Kind == ResourceKind.ImportedAccelerationStructure &&
+            slot.Generation == handle.Generation;
     }
 
     private void ValidateTransientTextureDesc(in RGTextureDesc desc)
@@ -1988,16 +2199,14 @@ public sealed unsafe class RenderGraph : IDisposable
             throw new ArgumentException($"RenderGraph '{Name}': transient buffer '{desc.Name}' must have a positive SizeBytes.");
     }
 
-    private void ValidatePassUsage(RGUsage usage, bool isTexture, bool isLogicalRead, bool isLogicalWrite, string passName, string resourceName)
+    private void ValidatePassUsage(RGUsage usage, ResourceCategory category, bool isLogicalRead, bool isLogicalWrite,
+        string passName, string resourceName)
     {
         if (usage == RGUsage.None)
             throw new ArgumentException($"RenderGraph '{Name}': pass '{passName}' declared RGUsage.None on '{resourceName}'.");
         if ((usage & RGUsage.HostRead) != 0)
             throw new ArgumentException($"RenderGraph '{Name}': pass '{passName}' cannot use RGUsage.HostRead inside a pass (use finalUsage instead).");
-        if (isTexture && (usage & RGUsageInfo.BufferOnly) != 0)
-            throw new ArgumentException($"RenderGraph '{Name}': pass '{passName}' used buffer-only flags ({usage}) on texture '{resourceName}'.");
-        if (!isTexture && (usage & RGUsageInfo.TextureOnly) != 0)
-            throw new ArgumentException($"RenderGraph '{Name}': pass '{passName}' used texture-only flags ({usage}) on buffer '{resourceName}'.");
+        ValidateCategoryUsage(usage, category, passName, resourceName);
         if (isLogicalRead && !RGUsageInfo.HasRead(usage))
             throw new ArgumentException($"RenderGraph '{Name}': pass '{passName}' declared Read/ReadWrite on '{resourceName}' without read flags ({usage}).");
         if (!isLogicalWrite && RGUsageInfo.HasWrite(usage))
@@ -2006,21 +2215,41 @@ public sealed unsafe class RenderGraph : IDisposable
             throw new ArgumentException($"RenderGraph '{Name}': pass '{passName}' declared Write/ReadWrite on '{resourceName}' without write flags ({usage}).");
     }
 
-    private void ValidateFinalUsage(RGUsage finalUsage, bool isTexture, TextureUsage availableUsage, string resourceName)
+    private void ValidateFinalUsage(RGUsage finalUsage, ResourceCategory category, TextureUsage availableUsage, string resourceName)
     {
         if (finalUsage == RGUsage.None)
             return;
-        if (isTexture && (finalUsage & RGUsageInfo.BufferOnly) != 0)
-            throw new ArgumentException($"RenderGraph '{Name}': texture '{resourceName}' finalUsage ({finalUsage}) contains buffer-only flags.");
-        if (!isTexture && (finalUsage & RGUsageInfo.TextureOnly) != 0)
-            throw new ArgumentException($"RenderGraph '{Name}': buffer '{resourceName}' finalUsage ({finalUsage}) contains texture-only flags.");
-        if (isTexture && availableUsage != TextureUsage.None &&
+        ValidateCategoryUsage(finalUsage, category, null, resourceName);
+        if (category == ResourceCategory.Texture && availableUsage != TextureUsage.None &&
             !RGUsageInfo.IsTextureUsageCompatible(availableUsage, finalUsage & ~RGUsage.HostRead))
         {
             throw new ArgumentException(
                 $"RenderGraph '{Name}': texture '{resourceName}' finalUsage ({finalUsage}) is incompatible with TextureUsage ({availableUsage}).");
         }
     }
+
+    private void ValidateCategoryUsage(RGUsage usage, ResourceCategory category, string? passName, string resourceName)
+    {
+        if (category == ResourceCategory.Texture)
+        {
+            if ((usage & (RGUsageInfo.BufferOnly | RGUsage.AccelerationStructureReadWrite)) != 0)
+                throw new ArgumentException(FormatCategoryError(passName, resourceName, usage, "invalid non-texture flags"));
+        }
+        else if (category == ResourceCategory.Buffer)
+        {
+            if ((usage & RGUsageInfo.TextureOnly) != 0)
+                throw new ArgumentException(FormatCategoryError(passName, resourceName, usage, "texture-only flags"));
+        }
+        else if ((usage & ~RGUsageInfo.AccelerationStructureAllowed) != 0)
+        {
+            throw new ArgumentException(FormatCategoryError(passName, resourceName, usage, "unsupported acceleration structure flags"));
+        }
+    }
+
+    private string FormatCategoryError(string? passName, string resourceName, RGUsage usage, string reason) =>
+        passName != null
+            ? $"RenderGraph '{Name}': pass '{passName}' on resource '{resourceName}' used {reason} ({usage})."
+            : $"RenderGraph '{Name}': resource '{resourceName}' finalUsage used {reason} ({usage}).";
 
     private void EnsureNotDestroyed()
     {

@@ -40,7 +40,6 @@ internal sealed unsafe partial class MetalDevice : GPUDevice
             Debug.Assert(commands.Owner == this && commands.Pool.Kind == queue.Kind && commands.Ended && commands.Retirement.NativePtr == 0);
             Debug.Assert(!commands.UsesSwapchain || queueIndex == 0);
             commands.Retirement = queue.Completion;
-            commands.RetirementValue = queue.SubmittedValue + 1;
             capacity += (int)commands.NativeCount + commands.IndirectPreparationCount;
             if (commands.AcquiredSwapchain != null)
             {
@@ -85,6 +84,8 @@ internal sealed unsafe partial class MetalDevice : GPUDevice
             else swapchain.Drawable.Present();
         }
         queue.Handle.SignalEvent(queue.Completion, ++queue.SubmittedValue);
+        for (int i = 0; i < desc.Commands.Length; ++i)
+            ((MetalCommandBuffer)desc.Commands[i]).RetirementValue = queue.SubmittedValue;
         queue.Handle.SignalEvent(completion.SharedEvent, desc.Completion.Value);
         if (swapchain != null)
         {
@@ -110,6 +111,14 @@ internal sealed unsafe partial class MetalDevice : GPUDevice
                 if (flags == RenderingFlags.None)
                 {
                     submission[count++] = native.Buffer;
+                    if (native.RayQueryBuildBoundary)
+                    {
+                        queue.Handle.Commit(submission.AsSpan(0, count));
+                        ulong fence = ++queue.SubmittedValue;
+                        queue.Handle.SignalEvent(queue.Completion, fence);
+                        queue.Handle.Wait(queue.Completion, fence);
+                        count = 0;
+                    }
                     continue;
                 }
 
@@ -180,6 +189,7 @@ internal sealed unsafe partial class MetalCommandBuffer : GPUCommandBuffer
 {
     private readonly List<string> DebugGroups = [];
     private bool PendingIndirectBoundary;
+    private bool HasPendingRayQueryBuild;
 
     /// <summary>Starts recording with the default bindings.</summary>
     public void BeginRecording()
@@ -188,11 +198,13 @@ internal sealed unsafe partial class MetalCommandBuffer : GPUCommandBuffer
         NativeCount = 1;
         BeginNativeCommands();
         RootAddress = TextureHeapAddress = SamplerHeapAddress = 0;
+        HasPendingRayQueryBuild = false;
         Arguments.SetAddress(0, MetalInterop.ArgRootIndex);
         Arguments.SetAddress(0, MetalInterop.ArgTextureHeapIndex);
         Arguments.SetAddress(0, MetalInterop.ArgSamplerHeapIndex);
         Arguments.SetAddress(Owner.BufferViewTable.GpuAddress, MetalInterop.ArgBufferViewTableIndex);
         Arguments.SetAddress(Owner.DrawOrdinalAddress, MetalInterop.ArgDrawOrdinalIndex);
+        Arguments.SetAddress(0, MetalInterop.ArgRayQuerySceneIndex);
         TimestampCount = 0;
         Pipeline = null;
         Recording = true;
@@ -201,6 +213,7 @@ internal sealed unsafe partial class MetalCommandBuffer : GPUCommandBuffer
     /// <summary>Releases the context and the storage owned by its command buffers.</summary>
     public void DestroyContext()
     {
+        DestroyRayQuery();
         for (NativeCommandBuffer? native = NativeBuffers; native != null; native = native.Next)
             native.Dispose();
         DestroyIndirectBatches();
@@ -231,6 +244,8 @@ internal sealed unsafe partial class MetalCommandBuffer : GPUCommandBuffer
         EndCompute();
         if (Recording) EndNativeCommands();
         DebugGroups.Clear();
+        ResetRayQuery();
+        HasPendingRayQueryBuild = false;
         IndirectBatchCount = 0;
         IndirectPreparationCount = 0;
         Recording = Ended = UsesSwapchain = false;
@@ -260,6 +275,7 @@ internal sealed unsafe partial class MetalCommandBuffer : GPUCommandBuffer
     private void BeginNativeCommands()
     {
         PendingIndirectBoundary = false;
+        Native.RayQueryBuildBoundary = false;
         Native.RenderFlags = RenderingFlags.None;
         Native.HasGpuWork = false;
         Native.FirstIndirect = IndirectBatchCount;
@@ -335,6 +351,11 @@ internal sealed unsafe partial class MetalCommandBuffer : GPUCommandBuffer
         using Mtl.NSAutoreleasePool autorelease = new();
         Debug.Assert(Recording && Render.NativePtr == 0);
         EndCompute();
+        if (HasPendingRayQueryBuild)
+        {
+            Native.RayQueryBuildBoundary = true;
+            HasPendingRayQueryBuild = false;
+        }
         EndNativeCommands();
         MetalPso? indirectPipeline = null;
         NativeCommandBuffer native = NativeBuffers;
@@ -461,11 +482,22 @@ internal sealed unsafe partial class MetalCommandBuffer : GPUCommandBuffer
         Mtl.MTLStages destination = MetalInterop.BarrierStages(after, false);
         // Shared-event completion provides host visibility; a host-only destination blocks no future GPU stages.
         if (source == 0 || destination == 0) return;
-        const Access writes = Access.TransferWrite | Access.ShaderWrite | Access.ColorWrite | Access.DepthStencilWrite;
+        const Access writes = Access.TransferWrite | Access.ShaderWrite | Access.ColorWrite | Access.DepthStencilWrite |
+                              Access.AccelerationStructureWrite;
         bool publishesWrites = (beforeAccess & writes) != 0;
         Mtl.MTL4VisibilityOptions visibility = publishesWrites ? Mtl.MTL4VisibilityOptions.Device : Mtl.MTL4VisibilityOptions.None;
         ComputeEncoder().BarrierAfterStages(source, destination, visibility);
         EndCompute();
+        // Metal requires completed AS writes in a separate committed command buffer before shader inline ray traversal.
+        if (HasPendingRayQueryBuild &&
+            (before & (Stage.AccelerationStructureBuild | Stage.AllCommands)) != 0 &&
+            (beforeAccess & Access.AccelerationStructureWrite) != 0 &&
+            (after & (Stage.Compute | Stage.Vertex | Stage.Pixel | Stage.Task | Stage.Mesh | Stage.AllCommands)) != 0)
+        {
+            Native.RayQueryBuildBoundary = true;
+            EndNativeCommands();
+            HasPendingRayQueryBuild = false;
+        }
         // Metal maps the indirect destination to Dispatch as well as render stages. Keep ICB preparation
         // after this producer barrier, rather than hoisting it before the command buffer that contains it.
         PendingIndirectBoundary |= publishesWrites && (after & (Stage.Indirect | Stage.AllCommands)) != 0 && (afterAccess & Access.IndirectRead) != 0;

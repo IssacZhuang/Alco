@@ -83,6 +83,17 @@ public sealed class RenderGraphBuilder
         return Graph.AddFrameImportedBuffer(buffer, name, finalUsage);
     }
 
+    /// <summary>Imports a caller-owned acceleration structure (<see cref="Blas"/> or <see cref="Tlas"/>) for this frame without transferring ownership.</summary>
+    /// <param name="structure">The live acceleration structure to track.</param>
+    /// <param name="name">Optional diagnostic name.</param>
+    /// <param name="finalUsage">Optional external access performed after graph execution to emit a trailing barrier for.</param>
+    /// <returns>An acceleration structure handle valid for the remainder of this frame.</returns>
+    public RGAccelerationStructure ImportAccelerationStructure(AccelerationStructure structure, string name = "",
+        RGUsage finalUsage = RGUsage.None)
+    {
+        return Graph.AddFrameImportedAccelerationStructure(structure, name, finalUsage);
+    }
+
     /// <summary>Gets the resolved texel extent of a valid texture handle for this frame.</summary>
     /// <param name="texture">A valid texture handle belonging to this graph.</param>
     /// <returns>The resolved extent in texels.</returns>
@@ -133,6 +144,12 @@ public sealed class RenderGraphBuilder
         RGUsage finalUsage = RGUsage.None)
     {
         return Graph.AddFrameDryRunImportedTexture(token, extent, format, usage, name, finalUsage);
+    }
+
+    internal RGAccelerationStructure ImportDryRunAccelerationStructure(object token, string name = "",
+        RGUsage finalUsage = RGUsage.None)
+    {
+        return Graph.AddFrameDryRunImportedAccelerationStructure(token, name, finalUsage);
     }
 
     private RenderGraph Graph => _graph ?? throw new InvalidOperationException("RenderGraphBuilder is only valid during IRenderGraphNode.Setup.");
@@ -200,6 +217,30 @@ public readonly struct RenderGraphPassBuilder
     public void ReadWrite(RGBuffer buffer, RGUsage usage)
     {
         _graph.AddPassBufferAccess(_passIndex, buffer, usage, isLogicalRead: true, isLogicalWrite: true);
+    }
+
+    /// <summary>Declares a read-only dependency on an acceleration structure (for traversal or TLAS/compaction input).</summary>
+    /// <param name="structure">The acceleration structure handle read by this pass.</param>
+    /// <param name="usage">Nonempty read-only usage flags (shader read stage and/or <see cref="RGUsage.AccelerationStructureRead"/>).</param>
+    public void Read(RGAccelerationStructure structure, RGUsage usage)
+    {
+        _graph.AddPassAccelerationStructureAccess(_passIndex, structure, usage, isLogicalRead: true, isLogicalWrite: false);
+    }
+
+    /// <summary>Declares that this pass produces (overwrites) an acceleration structure via build or compact copy.</summary>
+    /// <param name="structure">The acceleration structure handle written by this pass.</param>
+    /// <param name="usage">Usage flags including <see cref="RGUsage.AccelerationStructureWrite"/>.</param>
+    public void Write(RGAccelerationStructure structure, RGUsage usage)
+    {
+        _graph.AddPassAccelerationStructureAccess(_passIndex, structure, usage, isLogicalRead: false, isLogicalWrite: true);
+    }
+
+    /// <summary>Declares an in-place refit of an acceleration structure.</summary>
+    /// <param name="structure">The acceleration structure handle modified by this pass.</param>
+    /// <param name="usage">Usage flags including <see cref="RGUsage.AccelerationStructureReadWrite"/>.</param>
+    public void ReadWrite(RGAccelerationStructure structure, RGUsage usage)
+    {
+        _graph.AddPassAccelerationStructureAccess(_passIndex, structure, usage, isLogicalRead: true, isLogicalWrite: true);
     }
 
     /// <summary>Marks this pass as having externally visible side effects so dead-pass culling never removes it.</summary>
@@ -350,4 +391,26 @@ public readonly struct RenderGraphContext
     /// <param name="handle">The buffer handle to resolve.</param>
     /// <returns>The backing buffer, or null.</returns>
     public Buffer? TryGetBuffer(RGBuffer handle) => _graph.TryResolveBuffer(handle);
+
+    /// <summary>Resolves an acceleration structure handle to its concrete <see cref="AccelerationStructure"/>.</summary>
+    /// <param name="handle">A valid acceleration structure handle.</param>
+    /// <returns>The backing acceleration structure.</returns>
+    public AccelerationStructure GetAccelerationStructure(RGAccelerationStructure handle) =>
+        _graph.ResolveAccelerationStructure(handle);
+
+    /// <summary>Tries to resolve an acceleration structure handle, returning null if invalid or culled.</summary>
+    /// <param name="handle">The acceleration structure handle to resolve.</param>
+    /// <returns>The backing acceleration structure, or null.</returns>
+    public AccelerationStructure? TryGetAccelerationStructure(RGAccelerationStructure handle) =>
+        _graph.TryResolveAccelerationStructure(handle);
+
+    /// <summary>Resolves an acceleration structure handle to a concrete <see cref="Blas"/>.</summary>
+    /// <param name="handle">A valid bottom-level acceleration structure handle.</param>
+    /// <returns>The backing <see cref="Blas"/>.</returns>
+    public Blas GetBlas(RGAccelerationStructure handle) => (Blas)GetAccelerationStructure(handle);
+
+    /// <summary>Resolves an acceleration structure handle to a concrete <see cref="Tlas"/>.</summary>
+    /// <param name="handle">A valid top-level acceleration structure handle.</param>
+    /// <returns>The backing <see cref="Tlas"/>.</returns>
+    public Tlas GetTlas(RGAccelerationStructure handle) => (Tlas)GetAccelerationStructure(handle);
 }

@@ -49,6 +49,9 @@ public struct GPURootAttribute {};
 
 [[vk::binding(0, 0)]] ByteAddressBuffer gpu_root_storage : register(t0);
 [[vk::binding(3, 0)]] StructuredBuffer<uint64_t> gpu_buffer_table : register(t3);
+#ifndef ALCO_GRAPHICS_VULKAN_COMPACT
+[[vk::binding(5, 0)]] public RaytracingAccelerationStructure gpu_ray_query_scene : register(t5);
+#endif
 
 [ForceInline]
 public T gpu_load_root<T>()

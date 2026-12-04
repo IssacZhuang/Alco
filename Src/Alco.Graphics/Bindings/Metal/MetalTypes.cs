@@ -28,6 +28,21 @@ namespace Metal
     }
 
     [StructLayout(LayoutKind.Sequential)]
+    internal readonly struct MTL4BufferRange
+    {
+        public ulong BufferAddress { get; init; }
+        public ulong Length { get; init; }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal readonly struct MTLAccelerationStructureSizes
+    {
+        public ulong AccelerationStructureSize { get; }
+        public ulong BuildScratchBufferSize { get; }
+        public ulong RefitScratchBufferSize { get; }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
     internal struct MTLResourceID
     {
         public ulong _impl;
@@ -265,6 +280,32 @@ namespace Metal
         private static readonly Selector sel_contents = "contents";
         private static readonly Selector sel_gpuAddress = "gpuAddress";
         private static readonly Selector sel_release = "release";
+    }
+
+    internal struct MTLAccelerationStructure : IDisposable
+    {
+        public IntPtr NativePtr;
+
+        public static implicit operator IntPtr(MTLAccelerationStructure obj) => obj.NativePtr;
+
+        public static implicit operator MTLResource(MTLAccelerationStructure obj) => new(obj.NativePtr);
+
+        public static implicit operator MTLAllocation(MTLAccelerationStructure obj) => new(obj.NativePtr);
+
+        public MTLAccelerationStructure(IntPtr ptr) => NativePtr = ptr;
+
+        public void Dispose()
+        {
+            ObjectiveCRuntime.objc_msgSend(NativePtr, sel_release);
+        }
+
+        public MTLResourceID GpuResourceID => ObjectiveCRuntime.MTLResourceID_objc_msgSend(NativePtr, sel_gpuResourceID);
+
+        public ulong Size => ObjectiveCRuntime.ulong_objc_msgSend(NativePtr, sel_size);
+
+        private static readonly Selector sel_gpuResourceID = "gpuResourceID";
+        private static readonly Selector sel_release = "release";
+        private static readonly Selector sel_size = "size";
     }
 
     internal struct MTLTexture : IDisposable
