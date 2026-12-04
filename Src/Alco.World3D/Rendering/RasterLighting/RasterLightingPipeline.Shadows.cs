@@ -80,7 +80,7 @@ public sealed partial class World3DScene
         private RGTexture _frameRsmNormalRG;
         private RGTexture _frameRsmDepthRG;
 
-        public World3DShadowSettings Shadows { get; } = new();
+        private World3DShadowSettings Shadows => _scene.Shadows;
         public World3DShadowStats LastRecordedShadows { get; private set; }
 
         private void ResetUnrenderedShadows()
@@ -378,13 +378,13 @@ public sealed partial class World3DScene
                 return default;
 
             uint flags = 0;
-            if (_recordedShadowsEnabled) flags |= 1u;
-            if (_recordedShadowsEnabled && _recordedUseMinMax) flags |= 2u;
-            if (_recordedShadowsEnabled && _recordedStaticFarActive) flags |= 4u;
-            if (_recordedShadowsEnabled && _recordedFarHeightActive) flags |= 8u;
-            if (_recordedShadowsEnabled && _recordedRsmEnabled && _rsmFlux != null) flags |= 16u;
-            if (_scene._recordedHiZBuildEnabled && _scene._frameCurrHiZTexture != null) flags |= 32u;
-            if (_scene._recordedCloudShadowActive && _scene._cloudShadowTex != null) flags |= 64u;
+            if (_recordedShadowsEnabled) flags |= ShadowFlagEnabled;
+            if (_recordedShadowsEnabled && _recordedUseMinMax) flags |= ShadowFlagUseMinMax;
+            if (_recordedShadowsEnabled && _recordedStaticFarActive) flags |= ShadowFlagStaticFarActive;
+            if (_recordedShadowsEnabled && _recordedFarHeightActive) flags |= ShadowFlagFarHeightActive;
+            if (_recordedShadowsEnabled && _recordedRsmEnabled && _rsmFlux != null) flags |= ShadowFlagRsmActive;
+            if (_scene._recordedHiZBuildEnabled && _scene._frameCurrHiZTexture != null) flags |= ShadowFlagHiZActive;
+            if (_scene._recordedCloudShadowActive && _scene._cloudShadowTex != null) flags |= ShadowFlagCloudShadowActive;
 
             float farCov = Math.Clamp(Shadows.FarField.WorldCoverageMeters, 256f, 65536f);
             float invFarCov = 1f / farCov;
@@ -419,7 +419,7 @@ public sealed partial class World3DScene
                 _recordedRsmEnabled && _rsmFlux != null ? GPUTextureId.FromSampled(_rsmFlux) : default,
                 _recordedRsmEnabled && _rsmNormal != null ? GPUTextureId.FromSampled(_rsmNormal) : default,
                 _scene._recordedCloudShadowActive && _scene._cloudShadowTex != null ? GPUTextureId.FromSampled(_scene._cloudShadowTex) : default,
-                0u,
+                default,
                 _scene._recordedCloudShadowOriginAndExtent,
                 _scene._recordedCloudShadowAltitudeParams);
 
@@ -815,44 +815,6 @@ public sealed partial class World3DScene
             foreach (DrawBucket bucket in scene._drawLayout.Buckets)
                 pass.Read(builder.ImportBuffer(bucket.Key.Page, "World3D.GeometryPayload"), RGUsage.IndexRead | RGUsage.VertexRead);
         }
-
-        [StructLayout(LayoutKind.Explicit, Size = 96)]
-        private readonly record struct World3DCascadeGpu(
-            [field: FieldOffset(0)] Matrix4x4 LightViewProj,
-            [field: FieldOffset(64)] World3DCell CascadeCell,
-            [field: FieldOffset(80)] Vector4 CascadeLocal);
-
-        [StructLayout(LayoutKind.Explicit, Size = 672)]
-        private readonly record struct World3DShadowFrameGpu(
-            [field: FieldOffset(0)] World3DCascadeGpu Cascade0,
-            [field: FieldOffset(96)] World3DCascadeGpu Cascade1,
-            [field: FieldOffset(192)] World3DCascadeGpu Cascade2,
-            [field: FieldOffset(288)] World3DCascadeGpu Cascade3,
-            [field: FieldOffset(384)] World3DCascadeGpu Cascade4,
-            [field: FieldOffset(480)] Vector4 CascadeSplits,
-            [field: FieldOffset(496)] Vector4 FarCascadeParams,
-            [field: FieldOffset(512)] Vector4 ResolutionParams,
-            [field: FieldOffset(528)] Vector4 FarHeightParams,
-            [field: FieldOffset(544)] Vector4 SunDirectionParams,
-            [field: FieldOffset(560)] Vector4 RsmParams,
-            [field: FieldOffset(576)] uint Flags,
-            [field: FieldOffset(580)] uint HiZMip0Width,
-            [field: FieldOffset(584)] uint HiZMip0Height,
-            [field: FieldOffset(588)] uint HiZMipCount,
-            [field: FieldOffset(592)] uint DebugView,
-            [field: FieldOffset(596)] uint RsmResolution,
-            [field: FieldOffset(600)] uint FarHeightResolution,
-            [field: FieldOffset(604)] uint FarHeightMipCount,
-            [field: FieldOffset(608)] GPUTextureId ShadowArray,
-            [field: FieldOffset(612)] GPUTextureId ShadowMinMaxArray,
-            [field: FieldOffset(616)] GPUTextureId FarHeightTex,
-            [field: FieldOffset(620)] GPUTextureId HiZTex,
-            [field: FieldOffset(624)] GPUTextureId RsmFluxTex,
-            [field: FieldOffset(628)] GPUTextureId RsmNormalTex,
-            [field: FieldOffset(632)] GPUTextureId CloudShadowTex,
-            [field: FieldOffset(636)] uint Reserved0,
-            [field: FieldOffset(640)] Vector4 CloudShadowOriginAndExtent,
-            [field: FieldOffset(656)] Vector4 CloudShadowAltitudeParams);
 
         [StructLayout(LayoutKind.Sequential, Size = 24)]
         private readonly record struct ShadowMinMaxReduceRoot(

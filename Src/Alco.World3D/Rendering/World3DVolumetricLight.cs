@@ -79,9 +79,24 @@ public sealed partial class World3DScene
             return;
 
         _system.Shaders.Compiler.RegisterVirtualModule("World3DCloudCommon", "World3DCloudCommon.slang", ReadWorldShader("World3DCloudCommon"));
-        _volLightMarchShader = LoadSceneCompute<VolumetricLightMarchRoot>("World3DVolumetricLightMarch");
+        if (_lightingPipeline.UsesRayQuerySunShadow)
+        {
+            _system.Shaders.Compiler.RegisterVirtualModule(
+                "World3DVolumetricLightMarch", "World3DVolumetricLightMarch.slang", ReadWorldShader("World3DVolumetricLightMarch"));
+            _volLightMarchShader = LoadSceneCompute<VolumetricLightMarchRoot>("World3DVolumetricLightMarchTracer");
+        }
+        else
+        {
+            _volLightMarchShader = LoadSceneCompute<VolumetricLightMarchRoot>("World3DVolumetricLightMarch");
+        }
         _volLightCompositeShader = LoadSceneCompute<VolumetricLightCompositeRoot>("World3DVolumetricLightComposite");
         _volLightShadersLoaded = true;
+    }
+
+    private void ResetVolumetricLightShaders()
+    {
+        _volLightMarchShader = null;
+        _volLightShadersLoaded = false;
     }
 
     private sealed class VolumetricLightNode(World3DScene scene, RenderChain chain) : IRenderGraphNode
@@ -144,6 +159,9 @@ public sealed partial class World3DScene
             Extent2D trace = _scene._recordedVolLightTraceExtent;
             if (passId == PassMarch)
             {
+                if (_scene._lightingPipeline.UsesRayQuerySunShadow)
+                    compute.SetRayQueryScene(_scene._lightingPipeline.GetActiveRayQueryScene(in context));
+
                 VolumetricLightMarchRoot root = new(
                     _scene._recordedVolLightFogParams,
                     _scene._recordedVolLightParams,
@@ -157,8 +175,7 @@ public sealed partial class World3DScene
                     trace.Y,
                     (uint)_scene._recordedVolLightSteps,
                     _scene._volLightFrameCounter,
-                    0u,
-                    0u);
+                    _scene._gpu.Directory?.View ?? default);
                 compute.Dispatch(_scene._volLightMarchShader!, in root, new Extent3D((trace.X + 7u) / 8u, (trace.Y + 7u) / 8u, 1u));
                 return;
             }
@@ -192,8 +209,7 @@ public sealed partial class World3DScene
         uint TraceHeight,
         uint StepCount,
         uint FrameIndex,
-        uint Reserved0,
-        uint Reserved1);
+        GPUBufferView Directory);
 
     [StructLayout(LayoutKind.Sequential, Size = 40)]
     private readonly record struct VolumetricLightCompositeRoot(

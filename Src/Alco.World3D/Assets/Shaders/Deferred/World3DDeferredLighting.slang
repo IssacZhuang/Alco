@@ -359,7 +359,27 @@ void MainCS(uint3 id : SV_DispatchThreadID)
         emissive = emissiveSample.rgb;
         float3 geometryNormal = decodeGeometryNormal(float2(normalSample.a, emissiveSample.a));
         float3 eyeRelPos = eyeRelativeH.xyz / max(eyeRelativeH.w, 1e-6);
-        World3DShadowEval shadow = world3d_evaluate_sun_shadow(shadowFrame, view, eyeRelPos, geometryNormal);
+        World3DShadowEval shadow;
+        if ((shadowFrame.Flags & WORLD3D_SHADOW_FLAG_RT_SUN_SHADOW) != 0u)
+        {
+            shadow.CascadeIndex = 0;
+            shadow.MinMaxState = 0u;
+            shadow.FarBlendWeight = 0.0;
+            float cloudShadow = world3d_sample_cloud_shadow(shadowFrame, view, eyeRelPos);
+            if ((shadowFrame.Flags & WORLD3D_SHADOW_FLAG_ENABLED) != 0u
+                && shadowFrame.RtSunShadowTex.index != 0u && shadowFrame.RtSunShadowTex.index != 0xffffffffu)
+            {
+                shadow.Visibility = gpu_texture<Texture2D<float>>(shadowFrame.RtSunShadowTex.index).Load(pixel) * cloudShadow;
+            }
+            else
+            {
+                shadow.Visibility = cloudShadow;
+            }
+        }
+        else
+        {
+            shadow = world3d_evaluate_sun_shadow(shadowFrame, view, eyeRelPos, geometryNormal);
+        }
         float3 bounce;
         if (directStage)
         {

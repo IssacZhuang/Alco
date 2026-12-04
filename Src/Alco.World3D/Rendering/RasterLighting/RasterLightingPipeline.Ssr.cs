@@ -42,7 +42,7 @@ public sealed partial class World3DScene
         private int _recordedSsrMaxSteps;
         private BufferSlice _recordedSsrViews;
 
-        public World3DSsrSettings Ssr { get; set; } = new();
+        private World3DSsrSettings Ssr => _scene.Ssr;
         public World3DSsrStats LastRecordedSsr { get; private set; }
 
         private void PrepareSsr(RenderContext context, Extent2D viewport, in World3DView primaryView)

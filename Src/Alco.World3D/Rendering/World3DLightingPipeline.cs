@@ -1,7 +1,21 @@
 using System.Numerics;
+using System.Runtime.InteropServices;
 using Alco.Graphics;
 
 namespace Alco.World3D;
+
+/// <summary>Selects the World3D lighting backend implementation.</summary>
+public enum World3DLightingPipelineKind
+{
+    /// <summary>Uses hardware inline ray tracing when supported by the device, otherwise falls back to raster lighting.</summary>
+    Auto = 0,
+
+    /// <summary>Uses rasterized shadows, point shadow atlas, SSRTGI, voxel clipmap GI, and SSR.</summary>
+    Raster = 1,
+
+    /// <summary>Uses hardware inline ray-query acceleration structures, RT sun shadows, and ray-traced lighting passes.</summary>
+    Tracer = 2,
+}
 
 /// <summary>Controls the directional sun and procedural sky used to light a World3D scene.</summary>
 public readonly record struct World3DLighting
@@ -60,11 +74,27 @@ public readonly record struct World3DLighting
 
 public sealed partial class World3DScene
 {
+    private const uint ShadowFlagEnabled = 1u;
+    private const uint ShadowFlagUseMinMax = 2u;
+    private const uint ShadowFlagStaticFarActive = 4u;
+    private const uint ShadowFlagFarHeightActive = 8u;
+    private const uint ShadowFlagRsmActive = 16u;
+    private const uint ShadowFlagHiZActive = 32u;
+    private const uint ShadowFlagCloudShadowActive = 64u;
+    private const uint ShadowFlagRtSunShadow = 128u;
+    private const uint ShadowFlagTlasActive = 256u;
+    private const uint ShadowFlagAlphaMask = 512u;
+
+    private World3DLighting? _cachedDeferredLighting;
+    private DeferredLightingRoot _cachedDeferredEnvironment;
+
     private interface ILightingPipeline : IDisposable
     {
         bool RequiresHiZ { get; }
+        bool UsesRayQuerySunShadow { get; }
         BufferSlice ShadowFrameData { get; }
         float IndirectDiffuseIntensity { get; }
+        double LastRecordedLocalLightCpuMilliseconds { get; }
 
         void RegisterPreLightingNodes(RenderGraph graph, RenderChain chain);
         void RegisterPostAtmosphereNodes(RenderGraph graph, RenderChain chain);
@@ -78,6 +108,7 @@ public sealed partial class World3DScene
         void ReconcileFrame(bool submitted);
 
         void OnGeometryLodCompleted(GeometryEntry geometry, int lod);
+        void OnGeometryRemoved(GeometryEntry geometry);
         void OnInstanceAdded(int slot, InstanceEntry instance);
         void OnInstanceUpdated(int slot, InstanceEntry previous, InstanceEntry current);
         void OnInstanceRemoved(int slot, InstanceEntry instance);
@@ -88,8 +119,105 @@ public sealed partial class World3DScene
 
         void DeclareVolumetricLightReads(RenderGraphBuilder builder, RenderGraphPassBuilder pass);
         void DeclareForwardLightingReads(RenderGraphBuilder builder, RenderGraphPassBuilder pass);
+        Tlas? GetActiveRayQueryScene(in RenderGraphContext context);
         GPUBufferView GetForwardLocalLightingView(in RenderGraphContext context);
         bool TryGetForwardIndirectDiffuse(in RenderGraphContext context, out GPUTextureId texture);
+    }
+
+    private DeferredLightingRoot GetDeferredEnvironment()
+    {
+        World3DLighting lighting = Lighting;
+        if (_cachedDeferredLighting == lighting)
+            return _cachedDeferredEnvironment;
+
+        EvaluateFilteredSkyAndSun(in lighting, out Vector3 directionToSun, out Vector3 sunColor,
+            out float sunIntensity, out Vector3 horizon, out Vector3 zenith);
+        _cachedDeferredLighting = lighting;
+        _cachedDeferredEnvironment = new DeferredLightingRoot
+        {
+            SunDirectionAndIntensity = new Vector4(directionToSun, sunIntensity),
+            SunColorAndDiscCosRadius = new Vector4(sunColor, Math.Clamp(lighting.SunDiscCosRadius, 0.0f, 0.9999999f)),
+            Atmosphere = new Vector4(lighting.RayleighScale, lighting.MieScale,
+                Math.Clamp(lighting.MieAnisotropy, -0.99f, 0.99f), lighting.SkyExposure),
+            Sky = new Vector4(lighting.StarIntensity, lighting.NightFloor, lighting.SunRadianceScale, lighting.AmbientFloor),
+            SkyHorizonAndDiscBrightness = new Vector4(horizon, lighting.SunDiscBrightness),
+            SkyZenith = new Vector4(zenith, 0.0f),
+        };
+        return _cachedDeferredEnvironment;
+    }
+
+    [StructLayout(LayoutKind.Explicit, Size = 96)]
+    private readonly record struct World3DCascadeGpu(
+        [field: FieldOffset(0)] Matrix4x4 LightViewProj,
+        [field: FieldOffset(64)] World3DCell CascadeCell,
+        [field: FieldOffset(80)] Vector4 CascadeLocal);
+
+    [StructLayout(LayoutKind.Explicit, Size = 672)]
+    private readonly record struct World3DShadowFrameGpu(
+        [field: FieldOffset(0)] World3DCascadeGpu Cascade0,
+        [field: FieldOffset(96)] World3DCascadeGpu Cascade1,
+        [field: FieldOffset(192)] World3DCascadeGpu Cascade2,
+        [field: FieldOffset(288)] World3DCascadeGpu Cascade3,
+        [field: FieldOffset(384)] World3DCascadeGpu Cascade4,
+        [field: FieldOffset(480)] Vector4 CascadeSplits,
+        [field: FieldOffset(496)] Vector4 FarCascadeParams,
+        [field: FieldOffset(512)] Vector4 ResolutionParams,
+        [field: FieldOffset(528)] Vector4 FarHeightParams,
+        [field: FieldOffset(544)] Vector4 SunDirectionParams,
+        [field: FieldOffset(560)] Vector4 RsmParams,
+        [field: FieldOffset(576)] uint Flags,
+        [field: FieldOffset(580)] uint HiZMip0Width,
+        [field: FieldOffset(584)] uint HiZMip0Height,
+        [field: FieldOffset(588)] uint HiZMipCount,
+        [field: FieldOffset(592)] uint DebugView,
+        [field: FieldOffset(596)] uint RsmResolution,
+        [field: FieldOffset(600)] uint FarHeightResolution,
+        [field: FieldOffset(604)] uint FarHeightMipCount,
+        [field: FieldOffset(608)] GPUTextureId ShadowArray,
+        [field: FieldOffset(612)] GPUTextureId ShadowMinMaxArray,
+        [field: FieldOffset(616)] GPUTextureId FarHeightTex,
+        [field: FieldOffset(620)] GPUTextureId HiZTex,
+        [field: FieldOffset(624)] GPUTextureId RsmFluxTex,
+        [field: FieldOffset(628)] GPUTextureId RsmNormalTex,
+        [field: FieldOffset(632)] GPUTextureId CloudShadowTex,
+        [field: FieldOffset(636)] GPUTextureId RtSunShadowTex,
+        [field: FieldOffset(640)] Vector4 CloudShadowOriginAndExtent,
+        [field: FieldOffset(656)] Vector4 CloudShadowAltitudeParams);
+
+    [StructLayout(LayoutKind.Sequential, Size = 208)]
+    private struct DeferredLightingRoot
+    {
+        public GPUBufferView Views;
+        public GPUBufferView ShadowFrame;
+        public GPUTextureId Albedo;
+        public GPUTextureId Normal;
+        public GPUTextureId Material;
+        public GPUTextureId Emissive;
+        public GPUTextureId Depth;
+        public GPUTextureId Hdr;
+        public GPUTextureId GiDiffuse;
+        public GPUTextureId GiSpecular;
+        public Vector4 SunDirectionAndIntensity;
+        public Vector4 SunColorAndDiscCosRadius;
+        public Vector4 Atmosphere;
+        public Vector4 Sky;
+        public Vector4 SkyHorizonAndDiscBrightness;
+        public Vector4 SkyZenith;
+        public GPUBufferView LocalLighting;
+        public GPUTextureId GiRawDiffuse;
+        public GPUTextureId MotionVectors;
+        public uint GiFlags;
+        public float GiDiffuseScale;
+        public float GiSpecularScale;
+        public float EmissiveBoost;
+        public GPUTextureId BounceSource;
+        public GPUTextureId DirectBase;
+        public GPUTextureId SsrtgiCoverage;
+        public GPUTextureId PreviousGiGeometry;
+        public GPUTextureId ReceiverOffsets;
+        public uint TraceFrameIndex;
+        public GPUTextureId BentCones;
+        public float BentConeSpecOccScale;
     }
 
     private static void EvaluateFilteredSkyAndSun(

@@ -74,11 +74,23 @@ float3 orthogonalizeTangent(float3 tangent, float3 normal)
     return normalize(cross(axis, normal));
 }
 
-[shader("vertex")]
-public ForwardVaryings vsMain<T : ISurface>(uint vertexId : SV_VertexID)
+public interface IForwardSunShadow
 {
-    uint drawId = gpu_draw_index();
-    World3DForwardRoot root = gpu_load_root<World3DForwardRoot>();
+    float sample(World3DShadowFrameGpu frame, World3DView view, GPUBufferView directory,
+        float3 eyeRelPos, float3 shadingNormal, float3 geometryNormal, float3 sunDir);
+};
+
+struct RasterForwardSunShadow : IForwardSunShadow
+{
+    float sample(World3DShadowFrameGpu frame, World3DView view, GPUBufferView directory,
+        float3 eyeRelPos, float3 shadingNormal, float3 geometryNormal, float3 sunDir)
+    {
+        return world3d_evaluate_sun_shadow(frame, view, eyeRelPos, shadingNormal).Visibility;
+    }
+};
+
+public ForwardVaryings world3d_forward_vs<T : ISurface>(World3DForwardRoot root, uint vertexId, uint drawId)
+{
     World3DView view = gpu_load<World3DView>(root.Views, 0u);
     ForwardDrawRef draw = gpu_load<ForwardDrawRef>(root.DrawRefs, root.FirstDraw + drawId);
     World3DInstanceGpu instance = world3d_load_instance(root.Directory, draw.InstanceSlot);
@@ -109,6 +121,12 @@ public ForwardVaryings vsMain<T : ISurface>(uint vertexId : SV_VertexID)
     output.Fade = instance.Fade;
     output.Mirrored = mirrored ? 1u : 0u;
     return output;
+}
+
+[shader("vertex")]
+public ForwardVaryings vsMain<T : ISurface>(uint vertexId : SV_VertexID)
+{
+    return world3d_forward_vs<T>(gpu_load_root<World3DForwardRoot>(), vertexId, gpu_draw_index());
 }
 
 float distributionGgx(float ndotH, float roughness)
@@ -195,10 +213,12 @@ float3 sampleRefractedBackground(
     return accum / weight;
 }
 
-[shader("pixel")]
-public float4 psMain<T : ISurface>(ForwardVaryings vertex, bool front : SV_IsFrontFace) : SV_Target0
+public float4 world3d_forward_ps<T : ISurface, TShadow : IForwardSunShadow>(
+    World3DForwardRoot root,
+    ForwardVaryings vertex,
+    bool front,
+    TShadow shadowSampler)
 {
-    World3DForwardRoot root = gpu_load_root<World3DForwardRoot>();
     SurfaceInput input;
     input.EyeRelativePosition = vertex.EyeRelativePosition;
     input.UV = vertex.UV;
@@ -248,7 +268,7 @@ public float4 psMain<T : ISurface>(ForwardVaryings vertex, bool front : SV_IsFro
     float3 fresnel = fresnelSchlick(ndotV, f0);
 
     float3 sunDir = normalize(root.SunDirectionAndIntensity.xyz);
-    World3DShadowEval shadowEval = world3d_evaluate_sun_shadow(shadowFrame, view, vertex.EyeRelativePosition, n);
+    float shadowVis = shadowSampler.sample(shadowFrame, view, root.Directory, vertex.EyeRelativePosition, n, input.NormalWS, sunDir);
 
     float ndotL = saturate(dot(n, sunDir));
     float3 hVec = normalizeOr(sunDir + v, n);
@@ -259,7 +279,7 @@ public float4 psMain<T : ISurface>(ForwardVaryings vertex, bool front : SV_IsFro
     float G = geometrySmith(ndotV, ndotL, roughness);
     float3 specBrdf = (D * G * Fsun) / max(4.0 * ndotV * ndotL, 1e-4);
     float3 kD = (1.0 - Fsun) * (1.0 - metallic);
-    float3 sunLight = root.SunColorAndAmbient.rgb * (root.SunDirectionAndIntensity.w * shadowEval.Visibility * ndotL);
+    float3 sunLight = root.SunColorAndAmbient.rgb * (root.SunDirectionAndIntensity.w * shadowVis * ndotL);
     float3 directDiffuse = kD * baseColor.rgb * (1.0 / WORLD3D_PI) * sunLight;
     float3 directSpec = specBrdf * sunLight;
 
@@ -340,4 +360,11 @@ public float4 psMain<T : ISurface>(ForwardVaryings vertex, bool front : SV_IsFro
     float3 litSpec = (directSpec + envRefl) * saturate(max(alphaCov, dot(fresnel, float3(0.3333)) * fade));
     float outStdAlpha = saturate(max(alphaCov, fresnel.x * fade * step(0.001, transmission)));
     return float4(litDiffuse + litSpec + emissive * fade, outStdAlpha);
+}
+
+[shader("pixel")]
+public float4 psMain<T : ISurface>(ForwardVaryings vertex, bool front : SV_IsFrontFace) : SV_Target0
+{
+    return world3d_forward_ps<T, RasterForwardSunShadow>(
+        gpu_load_root<World3DForwardRoot>(), vertex, front, RasterForwardSunShadow());
 }

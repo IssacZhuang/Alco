@@ -90,7 +90,7 @@ internal sealed record SandboxOptions
     public const float MaxSsrtgiDistance = 32f;
 
     /// <summary>Gets the supported command-line switches.</summary>
-    public const string Usage = "26-PBRDeferred [--backend=VulkanCompact] [--interior | --procedural | --motion-demo | --large-world] " +
+    public const string Usage = "26-PBRDeferred [--backend=Auto] [--pipeline=raster|tracer|auto] [--interior | --procedural | --motion-demo | --large-world] " +
         "[--large-world-offset=X,Y,Z] [--streaming-radius=N] " +
         "[--asset-root=<parent of Bistro>] [--require-bistro] [--bistro-legacy-metallic] [--software-bc] " +
         "[--no-gi] [--gi-trace=full|half] [--ssrtgi=off|hybrid|only] [--ssrtgi-reference] [--ssrtgi-range=M] [--ssrtgi-work] " +
@@ -112,8 +112,10 @@ internal sealed record SandboxOptions
         "  --light-view-limit=N (0..4096)  --wide-light-limit=N (0..4096)  --light-view-depth=M (1..4096 meters)\n" +
         "  --point-shadow-faces=N (0..432)  --point-shadow-texels=N (0..524288)";
 
-    /// <summary>Gets the requested graphics backend, VulkanCompact by default.</summary>
-    public GraphicsBackend Backend { get; private init; } = GraphicsBackend.VulkanCompact;
+    /// <summary>Gets the requested graphics backend, Auto by default.</summary>
+    public GraphicsBackend Backend { get; private init; } = GraphicsBackend.Auto;
+    /// <summary>Gets the initial World3D lighting pipeline, Raster by default.</summary>
+    public World3DLightingPipelineKind LightingPipeline { get; private init; } = World3DLightingPipelineKind.Raster;
     /// <summary>Gets whether the default camera starts inside the Bistro.</summary>
     public bool Interior { get; private init; }
     /// <summary>Gets whether to use the explicit synthetic scene.</summary>
@@ -309,6 +311,9 @@ internal sealed record SandboxOptions
                 case "--backend" when Enum.TryParse(value, true, out GraphicsBackend backend) && Enum.IsDefined(backend):
                     options = options with { Backend = backend };
                     break;
+                case "--pipeline" when Enum.TryParse(value, true, out World3DLightingPipelineKind pipelineKind) && Enum.IsDefined(pipelineKind):
+                    options = options with { LightingPipeline = pipelineKind };
+                    break;
                 case "--asset-root" when TryGetFullPath(value, out string? assetRoot):
                     options = options with { AssetRoot = assetRoot };
                     break;
@@ -353,6 +358,12 @@ internal sealed record SandboxOptions
         if (options.Backend == GraphicsBackend.NoGPU && (options.RequireBistro || options.CapturePath != null))
         {
             error = "--require-bistro and --capture require a real graphics backend.";
+            return false;
+        }
+        if (options.LightingPipeline == World3DLightingPipelineKind.Tracer &&
+            options.Backend is GraphicsBackend.NoGPU or GraphicsBackend.VulkanCompact)
+        {
+            error = "--pipeline=tracer requires a backend supporting InlineRayQuery (--backend=Auto, Dx12, Vulkan, or Metal).";
             return false;
         }
         if (options.FlyStress && options.Frames == null)

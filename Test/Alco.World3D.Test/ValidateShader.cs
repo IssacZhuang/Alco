@@ -13,7 +13,8 @@ namespace Alco.World3D.Test;
 [TestFixture]
 public sealed class ValidateShader
 {
-    private const int ExpectedEmbeddedShaderCount = 65;
+    private const int ExpectedEmbeddedShaderCount = 71;
+    private const uint SpirvCapabilityRayQueryKhr = 4472u;
 
     private static readonly string[] s_libraryModules =
     [
@@ -28,6 +29,17 @@ public sealed class ValidateShader
         "World3DPointShadowSample",
         "World3DVoxelCommon",
         "World3DCloudCommon",
+    ];
+
+    private static readonly string[] s_tracerLibraryModules =
+    [
+        "World3DTracerCommon",
+    ];
+
+    private static readonly (string Module, uint RootBytes)[] s_tracerComputeKernels =
+    [
+        ("World3DRtSunShadow", 112u),
+        ("World3DVolumetricLightMarchTracer", 112u),
     ];
 
     private static readonly (string Module, uint RootBytes)[] s_computeKernels =
@@ -88,6 +100,9 @@ public sealed class ValidateShader
         ("World3DSsrTrace", 96u),
         ("World3DSsrResolve", 64u),
         ("World3DSsrComposite", 88u),
+        // Tracer (non-RayQuery kernels that compile on all targets)
+        ("World3DNormalCone", 48u),
+        ("World3DRtSunShadowDenoise", 88u),
     ];
 
     /// <summary>Verifies that every embedded shader is in the validation inventory without duplicates.</summary>
@@ -105,13 +120,17 @@ public sealed class ValidateShader
 
         HashSet<string> expected = new(StringComparer.Ordinal);
         expected.UnionWith(s_libraryModules);
+        expected.UnionWith(s_tracerLibraryModules);
         foreach ((string kernel, _) in s_computeKernels)
+            expected.Add(kernel);
+        foreach ((string kernel, _) in s_tracerComputeKernels)
             expected.Add(kernel);
         expected.Add("World3DGBuffer");
         expected.Add("World3DShadowDepth");
         expected.Add("World3DRsm");
         expected.Add("World3DVoxelVoxelize");
         expected.Add("World3DForward");
+        expected.Add("World3DForwardTracer");
 
         Assert.That(expected.Count, Is.EqualTo(ExpectedEmbeddedShaderCount));
         foreach (string resource in resources)
@@ -180,6 +199,15 @@ public sealed class ValidateShader
                 AssertScalar("TraceFrameIndex", 196, ShaderScalarType.UInt32);
                 AssertTextureId("BentCones", 200);
                 AssertScalar("BentConeSpecOccScale", 204, ShaderScalarType.Float32);
+                if (target is ShaderTarget.Spirv or ShaderTarget.SpirvCompact)
+                    Assert.That(HasSpirvCapability(compiled.GetStage(ShaderStageKind.Compute).Code.Span, SpirvCapabilityRayQueryKhr),
+                        Is.False, $"{kernel} ({target}) must not emit OpCapability RayQueryKHR.");
+            }
+            else if (kernel == "World3DVolumetricLightMarch")
+            {
+                if (target is ShaderTarget.Spirv or ShaderTarget.SpirvCompact)
+                    Assert.That(HasSpirvCapability(compiled.GetStage(ShaderStageKind.Compute).Code.Span, SpirvCapabilityRayQueryKhr),
+                        Is.False, $"{kernel} ({target}) must not emit OpCapability RayQueryKHR.");
             }
             else if (kernel == "World3DRasterGiTrace")
             {
@@ -285,7 +313,89 @@ public sealed class ValidateShader
 
             CompiledShader forward = compiler.CompileComposed("World3DForward", surface, ShaderPipelineKind.Graphics);
             Assert.That(forward.Reflection.Root?.SizeBytes, Is.EqualTo(128u), $"World3DForward+{surface} ({target})");
+            if (target is ShaderTarget.Spirv or ShaderTarget.SpirvCompact)
+            {
+                Assert.That(HasSpirvCapability(forward.GetStage(ShaderStageKind.Vertex).Code.Span, SpirvCapabilityRayQueryKhr),
+                    Is.False, $"World3DForward+{surface} VS ({target}) must not emit OpCapability RayQueryKHR.");
+                Assert.That(HasSpirvCapability(forward.GetStage(ShaderStageKind.Pixel).Code.Span, SpirvCapabilityRayQueryKhr),
+                    Is.False, $"World3DForward+{surface} PS ({target}) must not emit OpCapability RayQueryKHR.");
+            }
         }
+
+        if (target == ShaderTarget.SpirvCompact)
+            return;
+
+        foreach (string tracerLib in s_tracerLibraryModules)
+        {
+            ShaderModule module = compiler.LoadModule(tracerLib);
+            Assert.That(module, Is.Not.Null, tracerLib);
+        }
+
+        foreach ((string kernel, uint rootBytes) in s_tracerComputeKernels)
+        {
+            CompiledShader compiled = compiler.Compile(kernel, ShaderPipelineKind.Compute);
+            ShaderRootLayout root = compiled.Reflection.Root
+                ?? throw new AssertionException($"Tracer kernel '{kernel}' ({target}) did not reflect a [GPURoot].");
+            Assert.That(root.SizeBytes, Is.EqualTo(rootBytes), $"{kernel} ({target}) root size");
+            Assert.That(root.Fields, Is.Not.Empty, $"{kernel} ({target}) root fields");
+            if (target == ShaderTarget.Spirv)
+            {
+                ReadOnlySpan<byte> code = compiled.GetStage(ShaderStageKind.Compute).Code.Span;
+                Assert.That(HasSpirvCapability(code, SpirvCapabilityRayQueryKhr), Is.True,
+                    $"{kernel} ({target}) must emit OpCapability RayQueryKHR ({SpirvCapabilityRayQueryKhr}). Found capabilities: [{string.Join(", ", ListSpirvCapabilities(code))}]");
+            }
+        }
+
+        foreach (string surface in surfaces)
+        {
+            CompiledShader forwardTracer = compiler.CompileComposed("World3DForwardTracer", surface, ShaderPipelineKind.Graphics);
+            Assert.That(forwardTracer.Reflection.Root?.SizeBytes, Is.EqualTo(128u), $"World3DForwardTracer+{surface} ({target})");
+            if (target == ShaderTarget.Spirv)
+            {
+                Assert.That(HasSpirvCapability(forwardTracer.GetStage(ShaderStageKind.Pixel).Code.Span, SpirvCapabilityRayQueryKhr),
+                    Is.True, $"World3DForwardTracer+{surface} PS ({target}) must emit OpCapability RayQueryKHR.");
+            }
+        }
+    }
+
+    private static List<uint> ListSpirvCapabilities(ReadOnlySpan<byte> code)
+    {
+        const int headerWords = 5;
+        const uint opCapability = 17u;
+        ReadOnlySpan<uint> words = MemoryMarshal.Cast<byte, uint>(code);
+        List<uint> caps = [];
+        for (int i = headerWords; i < words.Length;)
+        {
+            uint instruction = words[i];
+            int wordCount = (int)(instruction >> 16);
+            if (wordCount == 0 || wordCount > words.Length - i)
+                break;
+            if ((instruction & 0xffffu) == opCapability && wordCount >= 2)
+                caps.Add(words[i + 1]);
+            i += wordCount;
+        }
+        return caps;
+    }
+
+    private static bool HasSpirvCapability(ReadOnlySpan<byte> code, uint capability)
+    {
+        const int headerWords = 5;
+        const uint opCapability = 17u;
+        ReadOnlySpan<uint> words = MemoryMarshal.Cast<byte, uint>(code);
+        Assert.That(code.Length % sizeof(uint), Is.Zero);
+        Assert.That(words.Length, Is.GreaterThanOrEqualTo(headerWords));
+        Assert.That(words[0], Is.EqualTo(0x0723_0203u));
+        for (int i = headerWords; i < words.Length;)
+        {
+            uint instruction = words[i];
+            int wordCount = (int)(instruction >> 16);
+            if (wordCount == 0 || wordCount > words.Length - i)
+                throw new AssertionException($"Invalid SPIR-V instruction length at word {i}.");
+            if ((instruction & 0xffffu) == opCapability && wordCount >= 2 && words[i + 1] == capability)
+                return true;
+            i += wordCount;
+        }
+        return false;
     }
 
     private static bool HasSpirvAtomicAdd(ReadOnlySpan<byte> code)

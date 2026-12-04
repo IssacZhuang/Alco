@@ -22,8 +22,20 @@ public struct VolumetricLightMarchRoot
     public uint TraceHeight;
     public uint StepCount;
     public uint FrameIndex;
-    public uint Reserved0;
-    public uint Reserved1;
+    public GPUBufferView Directory;
+};
+
+public interface IVolLightSunShadow
+{
+    float sample(World3DShadowFrameGpu frame, World3DView view, GPUBufferView directory, float3 eyeRelPos, float3 sunDir);
+};
+
+struct RasterVolLightSunShadow : IVolLightSunShadow
+{
+    float sample(World3DShadowFrameGpu frame, World3DView view, GPUBufferView directory, float3 eyeRelPos, float3 sunDir)
+    {
+        return world3d_sample_sun_shadow_volumetric(frame, view, eyeRelPos);
+    }
 };
 
 float volLightIgn(float2 pixel, uint frameIndex)
@@ -32,11 +44,11 @@ float volLightIgn(float2 pixel, uint frameIndex)
     return frac(52.9829189 * frac(dot(p, float2(0.06711056, 0.00583715))));
 }
 
-[shader("compute")]
-[numthreads(8, 8, 1)]
-public void csMain(uint3 id : SV_DispatchThreadID)
+public void world3d_volumetric_light_march<TShadow : IVolLightSunShadow>(
+    uint3 id,
+    VolumetricLightMarchRoot root,
+    TShadow shadowSampler)
 {
-    VolumetricLightMarchRoot root = gpu_load_root<VolumetricLightMarchRoot>();
     if (id.x >= root.TraceWidth || id.y >= root.TraceHeight)
         return;
 
@@ -95,7 +107,7 @@ public void csMain(uint3 id : SV_DispatchThreadID)
         if (density <= 1e-6)
             continue;
 
-        float shadowVis = world3d_sample_sun_shadow_volumetric(shadowFrame, view, eyeRelPos);
+        float shadowVis = shadowSampler.sample(shadowFrame, view, root.Directory, eyeRelPos, sunDir);
         float3 sampleLight = root.LightParams.rgb * (phase * shadowVis) + root.AmbientAndAlt.rgb;
         float segTrans = exp(-density * ds);
         float weight = (1.0 - segTrans);
@@ -109,4 +121,11 @@ public void csMain(uint3 id : SV_DispatchThreadID)
     }
 
     outScatter[id.xy] = float4(scatter, transmittance);
+}
+
+[shader("compute")]
+[numthreads(8, 8, 1)]
+public void csMain(uint3 id : SV_DispatchThreadID)
+{
+    world3d_volumetric_light_march(id, gpu_load_root<VolumetricLightMarchRoot>(), RasterVolLightSunShadow());
 }

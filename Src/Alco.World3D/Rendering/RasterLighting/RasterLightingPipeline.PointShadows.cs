@@ -63,7 +63,7 @@ public sealed partial class World3DScene
         private ulong _pointShadowSubmittedFrame;
         private bool _pointShadowPendingPrepared;
 
-        public World3DPointShadowSettings PointShadows { get; } = new();
+        private World3DPointShadowSettings PointShadows => _scene.PointShadows;
         public World3DPointShadowStats LastRecordedPointShadows { get; private set; }
 
         private void AddPointShadowCaster(int slot, InstanceEntry instance) => RefreshPointShadowCaster(slot, instance);

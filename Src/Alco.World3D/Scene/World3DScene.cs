@@ -17,9 +17,10 @@ public sealed partial class World3DScene : IDisposable
     private readonly Guid _id = Guid.NewGuid();
     private readonly RenderingSystem _system;
     private readonly GpuStore _gpu;
-    private readonly RenderGraph _graph;
-    private readonly RasterLightingPipeline _rasterLighting;
-    private readonly ILightingPipeline _lightingPipeline;
+    private RenderGraph _graph;
+    private RasterLightingPipeline? _rasterLighting;
+    private TracerLightingPipeline? _tracerLighting;
+    private ILightingPipeline _lightingPipeline;
     private readonly List<string> _surfaceBucketModules = [StandardSurfaceModule];
     private readonly Dictionary<string, uint> _surfaceBucketIds = new(StringComparer.Ordinal)
     {
@@ -34,60 +35,159 @@ public sealed partial class World3DScene : IDisposable
     private readonly ConcurrentQueue<Action[]> _retired = new();
     private bool _disposed;
 
-    /// <summary>Creates an empty scene using the given rendering system.</summary>
+    /// <summary>Creates an empty scene using the given rendering system and lighting pipeline backend.</summary>
     /// <param name="system">The owner of scene buffers, textures, and shaders.</param>
-    public World3DScene(RenderingSystem system)
+    /// <param name="lightingPipeline">The requested lighting pipeline backend (<see cref="World3DLightingPipelineKind.Raster"/> by default).</param>
+    public World3DScene(RenderingSystem system, World3DLightingPipelineKind lightingPipeline = World3DLightingPipelineKind.Raster)
     {
         ArgumentNullException.ThrowIfNull(system);
         ObjectDisposedException.ThrowIf(system.IsDisposed, system);
+        World3DLightingPipelineKind resolvedPipeline = lightingPipeline switch
+        {
+            World3DLightingPipelineKind.Auto => system.Caps.InlineRayQuery ? World3DLightingPipelineKind.Tracer : World3DLightingPipelineKind.Raster,
+            World3DLightingPipelineKind.Raster => World3DLightingPipelineKind.Raster,
+            World3DLightingPipelineKind.Tracer => system.Caps.InlineRayQuery
+                ? World3DLightingPipelineKind.Tracer
+                : throw new GPUException(Error.Unsupported,
+                    $"TracerLightingPipeline requires DeviceCaps.InlineRayQuery, which is unsupported on {system.ActiveBackend}."),
+            _ => throw new ArgumentOutOfRangeException(nameof(lightingPipeline), lightingPipeline, "Unknown World3D lighting pipeline kind."),
+        };
+
         _system = system;
+        ActiveLightingPipeline = resolvedPipeline;
         _gpu = new GpuStore(system);
         ShaderCompiler compiler = system.Shaders.Compiler;
         compiler.RegisterVirtualModule("World3DOcclusionCommon", "World3DOcclusionCommon.slang", ReadWorldShader("World3DOcclusionCommon"));
         compiler.RegisterVirtualModule("World3DAtmosphere", "World3DAtmosphere.slang", ReadWorldShader("World3DAtmosphere"));
+        compiler.RegisterVirtualModule("World3DScreenTrace", "World3DScreenTrace.slang", ReadWorldShader("World3DScreenTrace"));
+        compiler.RegisterVirtualModule("World3DShadowSample", "World3DShadowSample.slang", ReadWorldShader("World3DShadowSample"));
+        compiler.RegisterVirtualModule("World3DLightClusterCommon", "World3DLightClusterCommon.slang", ReadWorldShader("World3DLightClusterCommon"));
+        compiler.RegisterVirtualModule("World3DPointShadowSample", "World3DPointShadowSample.slang", ReadWorldShader("World3DPointShadowSample"));
+
+        IReadOnlyList<ShaderTypeLayout> shadowTypes = compiler.LoadModuleFromSource(
+            "World3DShadowSample", "World3DShadowSample.slang", ReadWorldShader("World3DShadowSample")).GetTypes();
+        GpuStore.ValidateLayout<World3DCascadeGpu>(shadowTypes.First(t => t.TypeName == nameof(World3DCascadeGpu)));
+        GpuStore.ValidateLayout<World3DShadowFrameGpu>(shadowTypes.First(t => t.TypeName == nameof(World3DShadowFrameGpu)));
+
         _gbufferPrograms = new GBufferPrograms(system);
-        _rasterLighting = new RasterLightingPipeline(this);
-        _lightingPipeline = _rasterLighting;
+        if (resolvedPipeline == World3DLightingPipelineKind.Tracer)
+        {
+            _tracerLighting = new TracerLightingPipeline(this);
+            _lightingPipeline = _tracerLighting;
+        }
+        else
+        {
+            _rasterLighting = new RasterLightingPipeline(this);
+            _lightingPipeline = _rasterLighting;
+        }
         _graph = new RenderGraph(system, new Extent2D(1, 1), "World3D");
         BuildRenderGraph();
+    }
+
+    /// <summary>Gets the resolved lighting pipeline implementation active on this scene.</summary>
+    public World3DLightingPipelineKind ActiveLightingPipeline { get; private set; }
+
+    /// <summary>Switches the active lighting pipeline at runtime between frames without recreating scene assets.</summary>
+    /// <param name="lightingPipeline">The requested lighting pipeline backend.</param>
+    /// <returns><see langword="true"/> if the scene is now using the resolved pipeline, or <see langword="false"/> if Tracer was explicitly requested on a device without <c>InlineRayQuery</c>.</returns>
+    public bool TrySetLightingPipeline(World3DLightingPipelineKind lightingPipeline)
+    {
+        BeginEdit();
+        World3DLightingPipelineKind resolvedPipeline = lightingPipeline switch
+        {
+            World3DLightingPipelineKind.Auto => _system.Caps.InlineRayQuery
+                ? World3DLightingPipelineKind.Tracer
+                : World3DLightingPipelineKind.Raster,
+            World3DLightingPipelineKind.Raster => World3DLightingPipelineKind.Raster,
+            World3DLightingPipelineKind.Tracer => _system.Caps.InlineRayQuery
+                ? World3DLightingPipelineKind.Tracer
+                : (World3DLightingPipelineKind)(-1),
+            _ => throw new ArgumentOutOfRangeException(nameof(lightingPipeline), lightingPipeline, "Unknown World3D lighting pipeline kind."),
+        };
+        if ((int)resolvedPipeline < 0)
+            return false;
+        if (resolvedPipeline == ActiveLightingPipeline)
+            return true;
+
+        TracerLightingPipeline? newTracer = null;
+        RasterLightingPipeline? newRaster = null;
+        ILightingPipeline newPipeline;
+        if (resolvedPipeline == World3DLightingPipelineKind.Tracer)
+        {
+            newTracer = new TracerLightingPipeline(this);
+            newPipeline = newTracer;
+        }
+        else
+        {
+            newRaster = new RasterLightingPipeline(this);
+            newPipeline = newRaster;
+        }
+
+        for (int slot = 0; slot < _instances.End; ++slot)
+        {
+            if (_instances.GetSlot(slot) is InstanceEntry instance)
+                newPipeline.OnInstanceAdded(slot, instance);
+        }
+
+        Extent2D viewport = _graph.Viewport;
+        bool profiling = _graph.ProfilingEnabled;
+
+        _graph.Dispose();
+        _autoExposureNode?.Dispose();
+        _autoExposureNode = null;
+        _lightingPipeline.Dispose();
+        ResetVolumetricLightShaders();
+        ResetForwardPrograms();
+
+        _tracerLighting = newTracer;
+        _rasterLighting = newRaster;
+        _lightingPipeline = newPipeline;
+        ActiveLightingPipeline = resolvedPipeline;
+
+        _graph = new RenderGraph(_system, viewport, "World3D");
+        GpuProfilingEnabled = profiling;
+        BuildRenderGraph();
+        return true;
     }
 
     /// <summary>Gets or sets the sun and sky settings used on the next full render frame.</summary>
     public World3DLighting Lighting { get; set; } = new();
 
+    /// <summary>Gets the hardware inline ray-tracing pipeline configuration.</summary>
+    public World3DTracerSettings Tracer { get; } = new();
+
+    /// <summary>Gets the BVH residency, compaction, and shadow status for the most recently recorded tracer frame.</summary>
+    public World3DTracerStats LastRecordedTracer => _tracerLighting?.LastRecordedStats ?? default;
+
     /// <summary>Gets the directional CSM, static far cascade, far heightfield, and RSM shadow configuration.</summary>
-    public World3DShadowSettings Shadows => _rasterLighting.Shadows;
+    public World3DShadowSettings Shadows { get; } = new();
 
     /// <summary>Gets the shadow update, cache, and far-field status for the most recently recorded frame.</summary>
-    public World3DShadowStats LastRecordedShadows => _rasterLighting.LastRecordedShadows;
+    public World3DShadowStats LastRecordedShadows => _rasterLighting?.LastRecordedShadows ?? default;
 
     /// <summary>Gets the local point light shadow configuration.</summary>
-    public World3DPointShadowSettings PointShadows => _rasterLighting.PointShadows;
+    public World3DPointShadowSettings PointShadows { get; } = new();
 
     /// <summary>Gets the point shadow work and residency of the most recently recorded frame.</summary>
-    public World3DPointShadowStats LastRecordedPointShadows => _rasterLighting.LastRecordedPointShadows;
+    public World3DPointShadowStats LastRecordedPointShadows => _rasterLighting?.LastRecordedPointShadows ?? default;
 
     /// <summary>Gets the profiled CPU time in milliseconds for direct light selection, shadow scheduling, and cluster preparation.</summary>
-    public double LastRecordedLocalLightCpuMilliseconds => _rasterLighting.LastRecordedLocalLightCpuMilliseconds;
+    public double LastRecordedLocalLightCpuMilliseconds => _lightingPipeline.LastRecordedLocalLightCpuMilliseconds;
 
     /// <summary>Gets the latest completed overflow sample without waiting for the GPU.</summary>
-    public World3DLocalLightClusterStats LastCompletedLocalLightClusters => _rasterLighting.LastCompletedLocalLightClusters;
+    public World3DLocalLightClusterStats LastCompletedLocalLightClusters => _rasterLighting?.LastCompletedLocalLightClusters ?? default;
 
     /// <summary>Gets the RasterGI settings for screen-space diffuse tracing and voxel clipmap fallback.</summary>
-    public World3DRasterGiSettings RasterGi => _rasterLighting.RasterGi;
+    public World3DRasterGiSettings RasterGi { get; } = new();
 
     /// <summary>Gets the latest recorded RasterGI status and last readback counters.</summary>
-    public World3DRasterGiStats LastRecordedRasterGi => _rasterLighting.LastRecordedRasterGi;
+    public World3DRasterGiStats LastRecordedRasterGi => _rasterLighting?.LastRecordedRasterGi ?? default;
 
     /// <summary>Gets or sets runtime settings for Hi-Z accelerated stochastic SSR.</summary>
-    public World3DSsrSettings Ssr
-    {
-        get => _rasterLighting.Ssr;
-        set => _rasterLighting.Ssr = value;
-    }
+    public World3DSsrSettings Ssr { get; set; } = new();
 
     /// <summary>Gets the recorded SSR telemetry for the latest frame.</summary>
-    public World3DSsrStats LastRecordedSsr => _rasterLighting.LastRecordedSsr;
+    public World3DSsrStats LastRecordedSsr => _rasterLighting?.LastRecordedSsr ?? default;
 
     /// <summary>Gets the upload budget for vertex and index data per recorded frame, rounded down to four bytes.</summary>
     public ulong GeometryUploadBudgetBytes { get; set; } = 16 * 1024 * 1024;
@@ -108,7 +208,7 @@ public sealed partial class World3DScene : IDisposable
     public void InvalidateRasterGi()
     {
         BeginEdit();
-        _rasterLighting.InvalidateRasterGi();
+        _rasterLighting?.InvalidateRasterGi();
     }
 
     /// <summary>Synchronously reads the GPU RasterGI pool, allocation, fallback, and dispatch counters.</summary>
@@ -118,7 +218,7 @@ public sealed partial class World3DScene : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         counters = default;
-        if (_context == null || _context.IsDisposed || _context.CurrentFrameId != 0 || _system.ActiveBackend == GraphicsBackend.NoGPU)
+        if (_rasterLighting == null || _context == null || _context.IsDisposed || _context.CurrentFrameId != 0 || _system.ActiveBackend == GraphicsBackend.NoGPU)
             return false;
         ReconcileFrame();
         return _rasterLighting.TryReadRasterGiCounters(out counters);
@@ -131,7 +231,7 @@ public sealed partial class World3DScene : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         screenWeight = 0f;
-        if (_context == null || _context.IsDisposed || _context.CurrentFrameId != 0 || _system.ActiveBackend == GraphicsBackend.NoGPU)
+        if (_rasterLighting == null || _context == null || _context.IsDisposed || _context.CurrentFrameId != 0 || _system.ActiveBackend == GraphicsBackend.NoGPU)
             return false;
         ReconcileFrame();
         return _rasterLighting.TryReadSsrtgiCoverage(out screenWeight);
@@ -144,7 +244,7 @@ public sealed partial class World3DScene : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         work = default;
-        if (_context == null || _context.IsDisposed || _context.CurrentFrameId != 0 || _system.ActiveBackend == GraphicsBackend.NoGPU)
+        if (_rasterLighting == null || _context == null || _context.IsDisposed || _context.CurrentFrameId != 0 || _system.ActiveBackend == GraphicsBackend.NoGPU)
             return false;
         ReconcileFrame();
         return _rasterLighting.TryReadSsrtgiWork(out work);
@@ -161,7 +261,7 @@ public sealed partial class World3DScene : IDisposable
         World3DCell? originAnchorCell = null)
     {
         BeginEdit();
-        return _rasterLighting.TrySetFarHeightfield(width, height, worldCoverageMeters, heights, originAnchorCell);
+        return _rasterLighting != null && _rasterLighting.TrySetFarHeightfield(width, height, worldCoverageMeters, heights, originAnchorCell);
     }
 
     /// <summary>Streams a rectangular sub-region patch into the existing explicit far heightfield.</summary>
@@ -174,14 +274,14 @@ public sealed partial class World3DScene : IDisposable
     public bool TryUpdateFarHeightfieldRegion(int x, int y, int width, int height, ReadOnlySpan<float> heights)
     {
         BeginEdit();
-        return _rasterLighting.TryUpdateFarHeightfieldRegion(x, y, width, height, heights);
+        return _rasterLighting != null && _rasterLighting.TryUpdateFarHeightfieldRegion(x, y, width, height, heights);
     }
 
     /// <summary>Clears any host-streamed explicit far heightfield and forces a far pyramid rebuild when enabled.</summary>
     public void ClearFarHeightfield()
     {
         BeginEdit();
-        _rasterLighting.ClearFarHeightfield();
+        _rasterLighting?.ClearFarHeightfield();
     }
 
     /// <summary>Gets the GBuffer submissions recorded in the most recent frame.</summary>
@@ -250,6 +350,7 @@ public sealed partial class World3DScene : IDisposable
         if (!TryGetGeometry(handle, out GeometryEntry? geometry) || geometry.Instances.Count != 0)
             return false;
         RemoveGeometryLods(geometry);
+        _lightingPipeline.OnGeometryRemoved(geometry);
         _gpu.ClearGeometry(handle.Slot);
         _geometries.Remove(handle.Slot);
         _retireOnSubmit.Add(() => _geometries.Reclaim(handle.Slot));

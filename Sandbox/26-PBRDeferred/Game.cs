@@ -55,6 +55,7 @@ internal sealed class Game : GameEngine
     private bool _pointLightsDirty;
     private WorldGeometryHandle _proceduralGeometry;
     private WorldInstanceHandle _motionBox;
+    private World3DLightingPipelineKind? _pendingLightingPipeline;
     private bool _resetMotionHistory;
     private Extent2D _previousViewport;
     private ulong _firstMeasuredFrameId;
@@ -100,7 +101,7 @@ internal sealed class Game : GameEngine
                 Format = Format.Rgba8Srgb,
                 Usage = TextureUsage.ColorAttachment | TextureUsage.TransferSource,
             }) : null;
-            scene = new World3DScene(RenderingSystem);
+            scene = new World3DScene(RenderingSystem, options.LightingPipeline);
             scene.GpuProfilingEnabled = options.ProfileGpu;
             if (_offscreen != null && options.ProfileGpu && GraphicsDevice.Caps.TimestampPeriodNs > 0f)
             {
@@ -230,6 +231,7 @@ internal sealed class Game : GameEngine
         bool nativeBc = TextureUtility.IsBcSupported(RenderingSystem);
         bool softwareBc = _options.SoftwareBc || !nativeBc;
         Log.Info($"World3D backend: requested={_options.Backend}, active={GraphicsDevice.ActiveBackend}, " +
+            $"pipeline={_scene.ActiveLightingPipeline}, inlineRayQuery={RenderingSystem.Caps.InlineRayQuery}, " +
             $"BC-supported={nativeBc}, output={(_offscreen != null ? "offscreen" : "swapchain")}, {GiRunSettings}");
         if (GraphicsDevice.ActiveBackend == GraphicsBackend.NoGPU && (_options.RequireBistro || _options.CapturePath != null))
         {
@@ -314,6 +316,7 @@ internal sealed class Game : GameEngine
                 return;
             }
             // The panel is drawn after recording, when scene edits are no longer allowed.
+            ApplyLightingPipelineChange();
             ApplyPointLightChanges();
             _scene.AutoExposure.TelemetryEnabled = hasImGuiFrame && _showImGui && _scene.AutoExposure.Enabled;
             double prepareMs = Stopwatch.GetElapsedTime(prepareStart).TotalMilliseconds;
@@ -388,11 +391,13 @@ internal sealed class Game : GameEngine
                 bool vramClean = post.LiveBuffers == _preSceneMemory.LiveBuffers
                     && post.LiveTextures == _preSceneMemory.LiveTextures
                     && post.LiveSamplers == _preSceneMemory.LiveSamplers
+                    && post.LiveAccelerationStructures == _preSceneMemory.LiveAccelerationStructures
                     && post.GpuBufferPool.UsedBytes == _preSceneMemory.GpuBufferPool.UsedBytes
                     && post.CpuBufferPool.UsedBytes == _preSceneMemory.CpuBufferPool.UsedBytes
                     && post.TexturePool.UsedBytes == _preSceneMemory.TexturePool.UsedBytes;
                 Log.Info($"[World3D VRAM Check] buffers={post.LiveBuffers}/{_preSceneMemory.LiveBuffers}, " +
                     $"textures={post.LiveTextures}/{_preSceneMemory.LiveTextures}, samplers={post.LiveSamplers}/{_preSceneMemory.LiveSamplers}, " +
+                    $"as={post.LiveAccelerationStructures}/{_preSceneMemory.LiveAccelerationStructures}, " +
                     $"LEAK_CHECK={(vramClean ? "PASS" : "FAIL")}");
                 if (!vramClean)
                     _failed = true;
@@ -436,6 +441,8 @@ internal sealed class Game : GameEngine
             ImGui.Text(FormattableString.Invariant($"Eye: {eye.X:F3}, {eye.Y:F3}, {eye.Z:F3}"));
             ImGui.Separator();
 
+            if (ImGui.CollapsingHeader("Lighting Pipeline", ImGuiTreeNodeFlags.DefaultOpen))
+                DrawPipelineControls();
             if (!_options.LargeWorld && ImGui.CollapsingHeader("Point Lights"))
                 DrawPointLightControls();
             if (ImGui.CollapsingHeader("Lighting", ImGuiTreeNodeFlags.DefaultOpen))
@@ -444,19 +451,28 @@ internal sealed class Game : GameEngine
                 DrawMaterialControls();
             if (ImGui.CollapsingHeader("Auto Exposure", ImGuiTreeNodeFlags.DefaultOpen))
                 DrawAutoExposureControls();
-            if (ImGui.CollapsingHeader("RasterGI (Clipmap)", ImGuiTreeNodeFlags.DefaultOpen))
-                DrawRasterGiControls();
-            if (ImGui.CollapsingHeader("Occlusion (Hi-Z)", ImGuiTreeNodeFlags.DefaultOpen))
-                DrawOcclusionControls();
-            if (ImGui.CollapsingHeader("Shadows & Far Field", ImGuiTreeNodeFlags.DefaultOpen))
-                DrawShadowControls();
+            if (_scene.ActiveLightingPipeline == World3DLightingPipelineKind.Tracer)
+            {
+                if (ImGui.CollapsingHeader("Tracer (BVH & RT Sun Shadow)", ImGuiTreeNodeFlags.DefaultOpen))
+                    DrawTracerControls();
+            }
+            else
+            {
+                if (ImGui.CollapsingHeader("RasterGI (Clipmap)", ImGuiTreeNodeFlags.DefaultOpen))
+                    DrawRasterGiControls();
+                if (ImGui.CollapsingHeader("Occlusion (Hi-Z)", ImGuiTreeNodeFlags.DefaultOpen))
+                    DrawOcclusionControls();
+                if (ImGui.CollapsingHeader("Shadows & Far Field", ImGuiTreeNodeFlags.DefaultOpen))
+                    DrawShadowControls();
+            }
             if (ImGui.CollapsingHeader("Forward (Glass & Alpha)"))
                 DrawForwardControls();
             if (ImGui.CollapsingHeader("Volumetric Clouds"))
                 DrawVolumetricCloudsControls();
             if (ImGui.CollapsingHeader("Volumetric Light"))
                 DrawVolumetricLightControls();
-            if (ImGui.CollapsingHeader("Screen-Space Reflections"))
+            if (_scene.ActiveLightingPipeline != World3DLightingPipelineKind.Tracer &&
+                ImGui.CollapsingHeader("Screen-Space Reflections"))
                 DrawSsrControls();
         }
         finally
@@ -644,14 +660,131 @@ internal sealed class Game : GameEngine
         if (ImGui.Checkbox("RSM pass", ref rsm))
             shadows.Rsm.Enabled = rsm;
 
-        int debugView = (int)_scene.LightingDebugView;
-        if (ImGui.Combo("Debug view", ref debugView,
-            "None\0Cascade Index\0Shadow Factor\0Min-Max Early-Out\0Far Shadow Blend\0Hi-Z Mip0\0RSM Flux\0GI Diffuse\0GI Specular\0GI Visibility\0GI Raw Trace\0Cloud Opacity\0SSR Reflection\0SSR Confidence\0Motion Vectors\0SSRTGI Coverage\0"))
-            _scene.LightingDebugView = (World3DLightingDebugView)debugView;
+        DrawDebugViewCombo();
 
         World3DShadowStats stats = _scene.LastRecordedShadows;
         ImGui.Text($"Res: {stats.CascadeResolution}  Updated: 0x{stats.UpdatedCascadeMask:X}  Cached: 0x{stats.CachedCascadeMask:X}  Draws: {stats.ShadowDrawCalls}");
         ImGui.Text($"MinMax: {stats.MinMaxActive}  StaticFar: {stats.StaticFarCascadeActive}  FarHeight: {stats.FarHeightfieldActive}  RSM: {stats.RsmUpdated}");
+    }
+
+    private void DrawPipelineControls()
+    {
+        bool supportsTracer = RenderingSystem.Caps.InlineRayQuery;
+        World3DLightingPipelineKind active = _scene.ActiveLightingPipeline;
+        if (ImGui.RadioButton("Raster", active == World3DLightingPipelineKind.Raster) &&
+            active != World3DLightingPipelineKind.Raster)
+            _pendingLightingPipeline = World3DLightingPipelineKind.Raster;
+        ImGui.SameLine();
+        ImGui.BeginDisabled(!supportsTracer);
+        if (ImGui.RadioButton("Tracer", active == World3DLightingPipelineKind.Tracer) &&
+            active != World3DLightingPipelineKind.Tracer)
+            _pendingLightingPipeline = World3DLightingPipelineKind.Tracer;
+        ImGui.EndDisabled();
+
+        if (!supportsTracer)
+            ImGui.TextDisabled($"Tracer requires InlineRayQuery (active: {GraphicsDevice.ActiveBackend})");
+        else
+            ImGui.TextDisabled($"Active: {active}  |  InlineRayQuery: supported");
+    }
+
+    private void DrawDebugViewCombo()
+    {
+        int debugView = (int)_scene.LightingDebugView;
+        if (ImGui.Combo("Debug view", ref debugView,
+            "None\0Cascade Index\0Shadow Factor\0Min-Max Early-Out\0Far Shadow Blend\0Hi-Z Mip0\0RSM Flux\0GI Diffuse\0GI Specular\0GI Visibility\0GI Raw Trace\0Cloud Opacity\0SSR Reflection\0SSR Confidence\0Motion Vectors\0SSRTGI Coverage\0"))
+            _scene.LightingDebugView = (World3DLightingDebugView)debugView;
+    }
+
+    private void DrawTracerControls()
+    {
+        World3DTracerSunShadowSettings sun = _scene.Tracer.SunShadow;
+        World3DTracerBvhSettings bvh = _scene.Tracer.Bvh;
+
+        bool sunEnabled = sun.Enabled;
+        bool alphaMask = sun.EnableAlphaMask;
+        bool normalCone = sun.EnableNormalConeCulling;
+        bool temporal = sun.EnableTemporalDenoise;
+        bool spatial = sun.EnableSpatialDenoise;
+        if (ImGui.Checkbox("RT sun shadows", ref sunEnabled)) sun.Enabled = sunEnabled;
+        ImGui.SameLine();
+        if (ImGui.Checkbox("Alpha-mask AnyHit", ref alphaMask)) sun.EnableAlphaMask = alphaMask;
+        if (ImGui.Checkbox("Normal-cone cull", ref normalCone)) sun.EnableNormalConeCulling = normalCone;
+        ImGui.SameLine();
+        if (ImGui.Checkbox("Temporal denoise", ref temporal)) sun.EnableTemporalDenoise = temporal;
+        if (ImGui.Checkbox("Spatial contact denoise", ref spatial)) sun.EnableSpatialDenoise = spatial;
+
+        float angularRadius = sun.SunAngularRadiusDegrees;
+        float shadowDist = sun.MaxDistanceMeters;
+        int pass1Samples = sun.Pass1SampleCount;
+        int pass2Samples = sun.Pass2SampleCount;
+        int maxHist = sun.MaxTemporalHistoryFrames;
+        float spatialMaxPx = sun.SpatialFilterMaxRadiusPixels;
+        float contactScale = sun.ContactHardeningScale;
+        if (ImGui.SliderFloat("Sun angular radius (deg)", ref angularRadius, 0f, 10f, "%.2f", ImGuiSliderFlags.AlwaysClamp))
+            sun.SunAngularRadiusDegrees = angularRadius;
+        if (ImGui.SliderFloat("Shadow ray distance", ref shadowDist, 50f, 8192f, "%.0f m", ImGuiSliderFlags.Logarithmic | ImGuiSliderFlags.AlwaysClamp))
+            sun.MaxDistanceMeters = shadowDist;
+        if (ImGui.SliderInt("Pass 1 coarse rays", ref pass1Samples, 1, 8))
+            sun.Pass1SampleCount = pass1Samples;
+        if (ImGui.SliderInt("Pass 2 refine rays", ref pass2Samples, 0, 16))
+            sun.Pass2SampleCount = pass2Samples;
+        if (ImGui.SliderInt("Temporal max history", ref maxHist, 1, 32))
+            sun.MaxTemporalHistoryFrames = maxHist;
+        if (ImGui.SliderFloat("Spatial max radius (px)", ref spatialMaxPx, 0f, 24f, "%.1f px", ImGuiSliderFlags.AlwaysClamp))
+            sun.SpatialFilterMaxRadiusPixels = spatialMaxPx;
+        if (ImGui.SliderFloat("Contact hardening scale", ref contactScale, 0f, 2f, "%.2f", ImGuiSliderFlags.AlwaysClamp))
+            sun.ContactHardeningScale = contactScale;
+
+        ImGui.Separator();
+        bool compact = bvh.EnableCompaction;
+        bool refit = bvh.EnableTlasRefit;
+        if (ImGui.Checkbox("BLAS async compaction", ref compact)) bvh.EnableCompaction = compact;
+        ImGui.SameLine();
+        if (ImGui.Checkbox("TLAS dynamic refit", ref refit)) bvh.EnableTlasRefit = refit;
+
+        float lodScale = bvh.LodDistanceScale;
+        float lodHyst = bvh.LodHysteresisFraction;
+        float bvhMaxDist = bvh.MaxDistanceMeters;
+        if (ImGui.SliderFloat("BVH LOD distance scale", ref lodScale, 0.25f, 4f, "%.2f", ImGuiSliderFlags.AlwaysClamp))
+            bvh.LodDistanceScale = lodScale;
+        if (ImGui.SliderFloat("BVH LOD hysteresis", ref lodHyst, 0f, 0.4f, "%.2f", ImGuiSliderFlags.AlwaysClamp))
+            bvh.LodHysteresisFraction = lodHyst;
+        if (ImGui.SliderFloat("BVH max distance", ref bvhMaxDist, 64f, 8192f, "%.0f m", ImGuiSliderFlags.Logarithmic | ImGuiSliderFlags.AlwaysClamp))
+            bvh.MaxDistanceMeters = bvhMaxDist;
+
+        DrawDebugViewCombo();
+
+        World3DTracerStats stats = _scene.LastRecordedTracer;
+        double totalBlasMb = stats.TotalBlasBytes / (1024.0 * 1024.0);
+        double savedBlasMb = stats.TotalBlasSavedBytes / (1024.0 * 1024.0);
+        double tlasMb = stats.ActiveTlasBytes / (1024.0 * 1024.0);
+        string tlasMode = stats.TlasRebuiltThisFrame ? "Rebuild" : stats.TlasRefittedThisFrame ? "Refit" : "Cached";
+        ImGui.Text(FormattableString.Invariant(
+            $"TLAS: {(stats.HasTlas ? stats.ActiveTlasInstanceCount : 0)} inst  {tlasMb:F2} MB ({tlasMode})  Anchor=({stats.TlasOriginAnchorCell.X},{stats.TlasOriginAnchorCell.Y},{stats.TlasOriginAnchorCell.Z})"));
+        ImGui.Text(FormattableString.Invariant(
+            $"BLAS: {stats.ResidentBlasCount} resident  {stats.CompactedBlasCount} compacted  Pending(B/C)={stats.PendingBlasBuildCount}/{stats.PendingBlasCompactionCount}"));
+        ImGui.Text(FormattableString.Invariant(
+            $"BLAS Mem: {totalBlasMb:F2} MB (saved {savedBlasMb:F2} MB)  LODs={stats.Lod0InstanceCount}/{stats.Lod1InstanceCount}/{stats.Lod2InstanceCount}/{stats.Lod3InstanceCount}  Cones={stats.NormalConeMipCount} mips"));
+    }
+
+    private void ApplyLightingPipelineChange()
+    {
+        if (_pendingLightingPipeline is not World3DLightingPipelineKind requested)
+            return;
+        _pendingLightingPipeline = null;
+        if (requested == _scene.ActiveLightingPipeline)
+            return;
+
+        if (_scene.TrySetLightingPipeline(requested))
+        {
+            _scene.ResetMotionVectorHistory();
+            _scene.ResetAutoExposure();
+            Log.Info($"World3D switched lighting pipeline to {_scene.ActiveLightingPipeline}.");
+        }
+        else
+        {
+            Log.Warning($"Cannot switch to {requested}: DeviceCaps.InlineRayQuery is unsupported on {GraphicsDevice.ActiveBackend}.");
+        }
     }
 
     private void DrawRasterGiControls()
@@ -1222,7 +1355,8 @@ internal sealed class Game : GameEngine
         name.StartsWith("World3D.LocalLights.", StringComparison.Ordinal) ||
         name.StartsWith("World3D.LocalLightClusters.", StringComparison.Ordinal) ||
         name.StartsWith("World3D.PointShadow.", StringComparison.Ordinal) ||
-        name.StartsWith("World3D.PointShadows.", StringComparison.Ordinal);
+        name.StartsWith("World3D.PointShadows.", StringComparison.Ordinal) ||
+        name.StartsWith("World3D.Tracer.", StringComparison.Ordinal);
 
     private void LogTimingSummary()
     {
@@ -1304,7 +1438,15 @@ internal sealed class Game : GameEngine
             Fail("Required Bistro verification did not read back any visible draw commands.");
             return;
         }
-        if (GraphicsDevice.ActiveBackend != GraphicsBackend.NoGPU && _scene.RasterGi.Enabled &&
+        if (_scene.ActiveLightingPipeline == World3DLightingPipelineKind.Tracer)
+        {
+            World3DTracerStats tracer = _scene.LastRecordedTracer;
+            Log.Info($"World3D Tracer: hasTlas={tracer.HasTlas}, instances={tracer.ActiveTlasInstanceCount}, " +
+                $"blas={tracer.ResidentBlasCount} (compacted={tracer.CompactedBlasCount}, savedBytes={tracer.TotalBlasSavedBytes}), " +
+                $"lods=({tracer.Lod0InstanceCount}/{tracer.Lod1InstanceCount}/{tracer.Lod2InstanceCount}/{tracer.Lod3InstanceCount}), " +
+                $"anchor=({tracer.TlasOriginAnchorCell.X},{tracer.TlasOriginAnchorCell.Y},{tracer.TlasOriginAnchorCell.Z})");
+        }
+        else if (GraphicsDevice.ActiveBackend != GraphicsBackend.NoGPU && _scene.RasterGi.Enabled &&
             _scene.TryReadRasterGiCounters(out World3DRasterGiGpuCounters giCounters))
         {
             Log.Info($"World3D RasterGI counters: staticUsed={giCounters.StaticUsedBricks}, dynUsed={giCounters.DynamicUsedBricks}, " +

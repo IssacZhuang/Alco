@@ -16,16 +16,6 @@ public sealed partial class World3DScene
         {
             _scene = scene;
             ShaderSystem shaders = scene._system.Shaders;
-            ShaderCompiler compiler = shaders.Compiler;
-            compiler.RegisterVirtualModule("World3DScreenTrace", "World3DScreenTrace.slang", ReadWorldShader("World3DScreenTrace"));
-            compiler.RegisterVirtualModule("World3DShadowSample", "World3DShadowSample.slang", ReadWorldShader("World3DShadowSample"));
-            compiler.RegisterVirtualModule("World3DLightClusterCommon", "World3DLightClusterCommon.slang", ReadWorldShader("World3DLightClusterCommon"));
-            compiler.RegisterVirtualModule("World3DPointShadowSample", "World3DPointShadowSample.slang", ReadWorldShader("World3DPointShadowSample"));
-
-            IReadOnlyList<ShaderTypeLayout> shadowTypes = compiler.LoadModuleFromSource(
-                "World3DShadowSample", "World3DShadowSample.slang", ReadWorldShader("World3DShadowSample")).GetTypes();
-            GpuStore.ValidateLayout<World3DCascadeGpu>(shadowTypes.First(t => t.TypeName == nameof(World3DCascadeGpu)));
-            GpuStore.ValidateLayout<World3DShadowFrameGpu>(shadowTypes.First(t => t.TypeName == nameof(World3DShadowFrameGpu)));
 
             const string lightingModule = "World3DDeferredLighting";
             _deferredLightingShader = shaders.GetShaderFromSource(lightingModule, lightingModule + ".slang",
@@ -35,6 +25,7 @@ public sealed partial class World3DScene
         }
 
         public bool RequiresHiZ => Ssr.Enabled || (RasterGi.Enabled && (RasterGi.SsrtgiEnabled || RasterGi.BentConesEnabled));
+        public bool UsesRayQuerySunShadow => false;
         public BufferSlice ShadowFrameData => _frameShadowData;
         public float IndirectDiffuseIntensity => MathF.Max(0f, RasterGi.IndirectDiffuseIntensity);
 
@@ -98,6 +89,8 @@ public sealed partial class World3DScene
             MarkRasterGiGeometryDirty(geometry);
             MarkShadowSceneDirty();
         }
+
+        public void OnGeometryRemoved(GeometryEntry geometry) => _ = geometry;
 
         public void OnInstanceAdded(int slot, InstanceEntry instance)
         {
@@ -194,6 +187,8 @@ public sealed partial class World3DScene
             if (_recordedRasterGiEnabled && _frameGiOutputDiffuseRG.IsValid)
                 pass.Read(_frameGiOutputDiffuseRG, RGUsage.PixelRead);
         }
+
+        public Tlas? GetActiveRayQueryScene(in RenderGraphContext context) => null;
 
         public GPUBufferView GetForwardLocalLightingView(in RenderGraphContext context) =>
             GetLocalLightingFrameView(in context);

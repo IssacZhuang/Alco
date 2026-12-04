@@ -203,6 +203,16 @@ public sealed partial class World3DScene
             }
         }
 
+        /// <summary>Declares reads of all currently allocated geometry payload pages.</summary>
+        public void ReadAllGeometryPayloadPages(RenderGraphBuilder builder, RenderGraphPassBuilder pass, RGUsage usage)
+        {
+            for (uint pageId = 0; pageId < _nextGeometryPage; ++pageId)
+            {
+                if (_geometryPages[pageId] is { } page)
+                    pass.Read(builder.ImportBuffer(page.Buffer, "World3D.GeometryPayload"), usage);
+            }
+        }
+
         /// <summary>Tracks only the light pages referenced by this frame's candidates.</summary>
         public void SetLocalLightReadPages(ReadOnlySpan<SelectedPointLight> candidates)
         {

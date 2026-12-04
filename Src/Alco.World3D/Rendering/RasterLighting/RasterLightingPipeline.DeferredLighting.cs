@@ -11,66 +11,6 @@ public sealed partial class World3DScene
         private RGTexture _frameBounceSourceRG;
         private RGTexture _frameDirectBaseRG;
         private RGTexture _frameReceiverOffsetsRG;
-        private World3DLighting? _cachedDeferredLighting;
-        private DeferredLightingRoot _cachedDeferredEnvironment;
-
-        [StructLayout(LayoutKind.Sequential, Size = 208)]
-        private struct DeferredLightingRoot
-        {
-            public GPUBufferView Views;
-            public GPUBufferView ShadowFrame;
-            public GPUTextureId Albedo;
-            public GPUTextureId Normal;
-            public GPUTextureId Material;
-            public GPUTextureId Emissive;
-            public GPUTextureId Depth;
-            public GPUTextureId Hdr;
-            public GPUTextureId GiDiffuse;
-            public GPUTextureId GiSpecular;
-            public Vector4 SunDirectionAndIntensity;
-            public Vector4 SunColorAndDiscCosRadius;
-            public Vector4 Atmosphere;
-            public Vector4 Sky;
-            public Vector4 SkyHorizonAndDiscBrightness;
-            public Vector4 SkyZenith;
-            public GPUBufferView LocalLighting;
-            public GPUTextureId GiRawDiffuse;
-            public GPUTextureId MotionVectors;
-            public uint GiFlags;
-            public float GiDiffuseScale;
-            public float GiSpecularScale;
-            public float EmissiveBoost;
-            public GPUTextureId BounceSource;
-            public GPUTextureId DirectBase;
-            public GPUTextureId SsrtgiCoverage;
-            public GPUTextureId PreviousGiGeometry;
-            public GPUTextureId ReceiverOffsets;
-            public uint TraceFrameIndex;
-            public GPUTextureId BentCones;
-            public float BentConeSpecOccScale;
-        }
-
-        private DeferredLightingRoot GetDeferredEnvironment()
-        {
-            World3DLighting lighting = _scene.Lighting;
-            if (_cachedDeferredLighting == lighting)
-                return _cachedDeferredEnvironment;
-
-            EvaluateFilteredSkyAndSun(in lighting, out Vector3 directionToSun, out Vector3 sunColor,
-                out float sunIntensity, out Vector3 horizon, out Vector3 zenith);
-            _cachedDeferredLighting = lighting;
-            _cachedDeferredEnvironment = new DeferredLightingRoot
-            {
-                SunDirectionAndIntensity = new Vector4(directionToSun, sunIntensity),
-                SunColorAndDiscCosRadius = new Vector4(sunColor, Math.Clamp(lighting.SunDiscCosRadius, 0.0f, 0.9999999f)),
-                Atmosphere = new Vector4(lighting.RayleighScale, lighting.MieScale,
-                    Math.Clamp(lighting.MieAnisotropy, -0.99f, 0.99f), lighting.SkyExposure),
-                Sky = new Vector4(lighting.StarIntensity, lighting.NightFloor, lighting.SunRadianceScale, lighting.AmbientFloor),
-                SkyHorizonAndDiscBrightness = new Vector4(horizon, lighting.SunDiscBrightness),
-                SkyZenith = new Vector4(zenith, 0.0f),
-            };
-            return _cachedDeferredEnvironment;
-        }
 
         private sealed class DeferredLightingNode(RasterLightingPipeline pipeline, RenderChain chain, Shader shader, bool directStage = false) : IRenderGraphNode
         {
@@ -179,7 +119,7 @@ public sealed partial class World3DScene
             {
                 World3DScene scene = pipeline._scene;
                 GBufferTargets gbuffer = scene._gbufferTargets;
-                DeferredLightingRoot root = pipeline.GetDeferredEnvironment();
+                DeferredLightingRoot root = scene.GetDeferredEnvironment();
                 root.Views = scene._frameViews.View;
                 root.ShadowFrame = pipeline._frameShadowData.View;
                 root.Albedo = context.GetTexture(gbuffer.Albedo).SampledId;

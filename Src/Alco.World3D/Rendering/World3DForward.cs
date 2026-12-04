@@ -126,9 +126,15 @@ public sealed partial class World3DScene
         _forwardDrawRefs?.Dispose(); _forwardDrawRefs = null;
     }
 
+    private void ResetForwardPrograms()
+    {
+        _forwardPrograms?.Dispose();
+        _forwardPrograms = null;
+    }
+
     private void EnsureForwardShaders()
     {
-        _forwardPrograms ??= new ForwardPrograms(_system);
+        _forwardPrograms ??= new ForwardPrograms(_system, _lightingPipeline.UsesRayQuerySunShadow);
         if (_forwardComputeLoaded)
             return;
 
@@ -142,16 +148,21 @@ public sealed partial class World3DScene
     private sealed class ForwardPrograms : IDisposable
     {
         private const string StandardSurfaceModule = "World3DPbrStandard";
-        private const string ForwardTemplate = "World3DForward";
+        private const string BaseForwardTemplate = "World3DForward";
+        private const string TracerForwardTemplate = "World3DForwardTracer";
 
         private readonly ShaderSystem _shaders;
+        private readonly string _forwardTemplate;
         private readonly Dictionary<string, Material> _materials = [];
 
-        public ForwardPrograms(RenderingSystem system)
+        public ForwardPrograms(RenderingSystem system, bool useRayQuery)
         {
             _shaders = system.Shaders;
+            _forwardTemplate = useRayQuery ? TracerForwardTemplate : BaseForwardTemplate;
             ShaderCompiler compiler = _shaders.Compiler;
-            compiler.RegisterVirtualModule(ForwardTemplate, ForwardTemplate + ".slang", ReadWorldShader(ForwardTemplate));
+            compiler.RegisterVirtualModule(BaseForwardTemplate, BaseForwardTemplate + ".slang", ReadWorldShader(BaseForwardTemplate));
+            if (useRayQuery)
+                compiler.RegisterVirtualModule(TracerForwardTemplate, TracerForwardTemplate + ".slang", ReadWorldShader(TracerForwardTemplate));
             GetMaterial(StandardSurfaceModule);
         }
 
@@ -160,7 +171,7 @@ public sealed partial class World3DScene
             if (_materials.TryGetValue(surfaceModule, out Material? material))
                 return material;
 
-            Shader shader = _shaders.Compose(ForwardTemplate, surfaceModule, ShaderKind.Graphics);
+            Shader shader = _shaders.Compose(_forwardTemplate, surfaceModule, ShaderKind.Graphics);
             material = shader.CreateMaterial($"{shader.Name}:Forward");
             ValidateRoot<World3DForwardRoot>(material.Reflection.Root
                 ?? throw new InvalidOperationException($"{material.Name} did not reflect a root layout."));
@@ -365,6 +376,8 @@ public sealed partial class World3DScene
                 Depth = new DepthAttachment { Target = context.GetRenderTarget(_scene._gbufferTargets.Depth), Load = LoadOp.Load, Store = StoreOp.Store },
             };
             using RenderContext.RenderScope pass = context.RenderContext.BeginRenderPass(attachments);
+            if (_scene._lightingPipeline.UsesRayQuerySunShadow)
+                pass.SetRayQueryScene(_scene._lightingPipeline.GetActiveRayQueryScene(in context));
 
             int packetLimit = (int)Math.Clamp(_scene._system.Caps.MaxIndirectDrawCount, 1u, (uint)int.MaxValue);
 

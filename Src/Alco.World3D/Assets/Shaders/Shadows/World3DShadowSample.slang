@@ -12,6 +12,9 @@ public static const uint WORLD3D_SHADOW_FLAG_FAR_HEIGHT_ACTIVE = 8u;
 public static const uint WORLD3D_SHADOW_FLAG_RSM_ACTIVE = 16u;
 public static const uint WORLD3D_SHADOW_FLAG_HIZ_ACTIVE = 32u;
 public static const uint WORLD3D_SHADOW_FLAG_CLOUD_SHADOW_ACTIVE = 64u;
+public static const uint WORLD3D_SHADOW_FLAG_RT_SUN_SHADOW = 128u;
+public static const uint WORLD3D_SHADOW_FLAG_TLAS_ACTIVE = 256u;
+public static const uint WORLD3D_SHADOW_FLAG_ALPHA_MASK = 512u;
 
 public struct World3DCascadeGpu
 {
@@ -48,7 +51,7 @@ public struct World3DShadowFrameGpu
     public GPUTextureId RsmFluxTex;
     public GPUTextureId RsmNormalTex;
     public GPUTextureId CloudShadowTex;
-    public uint Reserved0;
+    public GPUTextureId RtSunShadowTex;
     public float4 CloudShadowOriginAndExtent;   // xy = cloudAnchorRelEyeXY, z = invExtentMeters, w = strength
     public float4 CloudShadowAltitudeParams;    // x = eyeAltitudeMeters, y = cloudBottomMeters, z = cloudTopMeters, w = reserved
 };

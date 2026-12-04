@@ -169,7 +169,7 @@ public sealed partial class World3DScene
             geometry = builder.ImportTexture(_giHistoryGeometry[previous]!, "World3D.Voxel.PrevGeometry");
         }
 
-        public World3DRasterGiSettings RasterGi { get; } = new();
+        private World3DRasterGiSettings RasterGi => _scene.RasterGi;
         public World3DRasterGiStats LastRecordedRasterGi { get; private set; }
 
         public void InvalidateRasterGi()
