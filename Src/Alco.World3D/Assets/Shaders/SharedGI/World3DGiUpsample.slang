@@ -56,6 +56,26 @@ float surfaceWeight(Texture2D<float> depthTex, Texture2D<float4> normalTex, int2
     return n4 * n4;
 }
 
+float surfaceWeightReblur(Texture2D<float> depthTex, Texture2D<float4> normalTex, Texture2D<float4> emissiveTex,
+    int2 fullSize, int2 center, float centerDepth, float3 centerGeomN, int2 tap, out float3 tapGeomN)
+{
+    tapGeomN = centerGeomN;
+    float tapDepth = depthTex.Load(int3(tap, 0));
+    if (!(tapDepth > 0.0))
+        return 0.0;
+    float normA = normalTex.Load(int3(tap, 0)).a;
+    float geomY = emissiveTex.Load(int3(tap, 0)).a;
+    tapGeomN = decodeGeometryNormal(float2(normA, geomY));
+    float cosine = dot(centerGeomN, tapGeomN);
+    if (!(cosine >= 0.82))
+        return 0.0;
+    if (!voxel_same_surface_depth(depthTex, fullSize, center, tap, centerDepth, tapDepth))
+        return 0.0;
+    float n2 = saturate(cosine) * saturate(cosine);
+    float n4 = n2 * n2;
+    return n4 * n4;
+}
+
 // Match the full-rate resolve's one-pixel radius. Filter the horizon itself: the horizon of an
 // averaged normal is not the average reflected visibility across a bevel.
 float4 filterReceiver(SharedGiUpsampleRoot root, int2 p, int2 size, float depth, float3 normal, float3 geomNormal)
@@ -104,11 +124,13 @@ void loadForNormal(SharedGiUpsampleRoot root, int2 coord, float3 tapNormal, floa
     out float4 diffuse, out float4 specular)
 {
     int3 texel = int3(coord, 0);
+    diffuse = gpu_texture<Texture2D<float4>>(root.HalfDiffuseTex.index).Load(texel);
+    specular = gpu_texture<Texture2D<float4>>(root.HalfSpecularTex.index).Load(texel);
+    if ((root.InterleavedDiffuse & 2u) != 0u)
+        return;
     float4 response = gpu_texture<Texture2D<float4>>(root.NormalResponseTex.index).Load(texel);
     float2 delta = voxel_normal_coords(perturbation, voxel_normal_axis(tapNormal));
     float2 gain = voxel_normal_gain(response, delta);
-    diffuse = gpu_texture<Texture2D<float4>>(root.HalfDiffuseTex.index).Load(texel);
-    specular = gpu_texture<Texture2D<float4>>(root.HalfSpecularTex.index).Load(texel);
     diffuse.rgb *= gain.x;
     specular.rgb *= gain.y;
 }
@@ -194,22 +216,29 @@ ReceiverFootprint receiverFootprint(SharedGiUpsampleRoot root, int2 pixel, int2 
 }
 
 bool reconstruct(SharedGiUpsampleRoot root, uint2 pixel, float depth, float3 normal, float3 perturbation,
-    bool gatherSingleTapStats, out SpatialEstimate s, out float rejectedWeight)
+    bool gatherSingleTapStats, out SpatialEstimate s, out float rejectedWeight, out float4 preMoments)
 {
     rejectedWeight = 0.0;
+    preMoments = float4(0.0);
+    bool reblurMode = (root.InterleavedDiffuse & 2u) != 0u;
     uint2 fullSize = uint2(root.FullWidth, root.FullHeight);
     uint2 halfSize = uint2(root.HalfWidth, root.HalfHeight);
     Texture2D<float> depthTex = gpu_texture<Texture2D<float>>(root.DepthTex.index);
     Texture2D<float4> normalTex = gpu_texture<Texture2D<float4>>(root.NormalTex.index);
+    Texture2D<float4> emissiveTex = gpu_texture<Texture2D<float4>>(root.EmissiveTex.index);
+    Texture2D<float4> preMomentsTex = gpu_texture<Texture2D<float4>>(root.NormalResponseTex.index);
     int2 block = int2(pixel >> 1u);
     int2 ownTap = receiverPixel(root, block);
     if (all(ownTap == int2(pixel)))
     {
         s = singleTap(root, block, normal, perturbation);
+        if (reblurMode)
+            preMoments = preMomentsTex.Load(int3(block, 0));
         if (gatherSingleTapStats)
         {
             int2 maxH = int2(halfSize) - 1;
             float wSum = 1.0;
+            float4 pmSum = preMoments;
             float lum0 = gi_tonemap_luma(gi_luma(s.diffuse.rgb));
             float lumSum = lum0;
             float lumSqSum = lum0 * lum0;
@@ -222,11 +251,15 @@ bool reconstruct(SharedGiUpsampleRoot root, uint2 pixel, float depth, float3 nor
                     continue;
                 int2 nTap = receiverPixel(root, nh);
                 float3 tapNormal;
-                float sw = surfaceWeight(depthTex, normalTex, int2(fullSize), int2(pixel), depth, normal, nTap, tapNormal);
+                float sw = reblurMode
+                    ? surfaceWeightReblur(depthTex, normalTex, emissiveTex, int2(fullSize), int2(pixel), depth, normal, nTap, tapNormal)
+                    : surfaceWeight(depthTex, normalTex, int2(fullSize), int2(pixel), depth, normal, nTap, tapNormal);
                 if (sw <= 0.0)
                     continue;
                 float4 nd, ns;
                 loadForNormal(root, nh, tapNormal, perturbation, nd, ns);
+                if (reblurMode)
+                    pmSum += preMomentsTex.Load(int3(nh, 0)) * sw;
                 float nl = gi_tonemap_luma(gi_luma(nd.rgb));
                 lumSum += nl * sw;
                 lumSqSum += nl * nl * sw;
@@ -239,6 +272,8 @@ bool reconstruct(SharedGiUpsampleRoot root, uint2 pixel, float depth, float3 nor
             float meanLum = lumSum / wSum;
             s.variance = max(0.0, (lumSqSum / wSum) - meanLum * meanLum);
             s.isolated = wSum <= 1.05;
+            if (reblurMode)
+                preMoments = pmSum / wSum;
         }
         return true;
     }
@@ -252,6 +287,7 @@ bool reconstruct(SharedGiUpsampleRoot root, uint2 pixel, float depth, float3 nor
     float weightSum = 0.0;
     float lumSum = 0.0;
     float lumSqSum = 0.0;
+    float4 pmSum = float4(0.0);
     [unroll]
     for (int i = 0; i < 4; ++i)
     {
@@ -259,14 +295,20 @@ bool reconstruct(SharedGiUpsampleRoot root, uint2 pixel, float depth, float3 nor
         if (spatial <= 0.0)
             continue;
         float3 tapNormal;
-        float w = spatial * surfaceWeight(depthTex, normalTex, int2(fullSize), int2(pixel), depth, normal, f.taps[i], tapNormal);
+        float sw = reblurMode
+            ? surfaceWeightReblur(depthTex, normalTex, emissiveTex, int2(fullSize), int2(pixel), depth, normal, f.taps[i], tapNormal)
+            : surfaceWeight(depthTex, normalTex, int2(fullSize), int2(pixel), depth, normal, f.taps[i], tapNormal);
+        float w = spatial * sw;
         if (w <= 0.0)
         {
             rejectedWeight += spatial;
             continue;
         }
+        int2 coord = f.base + int2(i & 1, i >> 1);
         float4 diffuse, specular;
-        loadForNormal(root, f.base + int2(i & 1, i >> 1), tapNormal, perturbation, diffuse, specular);
+        loadForNormal(root, coord, tapNormal, perturbation, diffuse, specular);
+        if (reblurMode)
+            pmSum += preMomentsTex.Load(int3(coord, 0)) * w;
         float lum = gi_tonemap_luma(gi_luma(diffuse.rgb));
         lumSum += lum * w;
         lumSqSum += lum * lum * w;
@@ -286,6 +328,8 @@ bool reconstruct(SharedGiUpsampleRoot root, uint2 pixel, float depth, float3 nor
         s.specular /= weightSum;
         float meanLum = lumSum / weightSum;
         s.variance = max(0.0, (lumSqSum / weightSum) - meanLum * meanLum);
+        if (reblurMode)
+            preMoments = pmSum / weightSum;
         return true;
     }
 
@@ -314,8 +358,10 @@ bool reconstruct(SharedGiUpsampleRoot root, uint2 pixel, float depth, float3 nor
             tap = receiverPixel(root, h);
         float2 offset = float2(tap - int2(pixel));
         float3 tapNormal;
-        float score = surfaceWeight(depthTex, normalTex, int2(fullSize), int2(pixel), depth, normal, tap, tapNormal)
-            / (1.0 + dot(offset, offset));
+        float sw = reblurMode
+            ? surfaceWeightReblur(depthTex, normalTex, emissiveTex, int2(fullSize), int2(pixel), depth, normal, tap, tapNormal)
+            : surfaceWeight(depthTex, normalTex, int2(fullSize), int2(pixel), depth, normal, tap, tapNormal);
+        float score = sw / (1.0 + dot(offset, offset));
         if (score > bestScore)
         {
             bestScore = score;
@@ -325,8 +371,56 @@ bool reconstruct(SharedGiUpsampleRoot root, uint2 pixel, float depth, float3 nor
     }
 
     if (bestScore <= 0.0)
-        return false;
+    {
+        if (root.InterleavedDiffuse == 0u)
+            return false;
+
+        int2 depthBest = int2(0);
+        float3 depthBestNormal = normal;
+        float depthBestScore = 0.0;
+        [unroll]
+        for (int i = 0; i < 5; ++i)
+        {
+            int2 h = block + neighbors[i];
+            if (any(h < 0) || any(h > maxH))
+                continue;
+            int2 cell = h - f.base;
+            int2 tap = all(cell >= 0 && cell <= 1) ? f.taps[cell.x + 2 * cell.y] : receiverPixel(root, h);
+            float tapDepth = depthTex.Load(int3(tap, 0));
+            if (!(tapDepth > 0.0) || abs(tapDepth - depth) > 0.015 * depth)
+                continue;
+
+            float2 offset = float2(tap - int2(pixel));
+            float depthErr = abs(tapDepth - depth) / max(0.015 * depth, 1e-6);
+            float score = (1.0 - depthErr) / (1.0 + dot(offset, offset));
+            if (score > depthBestScore)
+            {
+                depthBestScore = score;
+                depthBest = h;
+                if (reblurMode)
+                {
+                    float normA = normalTex.Load(int3(tap, 0)).a;
+                    float geomY = emissiveTex.Load(int3(tap, 0)).a;
+                    depthBestNormal = decodeGeometryNormal(float2(normA, geomY));
+                }
+                else
+                {
+                    depthBestNormal = normalize(normalTex.Load(int3(tap, 0)).xyz * 2.0 - 1.0);
+                }
+            }
+        }
+        if (depthBestScore <= 0.0)
+            return false;
+
+        rejectedWeight = 0.75;
+        s = singleTap(root, depthBest, depthBestNormal, perturbation);
+        if (reblurMode)
+            preMoments = preMomentsTex.Load(int3(depthBest, 0));
+        return true;
+    }
     s = singleTap(root, best, bestNormal, perturbation);
+    if (reblurMode)
+        preMoments = preMomentsTex.Load(int3(best, 0));
     return true;
 }
 
@@ -358,6 +452,7 @@ public void csMain(uint3 id : SV_DispatchThreadID)
         return;
     }
 
+    bool reblurMode = (root.InterleavedDiffuse & 2u) != 0u;
     float4 normalSample = normalTex.Load(p);
     float3 normal = normalize(normalSample.xyz * 2.0 - 1.0);
     float geomY = gpu_texture<Texture2D<float4>>(root.EmissiveTex.index).Load(p).a;
@@ -366,27 +461,83 @@ public void csMain(uint3 id : SV_DispatchThreadID)
     float logDepth = log2(depth);
     SpatialEstimate s;
     float rejectedWeight;
-    bool supported = reconstruct(root, pixel, depth, normal, receiver.xyz - geomNormal,
-        root.InterleavedDiffuse != 0u && hasOutMoments, s, rejectedWeight);
+    float4 preMoments;
+    bool supported = reconstruct(root, pixel, depth, reblurMode ? geomNormal : normal, receiver.xyz - geomNormal,
+        root.InterleavedDiffuse != 0u && hasOutMoments, s, rejectedWeight, preMoments);
     float noise = root.InterleavedDiffuse != 0u ? gi_unpack_diffuse_noise(s.specular) : 0.0;
-    s.specular.rgb *= receiver.w;
-    s.minS.rgb *= receiver.w;
-    s.maxS.rgb *= receiver.w;
+    if (reblurMode)
+        noise = max(noise, preMoments.w);
+    else
+    {
+        s.specular.rgb *= receiver.w;
+        s.minS.rgb *= receiver.w;
+        s.maxS.rgb *= receiver.w;
+    }
 
     float spatialLum = gi_tonemap_luma(gi_luma(s.diffuse.rgb));
+    float preSpatialVar = reblurMode ? (max(preMoments.y, 0.0) + max(preMoments.z, 0.0) * 1.5) : 0.0;
+    float rawVarFloor = root.InterleavedDiffuse != 0u ? (noise * (0.04 * spatialLum * spatialLum + 0.002)) : 0.0;
     float outM1 = spatialLum;
     float outM2 = spatialLum * spatialLum;
     float outHistLen = 1.0;
-    float outVar = supported ? s.variance : 0.002;
+    float outVar = supported ? max(max(s.variance, preSpatialVar), rawVarFloor) : 0.002;
 
     bool partialFootprint = !supported || rejectedWeight > 0.0;
     uint age = 0u;
+    bool usedHistory = false;
     if (root.TemporalBlendAlpha < 0.999)
     {
         GiHistoryTextures prev = { root.MotionTex, root.MaterialTex, root.PrevHistoryDiffuseTex, root.PrevHistorySpecularTex, root.PrevGeometryTex };
         GiHistorySample h;
         GiHistoryMomentsSample prevMom;
-        if (gi_try_sample_history_with_moments(prev, root.PrevMomentsTex, pixel, size, logDepth, normal, true, partialFootprint ? 2u : 3u, h, prevMom))
+        if (reblurMode)
+        {
+            if (gi_try_sample_history_reblur(prev, root.PrevMomentsTex, pixel, size, logDepth, geomNormal, true, partialFootprint ? 2u : 3u, h, prevMom))
+            {
+                usedHistory = true;
+                float coverage = supported ? (partialFootprint ? max(saturate(1.0 - rejectedWeight), 0.25) : 1.0) : 0.0;
+                float maxSlow = min(32.0, rcp(max(root.TemporalBlendAlpha, 1.0 / 32.0)));
+
+                float fastLen = min(prevMom.histLen + coverage, 6.0);
+                float fastAlpha = max(1.0 / 6.0, rcp(max(fastLen, 1.0)));
+                float4 fastDiff = lerp(h.specular, s.diffuse, coverage * fastAlpha);
+
+                float fastLum = gi_tonemap_luma(gi_luma(fastDiff.rgb));
+                float slowLum = gi_tonemap_luma(gi_luma(h.diffuse.rgb));
+                float lumDelta = abs(fastLum - slowLum) / max(0.06, max(fastLum, slowLum));
+                float colDelta = length(fastDiff.rgb - h.diffuse.rgb) / max(0.08, max(length(fastDiff.rgb), length(h.diffuse.rgb)));
+                float changeSignal = smoothstep(0.22, 0.70, max(lumDelta, colDelta * 0.85)) * saturate((prevMom.histLen - 2.0) / 4.0);
+
+                float effPrevLen = lerp(min(prevMom.histLen, maxSlow), min(prevMom.histLen, 3.0), changeSignal);
+                float histLen = coverage > 0.0 ? min(effPrevLen + coverage, maxSlow) : max(1.0, effPrevLen);
+                float alphaSlow = max(root.TemporalBlendAlpha, rcp(max(histLen, 1.0)));
+
+                float3 currRgb = s.diffuse.rgb;
+                if (histLen >= 4.0 && changeSignal < 0.25)
+                {
+                    float slowL = gi_luma(h.diffuse.rgb);
+                    float currL = gi_luma(currRgb);
+                    float maxAllowedL = max(slowL * 3.5 + 0.25, 0.6);
+                    if (currL > maxAllowedL)
+                        currRgb *= maxAllowedL / currL;
+                }
+                s.diffuse = lerp(h.diffuse, float4(currRgb, s.diffuse.a), coverage * alphaSlow);
+                s.specular = fastDiff;
+                age = supported ? 0u : (h.carriedFrames + 1u);
+                supported = true;
+
+                float momAlpha = coverage * max(0.2, rcp(max(histLen, 1.0)));
+                outM1 = lerp(prevMom.moments.x, spatialLum, momAlpha);
+                outM2 = lerp(prevMom.moments.y, spatialLum * spatialLum, momAlpha);
+                float tempVar = max(0.0, outM2 - outM1 * outM1);
+                outHistLen = histLen;
+                float lowHist = saturate(1.0 - (histLen - 1.0) / 5.0);
+                float spatialVarEst = max(s.variance, preSpatialVar);
+                outVar = lerp(tempVar, max(spatialVarEst, tempVar), lowHist);
+                outVar = max(outVar, rawVarFloor * lowHist);
+            }
+        }
+        else if (gi_try_sample_history_with_moments(prev, root.PrevMomentsTex, pixel, size, logDepth, normal, true, partialFootprint ? 2u : 3u, h, prevMom))
         {
             if (partialFootprint)
             {
@@ -407,6 +558,8 @@ public void csMain(uint3 id : SV_DispatchThreadID)
                 float tempVar = max(0.0, outM2 - outM1 * outM1);
                 outHistLen = histLen;
                 outVar = histLen < 4.0 ? lerp(s.variance, tempVar, saturate((histLen - 1.0) / 3.0)) : tempVar;
+                if (histLen < 4.0)
+                    outVar = max(outVar, rawVarFloor * saturate(1.0 - (histLen - 1.0) / 3.0));
             }
             else
             {
@@ -429,12 +582,16 @@ public void csMain(uint3 id : SV_DispatchThreadID)
                 float tempVar = max(0.0, outM2 - outM1 * outM1);
                 outHistLen = histLen;
                 outVar = histLen < 4.0 ? lerp(s.variance, tempVar, saturate((histLen - 1.0) / 3.0)) : tempVar;
+                if (histLen < 4.0)
+                    outVar = max(outVar, rawVarFloor * saturate(1.0 - (histLen - 1.0) / 3.0));
             }
         }
     }
+    if (reblurMode && !usedHistory)
+        s.specular = s.diffuse;
     if (hasOutMoments)
         gpu_texture<RWTexture2D<float4>>(root.OutMomentsTex.index)[pixel] = float4(outM1, outM2, outHistLen, outVar);
-    outGeometry[pixel] = supported ? gi_pack_receiver(normal, logDepth, age) : float4(0.0);
+    outGeometry[pixel] = supported ? gi_pack_receiver(reblurMode ? geomNormal : normal, logDepth, age) : float4(0.0);
     outD[pixel] = s.diffuse;
     outS[pixel] = s.specular;
 }

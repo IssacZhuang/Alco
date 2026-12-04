@@ -620,6 +620,7 @@ public sealed partial class World3DScene
                             p.Read(gi.BlueNoiseRG, RGUsage.ComputeRead);
                             p.Read(_currRestirReservoirsRG, RGUsage.ComputeRead);
                             p.Read(_currRestirGeoRG, RGUsage.ComputeRead);
+                            if (_pipeline._recordedRadCacheEnabled && _radCacheKeysRG.IsValid) p.ReadWrite(_radCacheKeysRG, RGUsage.ComputeReadWrite);
                             if (_pipeline._frameTlasRG.IsValid) p.Read(_pipeline._frameTlasRG, RGUsage.AccelerationStructureRead);
                             p.Write(gi.RawDiffRG, RGUsage.ComputeWrite);
                             p.Write(gi.RawSpecRG, RGUsage.ComputeWrite);

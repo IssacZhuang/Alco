@@ -37,9 +37,21 @@ public float3 world3d_tracer_anchor_relative_pos(World3DView view, float3 eyeRel
 public float3 world3d_tracer_sun_ray_origin(World3DView view, float3 eyeRelPos, float3 geometryNormal, float3 sunDir)
 {
     float3 anchorPos = world3d_tracer_anchor_relative_pos(view, eyeRelPos);
-    float distScale = max(length(eyeRelPos), 1.0);
-    float bias = max(0.004, distScale * 0.0004);
-    return anchorPos + geometryNormal * bias + sunDir * (bias * 0.25);
+    float rawViewDist = length(eyeRelPos);
+    float viewDist = max(rawViewDist, 1.0);
+    float3 viewDir = rawViewDist > 1e-4 ? (-eyeRelPos / rawViewDist) : geometryNormal;
+    float normalBias = max(0.001, viewDist * 0.00025);
+    float viewBias = max(0.0015, viewDist * 0.0003);
+    return anchorPos + geometryNormal * normalBias + viewDir * viewBias + sunDir * (normalBias * 0.25);
+}
+
+[ForceInline]
+public float3 world3d_tracer_gi_ray_origin(float3 anchorRelPos, float3 eyeRelPos, float3 biasNormal, float3 viewDir)
+{
+    float viewDist = max(length(eyeRelPos), 1.0);
+    float normalBias = max(0.0008, viewDist * 0.00015);
+    float viewBias = max(0.0012, viewDist * 0.00025);
+    return anchorRelPos + biasNormal * normalBias + viewDir * viewBias;
 }
 
 public bool world3d_tracer_alpha_mask_passes(GPUBufferView directory, uint packedInstanceId, uint primitiveIndex, float2 bary)

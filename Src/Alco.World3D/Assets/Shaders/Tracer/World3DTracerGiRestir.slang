@@ -36,14 +36,11 @@ public struct TracerGiRestirRoot
     public uint Reserved2;
 };
 
-static const float2 RESTIR_SPATIAL_OFFSETS[6] =
+static const float2 RESTIR_SPATIAL_OFFSETS[3] =
 {
-    float2( 1.000,  0.000) * 0.28,
-    float2(-0.500,  0.866) * 0.42,
-    float2(-0.500, -0.866) * 0.56,
-    float2( 0.866,  0.500) * 0.72,
-    float2(-0.866,  0.500) * 0.86,
-    float2( 0.000, -1.000) * 1.00,
+    float2( 1.000,  0.000) * 0.42,
+    float2(-0.500,  0.866) * 0.72,
+    float2(-0.500, -0.866) * 1.00,
 };
 
 uint pcgNext(inout uint state)
@@ -112,7 +109,7 @@ bool evalSampleAtReceiver(
 
     gCurr = cosH / max(distSq, 1e-4);
     float j = gCurr / s.SampleCosDistSq;
-    if (!isfinite(j) || j > 6.0 || j < 0.12)
+    if (!isfinite(j) || j <= 0.0)
         return false;
 
     jacobian = min(j, 2.0);
@@ -249,21 +246,24 @@ public void csMain(uint3 id : SV_DispatchThreadID)
                 prevCellI = clamp(prevCellI, int2(0), int2(traceSize) - 1);
                 float4 prevGeo = gpu_texture<Texture2D<float4>>(root.PrevGeoTex.index).Load(int3(prevCellI, 0));
                 bool matched = dot(prevGeo.xyz, prevGeo.xyz) > 0.5
-                    && abs(prevGeo.w - expectedLogDepth) <= 0.05
-                    && dot(prevGeo.xyz, geomNormal) >= 0.88;
+                    && abs(prevGeo.w - expectedLogDepth) <= 0.08
+                    && dot(prevGeo.xyz, geomNormal) >= 0.86;
                 if (!matched && sharedFrame.HalfResMode != 0u)
                 {
-                    const int2 neighborOffs[4] = { int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) };
+                    const int2 neighborOffs[8] = {
+                        int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1),
+                        int2(-1, -1), int2(1, -1), int2(-1, 1), int2(1, 1)
+                    };
                     float bestDepthErr = 1e9;
                     [unroll]
-                    for (uint ni = 0u; ni < 4u; ++ni)
+                    for (uint ni = 0u; ni < 8u; ++ni)
                     {
                         int2 candCell = clamp(prevCellI + neighborOffs[ni], int2(0), int2(traceSize) - 1);
                         float4 candGeo = gpu_texture<Texture2D<float4>>(root.PrevGeoTex.index).Load(int3(candCell, 0));
                         float depthErr = abs(candGeo.w - expectedLogDepth);
                         if (dot(candGeo.xyz, candGeo.xyz) > 0.5
-                            && depthErr <= 0.05
-                            && dot(candGeo.xyz, geomNormal) >= 0.88
+                            && depthErr <= 0.10
+                            && dot(candGeo.xyz, geomNormal) >= 0.85
                             && depthErr < bestDepthErr)
                         {
                             bestDepthErr = depthErr;
@@ -377,28 +377,43 @@ public void csMain(uint3 id : SV_DispatchThreadID)
     bool centerUsable = evalSampleAtReceiver(centerRes, centerIsSky, centerRes.HitPos, anchorPos, shadingNormal, biasNormal,
         pCenter, cosSCenter, gCenter, jacCenter);
 
-    float wSum = centerUsable ? (pCenter * centerRes.WeightW * float(centerM)) : 0.0;
-    uint totalM = centerM;
-    float skyVisAccum = centerSkyVis * float(centerM);
-    float centerEstLuma = centerUsable ? (gi_luma(gi_rgb9e5_decode(centerRes.RadianceRgb9E5)) * cosSCenter * centerRes.WeightW) : 0.0;
-    float lumaSum = centerEstLuma;
-    float lumaSqSum = centerEstLuma * centerEstLuma;
-    float lumaCount = 1.0;
+    uint totalM = centerValid ? min(centerM, 16u) : 0u;
+    float centerTapW = centerValid ? sqrt(float(totalM)) : 0.0;
+    float weightSum = centerTapW;
+    float skyVisAccum = centerValid ? (centerSkyVis * float(totalM)) : 0.0;
 
-    World3DTracerGiReservoirGpu sel = centerRes;
-    bool selIsSky = centerIsSky;
-    float selPHat = pCenter;
-    float selCosS = cosSCenter;
-    bool selectedFromNeighbor = false;
+    float3 centerContrib = float3(0.0);
+    if (centerValid && centerUsable)
+    {
+        float effW = min(centerRes.WeightW, 8.0);
+        centerContrib = gi_rgb9e5_decode(centerRes.RadianceRgb9E5) * (cosSCenter * effW);
+        if (!all(isfinite(centerContrib)))
+            centerContrib = float3(0.0);
+        centerContrib = clamp(centerContrib, float3(0.0), float3(256.0));
+    }
+
+    float3 tapRgb[4];
+    float tapWeights[4];
+    uint tapCount = 0u;
+    if (centerValid && centerTapW > 0.0)
+    {
+        tapRgb[0] = centerContrib;
+        tapWeights[0] = centerTapW;
+        tapCount = 1u;
+    }
 
     float angle = (bn.x + frac(float(frameIdx & 255u) * 0.6180339887)) * 6.2831853;
     float cosA = cos(angle);
     float sinA = sin(angle);
-    float radius = sharedFrame.HalfResMode != 0u ? 7.0 : 12.0;
-    uint rng = (cell.x * 0x85ebca6bu) ^ (cell.y * 0xc2b2ae35u) ^ (frameIdx * 0x9e3779b9u) ^ 0x517cc1b7u;
+    float radius = sharedFrame.HalfResMode != 0u ? 5.5 : 10.0;
+    float viewDist = max(length(eyeRelPos), 1.0);
+    float maxPlaneErr = max(0.03, viewDist * 0.012);
+    bool hasTlas = (tf.Flags & TRACER_RADCACHE_FLAG_HAS_TLAS) != 0u;
+    float maxTraceDist = max(tf.SunColorAndMaxDistance.w, 1.0);
+    float3 giRayOrigin = world3d_tracer_gi_ray_origin(anchorPos, eyeRelPos, biasNormal, viewDir);
 
     [unroll]
-    for (uint k = 0u; k < 6u; ++k)
+    for (uint k = 0u; k < 3u; ++k)
     {
         float2 o = RESTIR_SPATIAL_OFFSETS[k];
         float2 rotated = float2(o.x * cosA - o.y * sinA, o.x * sinA + o.y * cosA) * radius;
@@ -407,7 +422,19 @@ public void csMain(uint3 id : SV_DispatchThreadID)
             continue;
 
         float4 nGeo = currGeoTex.Load(int3(nCell, 0));
-        if (dot(nGeo.xyz, nGeo.xyz) <= 0.5 || dot(nGeo.xyz, geomNormal) < 0.90 || abs(nGeo.w - logDepth) > 0.02)
+        if (dot(nGeo.xyz, nGeo.xyz) <= 0.5 || dot(nGeo.xyz, geomNormal) < 0.90 || abs(nGeo.w - logDepth) > 0.35)
+            continue;
+
+        uint2 nFullPixel = voxel_trace_receiver(uint2(nCell), frameIdx, sharedFrame.HalfResMode, fullSize, root.ReceiverOffsets);
+        float nDepth = depthTex.Load(int3(int2(nFullPixel), 0));
+        if (!(nDepth > 0.0))
+            continue;
+
+        float2 nUv = (float2(nFullPixel) + 0.5) * view.ViewportSizeInvSize.zw;
+        float2 nNdc = nUv * float2(2.0, -2.0) + float2(-1.0, 1.0);
+        float4 nEyeRelH = mul(float4(nNdc, nDepth, 1.0), view.CameraInvVP);
+        float3 nEyeRelPos = nEyeRelH.xyz / max(nEyeRelH.w, 1e-6);
+        if (abs(dot(nEyeRelPos - eyeRelPos, geomNormal)) > maxPlaneErr)
             continue;
 
         uint nIdx = uint(nCell.y) * traceSize.x + uint(nCell.x);
@@ -420,9 +447,11 @@ public void csMain(uint3 id : SV_DispatchThreadID)
         if (!nValid || nM == 0u)
             continue;
 
-        uint cappedNM = min(nM, 12u);
+        uint cappedNM = min(nM, 16u);
+        float tapW = sqrt(float(cappedNM));
         totalM += cappedNM;
         skyVisAccum += nSkyVis * float(cappedNM);
+        weightSum += tapW;
 
         float pN;
         float cosSN;
@@ -431,71 +460,130 @@ public void csMain(uint3 id : SV_DispatchThreadID)
         bool nUsable = evalSampleAtReceiver(nRes, nIsSky, nRes.HitPos, anchorPos, shadingNormal, biasNormal,
             pN, cosSN, gN, jacN);
 
-        float nEstLuma = nUsable ? (gi_luma(gi_rgb9e5_decode(nRes.RadianceRgb9E5)) * cosSN * nRes.WeightW * jacN) : 0.0;
-        lumaSum += nEstLuma;
-        lumaSqSum += nEstLuma * nEstLuma;
-        lumaCount += 1.0;
-
+        float3 nContrib = float3(0.0);
         if (nUsable)
         {
-            float wN = pN * nRes.WeightW * jacN * float(cappedNM);
-            if (wN > 0.0 && isfinite(wN))
+            float effW = min(nRes.WeightW * jacN, 8.0);
+            float3 candidateContrib = gi_rgb9e5_decode(nRes.RadianceRgb9E5) * (cosSN * effW);
+            if (!all(isfinite(candidateContrib)))
+                candidateContrib = float3(0.0);
+            else
+                candidateContrib = clamp(candidateContrib, float3(0.0), float3(256.0));
+
+            if (gi_luma(candidateContrib) > 1e-4)
             {
-                wSum += wN;
-                if (randFloat(rng) * wSum < wN)
+                bool visible = true;
+                bool skipSameSky = nIsSky && centerValid && centerIsSky
+                    && dot(normalize(nRes.HitPos), normalize(centerRes.HitPos)) > 0.985;
+                if (hasTlas && !skipSameSky)
                 {
-                    sel = nRes;
-                    selIsSky = nIsSky;
-                    selPHat = pN;
-                    selCosS = cosSN;
-                    selectedFromNeighbor = true;
+                    float3 visDir;
+                    float visTMax;
+                    if (nIsSky)
+                    {
+                        visDir = normalize(nRes.HitPos);
+                        visTMax = maxTraceDist;
+                    }
+                    else
+                    {
+                        float3 delta = nRes.HitPos - giRayOrigin;
+                        float dist = length(delta);
+                        visDir = delta / max(dist, 1e-6);
+                        visTMax = max(0.001, dist - max(0.02, dist * 0.015));
+                    }
+
+                    if (visTMax > 0.001)
+                    {
+                        float vis = world3d_tracer_trace_sun_visibility_opaque(giRayOrigin, visDir, 0.001, visTMax, TRACER_MASK_GI);
+                        visible = vis >= 0.5;
+                    }
                 }
+
+                if (visible)
+                    nContrib = candidateContrib;
             }
         }
+
+        if (tapCount < 4u)
+        {
+            tapRgb[tapCount] = nContrib;
+            tapWeights[tapCount] = tapW;
+            ++tapCount;
+        }
     }
 
-    float finalW = (selPHat > 1e-7 && totalM > 0u) ? min(wSum / (float(totalM) * selPHat), 8.0) : 0.0;
-    bool hasTlas = (tf.Flags & TRACER_RADCACHE_FLAG_HAS_TLAS) != 0u;
-    float maxTraceDist = max(tf.SunColorAndMaxDistance.w, 1.0);
-
-    if (selectedFromNeighbor && hasTlas && finalW > 0.0)
+    if (tapCount >= 2u)
     {
-        float originBias = max(0.008, max(length(eyeRelPos), 1.0) * 0.0005);
-        float3 origin = anchorPos + biasNormal * originBias;
-        float3 visDir;
-        float visTMax;
-        if (selIsSky)
+        uint maxIdx = 0u;
+        float maxLum = -1.0;
+        float totalLumW = 0.0;
+        float totalW = 0.0;
+        [unroll]
+        for (uint ti = 0u; ti < 4u; ++ti)
         {
-            visDir = normalize(sel.HitPos);
-            visTMax = maxTraceDist;
+            if (ti >= tapCount)
+                break;
+            float lum = gi_luma(tapRgb[ti]);
+            totalLumW += lum * tapWeights[ti];
+            totalW += tapWeights[ti];
+            if (lum > maxLum)
+            {
+                maxLum = lum;
+                maxIdx = ti;
+            }
         }
-        else
+        float otherW = max(totalW - tapWeights[maxIdx], 1e-5);
+        float otherMeanLum = max(0.0, (totalLumW - maxLum * tapWeights[maxIdx]) / otherW);
+        float knee = max(6.0 * otherMeanLum, 1.5);
+        if (maxLum > knee)
         {
-            float3 delta = sel.HitPos - origin;
-            float dist = length(delta);
-            visDir = delta / max(dist, 1e-6);
-            visTMax = max(0.004, dist - max(0.025, dist * 0.015));
-        }
-
-        if (visTMax > 0.004)
-        {
-            float vis = world3d_tracer_trace_sun_visibility_opaque(origin, visDir, 0.004, visTMax, TRACER_MASK_GI);
-            if (vis < 0.5)
-                finalW = 0.0;
+            float excess = maxLum - knee;
+            float compressed = knee + excess / (1.0 + excess / knee);
+            tapRgb[maxIdx] *= compressed / maxLum;
         }
     }
 
-    float3 selRadiance = gi_rgb9e5_decode(sel.RadianceRgb9E5);
-    float3 diffAccum = (finalW > 0.0 && selCosS > 0.0) ? (selRadiance * (selCosS * finalW)) : float3(0.0);
-    if (!all(isfinite(diffAccum)))
-        diffAccum = float3(0.0);
-    diffAccum = clamp(diffAccum, float3(0.0), float3(256.0));
+    float3 radSum = float3(0.0);
+    float3 radSqSum = float3(0.0);
+    float lumaSum = 0.0;
+    float lumaSqSum = 0.0;
+    [unroll]
+    for (uint ti = 0u; ti < 4u; ++ti)
+    {
+        if (ti >= tapCount)
+            break;
+        float w = tapWeights[ti];
+        float3 c = tapRgb[ti];
+        radSum += c * w;
+        radSqSum += (c * c) * w;
+        float l = gi_luma(c);
+        lumaSum += l * w;
+        lumaSqSum += (l * l) * w;
+    }
+
+    float3 meanRad = weightSum > 0.0 ? (radSum / weightSum) : float3(0.0);
+    float3 varRad = weightSum > 0.0 ? max(float3(0.0), radSqSum / weightSum - meanRad * meanRad) : float3(0.0);
+    float3 diffAccum = all(isfinite(meanRad)) ? clamp(meanRad, float3(0.0), float3(256.0)) : float3(0.0);
+
+    if ((tf.Flags & TRACER_RADCACHE_FLAG_ENABLED) != 0u && root.TemporalBlendSpeed < 12.0 && centerM <= 3u)
+    {
+        float3 cacheIrr = float3(0.0);
+        float cacheCount = 0.0;
+        if (tracer_radcache_lookup(tf, view.OriginAnchorCell.xyz, anchorPos, geomNormal, viewDist, false, cacheIrr, cacheCount)
+            && cacheCount >= 4.0 && all(isfinite(cacheIrr)))
+        {
+            float mWeight = centerM <= 1u ? 0.65 : (centerM == 2u ? 0.40 : 0.20);
+            float cacheBlend = mWeight * saturate((cacheCount - 3.0) / 8.0);
+            diffAccum = lerp(diffAccum, clamp(cacheIrr, float3(0.0), float3(256.0)), cacheBlend);
+        }
+    }
 
     float diffuseSkyVis = saturate(skyVisAccum / float(max(totalM, 1u)));
-    float meanL = lumaSum / max(lumaCount, 1.0);
-    float varL = max(0.0, lumaSqSum / max(lumaCount, 1.0) - meanL * meanL);
+    float meanL = weightSum > 0.0 ? (lumaSum / weightSum) : 0.0;
+    float varL = weightSum > 0.0 ? max(0.0, lumaSqSum / weightSum - meanL * meanL) : 0.0;
+    float rgbVar = max(varL, varRad.r * 0.35 + varRad.g * 0.45 + varRad.b * 0.20);
     float speedAtten = saturate((24.0 - root.TemporalBlendSpeed) / 12.0);
-    float diffuseNoise = saturate(varL / max(meanL * meanL, 2.5e-5)) * speedAtten;
+    float diffuseNoise = saturate(rgbVar / max(meanL * meanL, 2.5e-5)) * speedAtten;
 
     float3 material = gpu_texture<Texture2D<float4>>(root.MaterialTex.index).Load(fullCoord).xyz;
     float3 rawReflDir = reflect(-viewDir, shadingNormal);

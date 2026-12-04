@@ -641,6 +641,71 @@ public sealed class TestTracerPhase2
         Assert.That(retainedBLuma, Is.GreaterThan(15.0));
     }
 
+    /// <summary>Verifies moving-camera disocclusion behind a foreground pillar stays bright and smooth without edge bleed.</summary>
+    [TestCase(GraphicsBackend.Vulkan)]
+    [TestCase(GraphicsBackend.Dx12)]
+    public void TracerGi_MovingCamera_DisocclusionBehindPillar_LowNoiseAndNoBleed(GraphicsBackend backend)
+    {
+        using TracerHarness h = CreateRayQueryHarnessOrIgnore(backend);
+        World3DScene scene = h.Scene;
+        ConfigureBaselineScene(scene);
+        scene.Lighting = DarkLighting();
+        scene.LightingDebugView = World3DLightingDebugView.GiDiffuse;
+        scene.Tracer.Gi.HalfResolutionTrace = true;
+        scene.Tracer.Gi.SsrtgiEnabled = false;
+        scene.Tracer.Gi.RestirGiEnabled = true;
+        scene.Tracer.Gi.IndirectDiffuseIntensity = 1.0f;
+        scene.Tracer.Gi.TemporalBlendSpeed = 4.0f;
+        scene.Tracer.Gi.RadianceCacheEnabled = false;
+
+        Assert.That(scene.TryAttachSector(out WorldSectorHandle sector), Is.True);
+        Assert.That(scene.TryRegisterMaterial(new World3DMaterialDesc
+        {
+            BaseColor = new Vector4(0.85f, 0.85f, 0.85f, 1f),
+            Roughness = 0.9f,
+        }, out WorldMaterialHandle matteMat), Is.True);
+        Assert.That(scene.TryRegisterMaterial(new World3DMaterialDesc
+        {
+            BaseColor = Vector4.Zero,
+            Emissive = new Vector3(2.2f, 2.2f, 2.2f),
+            Roughness = 1.0f,
+        }, out WorldMaterialHandle emitMat), Is.True);
+        Assert.That(scene.TryRegisterMaterial(new World3DMaterialDesc
+        {
+            BaseColor = new Vector4(0.05f, 0.05f, 0.05f, 1.0f),
+            Roughness = 1.0f,
+        }, out WorldMaterialHandle blackMat), Is.True);
+
+        WorldGeometryHandle box = UploadBoxGeometry(scene);
+        Assert.That(scene.TryAddInstance(new World3DInstanceDesc(sector, box, matteMat, TransformAt(0, 0, -0.5, 10f, 10f, 0.5f),
+            AffectsGlobalIllumination: false), out _), Is.True);
+        // Back wall receiving GI + emissive strip strictly behind the pillar (+X side) so the pillar front face receives zero direct GI.
+        Assert.That(scene.TryAddInstance(new World3DInstanceDesc(sector, box, matteMat, TransformAt(4.0, 0, 2.0, 0.5f, 8f, 3.0f),
+            AffectsGlobalIllumination: false), out _), Is.True);
+        Assert.That(scene.TryAddInstance(new World3DInstanceDesc(sector, box, emitMat, TransformAt(1.6, 0, 4.2, 1.1f, 8f, 0.25f)), out _), Is.True);
+        // Dark unlit foreground pillar separating camera (-3.5) and back wall (+4.0).
+        Assert.That(scene.TryAddInstance(new World3DInstanceDesc(sector, box, blackMat, TransformAt(0.0, 0.0, 2.0, 0.25f, 0.25f, 3.0f),
+            CastsShadow: false, AffectsGlobalIllumination: false), out _), Is.True);
+
+        using Texture output = h.CreateOutput(128, 128);
+        for (int i = 0; i < 16; ++i)
+        {
+            float y = -0.64f + i * 0.08f;
+            World3DCamera cam = LookAt(new Vector3(-3.5f, y, 1.8f), new Vector3(2.5f, y, 1.8f));
+            h.SubmitFrame(output, cam);
+        }
+
+        byte[] px = ReadPixels(h.System, output, 128);
+        ComputeRegionStats(px, 128, 54, 68, 36, 92, out double disoccMean, out double disoccStd);
+        double relStd = disoccStd / Math.Max(disoccMean, 1.0);
+        double pillarLuma = AverageRegionLuma(px, 128, 36, 48, 36, 92);
+
+        TestContext.WriteLine($"[{backend}] MovingDisocc mean={disoccMean:F2}, std={disoccStd:F2} (rel={relStd:F3}), pillar={pillarLuma:F2}");
+        Assert.That(disoccMean, Is.GreaterThan(65.0), "Freshly disoccluded wall behind moving pillar must retain bright GI.");
+        Assert.That(relStd, Is.LessThan(0.25), "ReBLUR history-fix + multi-scale Poisson must keep disoccluded strip low-noise.");
+        Assert.That(pillarLuma, Is.LessThan(5.0), "Dark foreground pillar must not suffer depth/plane edge bleed.");
+    }
+
     private static void ComputeRegionStats(byte[] px, int size, int x0, int x1, int y0, int y1, out double mean, out double stdDev)
     {
         double sum = 0.0;

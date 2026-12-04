@@ -675,7 +675,8 @@ public sealed partial class World3DScene
         {
             GBufferTargets gbuffer = _scene._gbufferTargets;
             int atrousIters = _recordedSsrtgi.SvgfEnabled ? _recordedSsrtgi.AtrousIterations : 0;
-            bool feedHistoryFromAtrous0 = _recordedSsrtgi.SvgfEnabled && atrousIters > 0;
+            int atrousPasses = _recordedSsrtgi.ReblurMode && atrousIters == 3 ? 4 : atrousIters;
+            bool feedHistoryFromAtrous0 = _recordedSsrtgi.SvgfEnabled && atrousPasses > 0;
             _recordedHistoryFromAtrous0 = feedHistoryFromAtrous0;
 
             RGTexture temporalDiffOutRG = _currHistDiffRG;
@@ -694,6 +695,7 @@ public sealed partial class World3DScene
             RenderGraphPassBuilder demosaic = builder.AddPass("World3D.Gi.Demosaic", owner, PassDemosaic);
             demosaic.Read(gbuffer.Depth, RGUsage.ComputeRead);
             demosaic.Read(gbuffer.Normal, RGUsage.ComputeRead);
+            demosaic.Read(gbuffer.Emissive, RGUsage.ComputeRead);
             demosaic.Read(_rawDiffRG, RGUsage.ComputeRead);
             demosaic.Read(_rawSpecRG, RGUsage.ComputeRead);
 
@@ -704,7 +706,6 @@ public sealed partial class World3DScene
                 _spatialDiffRG = builder.CreateTexture(spatialDesc with { Name = "World3D.Gi.SpatialDiffuse" });
                 _spatialSpecRG = builder.CreateTexture(spatialDesc with { Name = "World3D.Gi.SpatialSpecular" });
                 _normalResponseRG = builder.CreateTexture(spatialDesc with { Name = "World3D.Gi.NormalResponse" });
-                demosaic.Read(gbuffer.Emissive, RGUsage.ComputeRead);
                 if (_frameReceiverOffsetsRG.IsValid)
                     demosaic.Read(_frameReceiverOffsetsRG, RGUsage.ComputeRead);
                 demosaic.Write(_spatialDiffRG, RGUsage.ComputeWrite);
@@ -742,18 +743,18 @@ public sealed partial class World3DScene
             _frameOutputSpecularRG = _currHistSpecRG;
             _frameRawDiffuseRG = _rawDiffRG;
 
-            if (atrousIters > 0)
+            if (atrousPasses > 0)
             {
                 Extent3D fullExt = builder.GetExtent(_currHistDiffRG);
                 if (feedHistoryFromAtrous0)
                 {
-                    if (atrousIters > 1)
+                    if (atrousPasses > 1)
                         _svgfDiffRG[0] = builder.CreateTexture(new RGTextureDesc { Name = "World3D.Gi.SvgfDiffA", Extent = fullExt, Format = Format.Rgba16Float });
-                    if (atrousIters > 2)
+                    if (atrousPasses > 2)
                         _svgfDiffRG[1] = builder.CreateTexture(new RGTextureDesc { Name = "World3D.Gi.SvgfDiffB", Extent = fullExt, Format = Format.Rgba16Float });
 
                     RGTexture currSrc = _preAtrousDiffRG;
-                    for (int iter = 0; iter < atrousIters; ++iter)
+                    for (int iter = 0; iter < atrousPasses; ++iter)
                     {
                         RGTexture currDst = iter == 0 ? _currHistDiffRG : _svgfDiffRG[(iter - 1) & 1];
                         RenderGraphPassBuilder p = builder.AddPass($"World3D.Gi.Atrous{iter}", owner, PassAtrousBase + iter);
@@ -773,11 +774,11 @@ public sealed partial class World3DScene
                 else
                 {
                     _svgfDiffRG[0] = builder.CreateTexture(new RGTextureDesc { Name = "World3D.Gi.SvgfDiffA", Extent = fullExt, Format = Format.Rgba16Float });
-                    if (atrousIters > 1)
+                    if (atrousPasses > 1)
                         _svgfDiffRG[1] = builder.CreateTexture(new RGTextureDesc { Name = "World3D.Gi.SvgfDiffB", Extent = fullExt, Format = Format.Rgba16Float });
 
                     RGTexture currSrc = _currHistDiffRG;
-                    for (int iter = 0; iter < atrousIters; ++iter)
+                    for (int iter = 0; iter < atrousPasses; ++iter)
                     {
                         RGTexture currDst = _svgfDiffRG[iter & 1];
                         RenderGraphPassBuilder p = builder.AddPass($"World3D.Gi.Atrous{iter}", owner, PassAtrousBase + iter);
@@ -1091,7 +1092,7 @@ public sealed partial class World3DScene
                 halfRes ? 1u : 0u,
                 FrameIndex,
                 _recordedTemporalAlpha,
-                halfRes ? GPUTextureId.FromSampled(context.GetTexture(gbuffer.Emissive)) : GPUTextureId.Invalid,
+                GPUTextureId.FromSampled(context.GetTexture(gbuffer.Emissive)),
                 halfRes ? context.GetTexture(_normalResponseRG).GetStorageId(0) : GPUTextureId.Invalid,
                 _recordedSsrtgi.InterleavedDiffuse,
                 GetReceiverOffsets(in context),
@@ -1160,6 +1161,7 @@ public sealed partial class World3DScene
                 dst = _svgfDiffRG[passIndex & 1];
             }
 
+            uint atrousFlags = (_recordedSsrtgi.ReblurMode ? 1u : 0u) | ((FrameIndex & 1023u) << 8);
             GiAtrousRoot root = new(
                 _scene._frameViews.View,
                 GPUTextureId.FromSampled(context.GetTexture(gbuffer.Depth)),
@@ -1172,7 +1174,7 @@ public sealed partial class World3DScene
                 fullExt.Y,
                 1u << passIndex,
                 (uint)passIndex,
-                0u);
+                atrousFlags);
 
             using RenderContext.ComputeScope compute = context.RenderContext.BeginCompute();
             compute.Dispatch(_atrousShader!, in root, new Extent3D((fullExt.X + 7u) / 8u, (fullExt.Y + 7u) / 8u, 1u));
@@ -1270,8 +1272,11 @@ public sealed partial class World3DScene
         /// <summary>Gets the mode bits consumed by the diffuse tracer.</summary>
         public uint Flags => (Enabled ? 1u : 0u) | (Only ? 2u : 0u) | (Reference ? 4u : 0u) | (AdaptiveRayBudget ? 8u : 0u);
 
+        /// <summary>Gets whether ReBLUR-style geometry-normal multi-scale denoising is active.</summary>
+        public bool ReblurMode => StochasticDiffuse && SvgfEnabled && !Only;
+
         /// <summary>Gets whether reconstruction uses the bounds for spatially interleaved screen directions.</summary>
-        public uint InterleavedDiffuse => (Enabled || StochasticDiffuse) ? 1u : 0u;
+        public uint InterleavedDiffuse => ((Enabled || StochasticDiffuse) ? 1u : 0u) | (ReblurMode ? 2u : 0u);
 
         /// <summary>Gets whether two states are compatible for temporal history reuse.</summary>
         public bool MatchesHistory(in SsrtgiTraceState other) =>

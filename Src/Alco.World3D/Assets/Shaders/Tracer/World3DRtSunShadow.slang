@@ -129,7 +129,7 @@ public void csMain(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID, uint la
                     float3 rayDir = world3d_tracer_sun_disc_dir(
                         sunDir, tanR, pixel, root.FrameIndex, root.SampleOffset + s, max(root.TotalSamples, samples));
                     float hitT;
-                    if (world3d_tracer_trace_sun_closest(root.Directory, origin, rayDir, 0.002, tMax, rayMask, alphaMask, hitT))
+                    if (world3d_tracer_trace_sun_closest(root.Directory, origin, rayDir, 0.001, tMax, rayMask, alphaMask, hitT))
                     {
                         minBlocker = min(minBlocker, hitT);
                     }
@@ -245,7 +245,7 @@ public void csMain(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID, uint la
         float3 rayDir = world3d_tracer_sun_disc_dir(
             sunDir, tanR, pixel, root.FrameIndex, root.SampleOffset + s, max(root.TotalSamples, root.SampleOffset + extra));
         float hitT;
-        if (world3d_tracer_trace_sun_closest(root.Directory, origin, rayDir, 0.002, tMax, rayMask, alphaMask, hitT))
+        if (world3d_tracer_trace_sun_closest(root.Directory, origin, rayDir, 0.001, tMax, rayMask, alphaMask, hitT))
             minBlocker = min(minBlocker, hitT);
         else
             visSum += 1.0;

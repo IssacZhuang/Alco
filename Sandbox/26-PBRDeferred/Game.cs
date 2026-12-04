@@ -331,6 +331,17 @@ internal sealed class Game : GameEngine
                 else
                     UpdateFlyStressCamera(_renderedFrames);
             }
+            else if (_renderedFrames > 0 && (_options.PanVelocity.HasValue || _options.YawVelocityDegrees.HasValue))
+            {
+                const double fixedDt = 1.0 / 60.0;
+                World3DPosition eye = _camera.Eye;
+                if (_options.PanVelocity is Vector3 panVel)
+                    eye = new World3DPosition(eye.X + panVel.X * fixedDt, eye.Y + panVel.Y * fixedDt, eye.Z + panVel.Z * fixedDt);
+                Quaternion rot = _camera.Rotation;
+                if (_options.YawVelocityDegrees is float yawDeg)
+                    rot = Quaternion.Normalize(Quaternion.CreateFromAxisAngle(Vector3.UnitZ, yawDeg * (MathF.PI / 180f) * (float)fixedDt) * rot);
+                _camera = _camera with { Eye = eye, Rotation = rot };
+            }
             _largeWorld?.PrepareFrame(in _camera, _renderedFrames);
             if (_resetMotionHistory)
             {

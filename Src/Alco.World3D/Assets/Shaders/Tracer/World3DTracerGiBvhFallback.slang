@@ -335,10 +335,9 @@ public void csMain<let collectWork : bool>(uint3 id : SV_DispatchThreadID, uint3
         float residualWeight = float((req.y >> 16u) & 0x7FFFu) / 32767.0;
         bool isClear = (req.y & 0x80000000u) != 0u;
 
-        float originBias = max(0.008, max(length(eyeRelPos), 1.0) * 0.0005);
-        float3 origin = anchorRelPos + biasNormal * originBias;
+        float3 origin = world3d_tracer_gi_ray_origin(anchorRelPos, eyeRelPos, biasNormal, viewDir);
         float clearDist = isClear ? (clearNorm * root.SsrtgiMaxDistance) : 0.0;
-        float tMin = isClear ? max(0.002, min(clearDist * 0.85 - 0.05, root.SsrtgiMaxDistance)) : 0.002;
+        float tMin = isClear ? max(0.0008, min(clearDist * 0.85 - 0.05, root.SsrtgiMaxDistance)) : 0.0008;
 
         World3DTracerHit hit = (World3DTracerHit)0;
         bool didHit = hasTlas && tMin < maxTraceDist
@@ -440,8 +439,7 @@ public void csMain<let collectWork : bool>(uint3 id : SV_DispatchThreadID, uint3
 
     float3 viewDir = -normalize(eyeRelPos);
     float3 biasNormal = dot(geomNormal, viewDir) >= 0.0 ? geomNormal : -geomNormal;
-    float originBias = max(0.008, max(length(eyeRelPos), 1.0) * 0.0005);
-    float3 origin = anchorRelPos + biasNormal * originBias;
+    float3 origin = world3d_tracer_gi_ray_origin(anchorRelPos, eyeRelPos, biasNormal, viewDir);
 
     float3 n = shadingNormal;
     float3 tangent = n.z > -0.9999 ? float3(1.0 - n.x * n.x / (1.0 + n.z), -n.x * n.y / (1.0 + n.z), -n.x)
@@ -473,7 +471,7 @@ public void csMain<let collectWork : bool>(uint3 id : SV_DispatchThreadID, uint3
             if (hasTlas)
             {
                 World3DTracerHit hit;
-                if (world3d_tracer_trace_closest_gi(root.Directory, origin, dir, 0.002, maxTraceDist, 0.35, enableAlphaMask, hit))
+                if (world3d_tracer_trace_closest_gi(root.Directory, origin, dir, 0.0008, maxTraceDist, 0.35, enableAlphaMask, hit))
                     tapRgb = shadeGiHit(root.Directory, sharedFrame, tf, view, hit, anchorEyePos, frameIdx, baseCellSeed + i, hasTlas, enableAlphaMask);
                 else
                     tapA = 1.0;

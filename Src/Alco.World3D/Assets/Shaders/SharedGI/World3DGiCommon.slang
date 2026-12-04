@@ -172,6 +172,139 @@ public bool gi_try_sample_history_with_moments(GiHistoryTextures tex, GPUTexture
     return true;
 }
 
+/// Reprojects previous GI history + moments using geometry normals with a relaxed bilinear slope fallback.
+public bool gi_try_sample_history_reblur(GiHistoryTextures tex, GPUTextureId prevMomentsTex,
+    uint2 receiver, uint2 size, float logDepth, float3 geomNormal, bool packedGeometry, uint maxCarried,
+    out GiHistorySample history, out GiHistoryMomentsSample momentsSample)
+{
+    history = (GiHistorySample)0;
+    momentsSample = (GiHistoryMomentsSample)0;
+    int3 p = int3(receiver, 0);
+    float4 material = gpu_texture<Texture2D<float4>>(tex.Material.index).Load(p);
+    history.roughness = material.g;
+    float2 pixel;
+    float expected;
+    if (!world3d_try_gi_history_position(tex.Motion, receiver, size, material.a, logDepth, pixel, expected))
+        return false;
+    bool hasMoments = prevMomentsTex.index != WORLD3D_GI_INVALID_INDEX && prevMomentsTex.index != 0u;
+    int2 base = int2(floor(pixel));
+    float2 fraction = frac(pixel);
+    float sum = 0.0;
+    float momentsSumWeight = 0.0;
+    [unroll]
+    for (int y = 0; y < 2; ++y)
+    {
+        [unroll]
+        for (int x = 0; x < 2; ++x)
+        {
+            float w = (x == 0 ? 1.0 - fraction.x : fraction.x) * (y == 0 ? 1.0 - fraction.y : fraction.y);
+            if (w <= 0.0)
+                continue;
+            int3 tap = int3(clamp(base + int2(x, y), int2(0), int2(size) - 1), 0);
+            float4 geometry = gpu_texture<Texture2D<float4>>(tex.Geometry.index).Load(tap);
+            uint age;
+            if (!world3d_gi_history_geometry_matches(geometry, packedGeometry, expected, geomNormal, maxCarried, age))
+                continue;
+            history.diffuse += gpu_texture<Texture2D<float4>>(tex.Diffuse.index).Load(tap) * w;
+            history.specular += gpu_texture<Texture2D<float4>>(tex.Specular.index).Load(tap) * w;
+            history.carriedFrames = max(history.carriedFrames, age);
+            if (hasMoments)
+            {
+                float4 momTap = gpu_texture<Texture2D<float4>>(prevMomentsTex.index).Load(tap);
+                momentsSample.moments += momTap.xy * w;
+                momentsSample.histLen += momTap.z * w;
+                momentsSumWeight += w;
+            }
+            sum += w;
+        }
+    }
+    if (sum < 0.25)
+    {
+        history.diffuse = float4(0.0);
+        history.specular = float4(0.0);
+        history.carriedFrames = 0u;
+        momentsSample = (GiHistoryMomentsSample)0;
+        sum = 0.0;
+        momentsSumWeight = 0.0;
+        [unroll]
+        for (int y = 0; y < 2; ++y)
+        {
+            [unroll]
+            for (int x = 0; x < 2; ++x)
+            {
+                float w = (x == 0 ? 1.0 - fraction.x : fraction.x) * (y == 0 ? 1.0 - fraction.y : fraction.y);
+                if (w <= 0.0)
+                    continue;
+                int3 tap = int3(clamp(base + int2(x, y), int2(0), int2(size) - 1), 0);
+                float4 geometry = gpu_texture<Texture2D<float4>>(tex.Geometry.index).Load(tap);
+                float prevLogDepth;
+                float3 prevNormal;
+                uint age = 0u;
+                bool validGeo;
+                if (!packedGeometry)
+                {
+                    prevLogDepth = geometry.w;
+                    prevNormal = geometry.xyz;
+                    validGeo = dot(prevNormal, prevNormal) > 0.5;
+                }
+                else
+                {
+                    uint2 bytes = uint2(round(geometry.zw * 255.0));
+                    uint code = bytes.x | ((bytes.y & 63u) << 8u);
+                    age = bytes.y >> 6u;
+                    prevLogDepth = -float(code - 1u) / 128.0;
+                    prevNormal = decodeGeometryNormal(geometry.xy);
+                    validGeo = code > 0u;
+                }
+                if (!validGeo || age > maxCarried || abs(prevLogDepth - expected) > 0.065 || dot(prevNormal, geomNormal) < 0.82)
+                    continue;
+                float wTap = w * 0.5;
+                history.diffuse += gpu_texture<Texture2D<float4>>(tex.Diffuse.index).Load(tap) * wTap;
+                history.specular += gpu_texture<Texture2D<float4>>(tex.Specular.index).Load(tap) * wTap;
+                history.carriedFrames = max(history.carriedFrames, age);
+                if (hasMoments)
+                {
+                    float4 momTap = gpu_texture<Texture2D<float4>>(prevMomentsTex.index).Load(tap);
+                    momentsSample.moments += momTap.xy * wTap;
+                    momentsSample.histLen += momTap.z * wTap;
+                    momentsSumWeight += wTap;
+                }
+                sum += wTap;
+            }
+        }
+        if (sum < 0.125)
+            return false;
+    }
+    history.diffuse /= sum;
+    history.specular /= sum;
+    if (momentsSumWeight > 0.0)
+    {
+        momentsSample.moments /= momentsSumWeight;
+        momentsSample.histLen /= momentsSumWeight;
+    }
+    return true;
+}
+
+[ForceInline]
+public float3 gi_rgb_to_ycocg(float3 rgb)
+{
+    float co = rgb.r - rgb.b;
+    float t = rgb.b + co * 0.5;
+    float cg = rgb.g - t;
+    float y = t + cg * 0.5;
+    return float3(y, co, cg);
+}
+
+[ForceInline]
+public float3 gi_ycocg_to_rgb(float3 ycocg)
+{
+    float t = ycocg.x - ycocg.z * 0.5;
+    float g = ycocg.z + t;
+    float b = t - ycocg.y * 0.5;
+    float r = b + ycocg.y;
+    return max(float3(r, g, b), float3(0.0));
+}
+
 [ForceInline]
 public float gi_luma(float3 rgb)
 {

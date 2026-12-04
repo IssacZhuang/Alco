@@ -161,6 +161,183 @@ public void csMain(uint3 id : SV_DispatchThreadID, uint3 groupId : SV_GroupID, u
     float4 minSpec = float4(1e9);
     float4 maxSpec = float4(-1e9);
 
+    bool reblurMode = (root.InterleavedDiffuse & 2u) != 0u;
+    Texture2D<float4> emissiveTex = gpu_texture<Texture2D<float4>>(root.EmissiveTex.index);
+    if (reblurMode && root.HalfResMode == 0u)
+        centerN = decodeGeometryNormal(float2(normalSample.a, emissiveTex.Load(centerFullInt).a));
+
+    if (reblurMode && root.HalfResMode != 0u)
+    {
+        float3 centerGeomN = decodeGeometryNormal(float2(normalSample.a, emissiveTex.Load(centerFullInt).a));
+        int2 maxTrace = int2(traceSize) - 1;
+        float mY = 0.0;
+        float mY2 = 0.0;
+        float mCo = 0.0;
+        float mCg = 0.0;
+        float mC2 = 0.0;
+        float wStat = 0.0;
+        float noiseSum = 0.0;
+
+        float4 nearDiff[9];
+        float4 nearSpec[9];
+        float nearW[9];
+        [unroll]
+        for (int ni = 0; ni < 9; ++ni)
+        {
+            nearDiff[ni] = float4(0.0);
+            nearSpec[ni] = float4(0.0);
+            nearW[ni] = 0.0;
+        }
+
+        [unroll]
+        for (int dy = -1; dy <= 1; ++dy)
+        {
+            [unroll]
+            for (int dx = -1; dx <= 1; ++dx)
+            {
+                int slot = (dy + 1) * 3 + (dx + 1);
+                int2 coordI = int2(id.xy) + int2(dx, dy);
+                if (any(coordI < 0) || any(coordI > maxTrace))
+                    continue;
+                uint2 nCoord = uint2(coordI);
+                uint2 nFull = voxel_trace_receiver(nCoord, root.FrameIndex, root.HalfResMode, fullSize, root.ReceiverOffsets);
+                int3 nFullInt = int3(int2(nFull), 0);
+                float nDepth = depthTex.Load(nFullInt);
+                if (!(nDepth > 0.0))
+                    continue;
+
+                float4 nNormSample = normalTex.Load(nFullInt);
+                float3 nGeomN = decodeGeometryNormal(float2(nNormSample.a, emissiveTex.Load(nFullInt).a));
+                float cosineCheck = dot(centerGeomN, nGeomN);
+                if (!(cosineCheck >= 0.85)
+                    || !voxel_same_surface_depth(depthTex, int2(fullSize), int2(centerFull), int2(nFull), centerDepth, nDepth))
+                    continue;
+
+                float4 rD = rawDiffTex.Load(int3(coordI, 0));
+                float4 rS = rawSpecTex.Load(int3(coordI, 0));
+                float relDepth = abs(centerDepth - nDepth) / max(centerDepth, 1e-4);
+                float w = exp(-relDepth * 40.0) * pow(saturate(cosineCheck), 8.0) * ((dx == 0 && dy == 0) ? 1.0 : 0.75);
+                float tapNoise = saturate(abs(rS.a - saturate(rS.a)));
+                float3 ycc = gi_rgb_to_ycocg(gi_tonemap_rgb(rD.rgb));
+
+                mY += ycc.x * w;
+                mY2 += ycc.x * ycc.x * w;
+                mCo += ycc.y * w;
+                mCg += ycc.z * w;
+                mC2 += (ycc.y * ycc.y + ycc.z * ycc.z) * w;
+                wStat += w;
+                noiseSum += tapNoise * w;
+
+                nearDiff[slot] = rD;
+                nearSpec[slot] = rS;
+                nearW[slot] = w;
+            }
+        }
+
+        float invStat = rcp(max(wStat, 1e-5));
+        float meanY = mY * invStat;
+        float varY = max(0.0, mY2 * invStat - meanY * meanY);
+        float stdY = sqrt(varY);
+        float meanCo = mCo * invStat;
+        float meanCg = mCg * invStat;
+        float varC = max(0.0, mC2 * invStat - (meanCo * meanCo + meanCg * meanCg));
+        float stdC = sqrt(varC);
+        float avgNoise = wStat > 1e-5 ? (noiseSum * invStat) : 0.0;
+        float maxY = meanY + 2.5 * max(stdY, 0.04);
+        float maxCRad = 2.5 * max(stdC, 0.04);
+
+        float4 preDiff = float4(0.0);
+        float4 preSpec = float4(0.0);
+        float preW = 0.0;
+        [unroll]
+        for (int si = 0; si < 9; ++si)
+        {
+            float w = nearW[si];
+            if (w <= 0.0)
+                continue;
+            float4 rD = nearDiff[si];
+            float3 ycc = gi_rgb_to_ycocg(gi_tonemap_rgb(rD.rgb));
+            float2 dC = ycc.yz - float2(meanCo, meanCg);
+            float cLen = length(dC);
+            if (ycc.x > maxY || cLen > maxCRad)
+            {
+                ycc.x = min(ycc.x, maxY);
+                if (cLen > maxCRad && cLen > 1e-6)
+                    ycc.yz = float2(meanCo, meanCg) + dC * (maxCRad / cLen);
+                rD.rgb = min(gi_untonemap_rgb(gi_ycocg_to_rgb(ycc)), float3(256.0));
+            }
+            preDiff += rD * w;
+            preSpec += nearSpec[si] * w;
+            preW += w;
+        }
+
+        static const float2 PREPASS_POISSON[8] =
+        {
+            float2( 0.98,  0.19) * 2.2,
+            float2(-0.63,  0.78) * 2.5,
+            float2( 0.22, -0.97) * 2.8,
+            float2(-0.95, -0.31) * 3.1,
+            float2( 0.76, -0.65) * 3.5,
+            float2(-0.20,  0.98) * 3.8,
+            float2(-0.89,  0.45) * 4.2,
+            float2( 0.86,  0.51) * 4.5,
+        };
+        float ign = frac(52.9829189 * frac(dot(float2(id.xy), float2(0.06711056, 0.00583715))));
+        float angle = (ign + frac(float(root.FrameIndex & 63u) * 0.6180339887)) * 6.2831853;
+        float cosA = cos(angle);
+        float sinA = sin(angle);
+        [unroll]
+        for (uint pi = 0u; pi < 8u; ++pi)
+        {
+            float2 o = PREPASS_POISSON[pi];
+            int2 coordI = int2(id.xy) + int2(round(float2(o.x * cosA - o.y * sinA, o.x * sinA + o.y * cosA)));
+            if (any(coordI < 0) || any(coordI > maxTrace))
+                continue;
+            uint2 nCoord = uint2(coordI);
+            uint2 nFull = voxel_trace_receiver(nCoord, root.FrameIndex, root.HalfResMode, fullSize, root.ReceiverOffsets);
+            int3 nFullInt = int3(int2(nFull), 0);
+            float nDepth = depthTex.Load(nFullInt);
+            if (!(nDepth > 0.0) || abs(nDepth - centerDepth) > 0.04 * centerDepth)
+                continue;
+
+            float4 nNormSample = normalTex.Load(nFullInt);
+            float3 nGeomN = decodeGeometryNormal(float2(nNormSample.a, emissiveTex.Load(nFullInt).a));
+            float cosineCheck = dot(centerGeomN, nGeomN);
+            if (!(cosineCheck >= 0.85)
+                || !voxel_same_surface_depth(depthTex, int2(fullSize), int2(centerFull), int2(nFull), centerDepth, nDepth))
+                continue;
+
+            float4 rD = rawDiffTex.Load(int3(coordI, 0));
+            float4 rS = rawSpecTex.Load(int3(coordI, 0));
+            float relDepth = abs(centerDepth - nDepth) / max(centerDepth, 1e-4);
+            float w = exp(-relDepth * 40.0) * pow(saturate(cosineCheck), 8.0) * 0.45;
+            float3 ycc = gi_rgb_to_ycocg(gi_tonemap_rgb(rD.rgb));
+            float2 dC = ycc.yz - float2(meanCo, meanCg);
+            float cLen = length(dC);
+            if (ycc.x > maxY || cLen > maxCRad)
+            {
+                ycc.x = min(ycc.x, maxY);
+                if (cLen > maxCRad && cLen > 1e-6)
+                    ycc.yz = float2(meanCo, meanCg) + dC * (maxCRad / cLen);
+                rD.rgb = min(gi_untonemap_rgb(gi_ycocg_to_rgb(ycc)), float3(256.0));
+            }
+            preDiff += rD * w;
+            preSpec += rS * w;
+            preW += w;
+        }
+
+        float4 centerRawD = rawDiffTex.Load(int3(int2(id.xy), 0));
+        float4 centerRawS = rawSpecTex.Load(int3(int2(id.xy), 0));
+        float4 spatialDiff = preW > 1e-5 ? (preDiff / preW) : centerRawD;
+        float4 spatialSpec = preW > 1e-5 ? (preSpec / preW) : centerRawS;
+        spatialSpec.a = 1.0 + avgNoise;
+
+        gpu_texture<RWTexture2D<float4>>(root.OutNormalResponseTex.index)[id.xy] = float4(meanY, varY, varC, avgNoise);
+        outDiff[id.xy] = spatialDiff;
+        outSpec[id.xy] = spatialSpec;
+        return;
+    }
+
     int2 maxTrace = int2(traceSize) - 1;
     for (int dy = -1; dy <= 1; ++dy)
     {
@@ -178,6 +355,14 @@ public void csMain(uint3 id : SV_DispatchThreadID, uint3 groupId : SV_GroupID, u
                 if (nDepth == 0.0)
                     continue;
                 nNormal = g.xyz;
+                if (reblurMode)
+                {
+                    int2 candP = clamp(int2(id.xy) + int2(dx, dy), int2(0), maxTrace);
+                    int3 candInt = int3(candP, 0);
+                    nNormal = decodeGeometryNormal(float2(normalTex.Load(candInt).a, emissiveTex.Load(candInt).a));
+                    if (dot(centerN, nNormal) < 0.85 || abs(nDepth - centerDepth) > 0.03 * centerDepth)
+                        continue;
+                }
                 rD = sFullDiff[ldsIdx];
                 rS = sFullSpec[ldsIdx];
             }
@@ -289,7 +474,52 @@ public void csMain(uint3 id : SV_DispatchThreadID, uint3 groupId : SV_GroupID, u
             GiHistoryTextures prev = { root.MotionTex, root.MaterialTex, root.PrevHistoryDiffuseTex, root.PrevHistorySpecularTex, root.PrevGeometryTex };
             GiHistorySample h;
             GiHistoryMomentsSample prevMom;
-            if (gi_try_sample_history_with_moments(prev, root.PrevMomentsTex, centerFull, fullSize, logDepth, centerN, false, 0u, h, prevMom))
+            if (reblurMode)
+            {
+                if (gi_try_sample_history_reblur(prev, root.PrevMomentsTex, centerFull, fullSize, logDepth, centerN, false, 0u, h, prevMom))
+                {
+                    float maxSlow = min(32.0, rcp(max(root.TemporalBlendAlpha, 1.0 / 32.0)));
+                    float fastLen = min(prevMom.histLen + 1.0, 6.0);
+                    float fastAlpha = max(1.0 / 6.0, rcp(max(fastLen, 1.0)));
+                    float4 fastDiff = lerp(h.specular, spatialDiff, fastAlpha);
+
+                    float fastLum = gi_tonemap_luma(gi_luma(fastDiff.rgb));
+                    float slowLum = gi_tonemap_luma(gi_luma(h.diffuse.rgb));
+                    float lumDelta = abs(fastLum - slowLum) / max(0.06, max(fastLum, slowLum));
+                    float colDelta = length(fastDiff.rgb - h.diffuse.rgb) / max(0.08, max(length(fastDiff.rgb), length(h.diffuse.rgb)));
+                    float changeSignal = smoothstep(0.22, 0.70, max(lumDelta, colDelta * 0.85)) * saturate((prevMom.histLen - 2.0) / 4.0);
+
+                    float effPrevLen = lerp(min(prevMom.histLen, maxSlow), min(prevMom.histLen, 3.0), changeSignal);
+                    float histLen = min(effPrevLen + 1.0, maxSlow);
+                    float alphaSlow = max(root.TemporalBlendAlpha, rcp(max(histLen, 1.0)));
+                    float3 currRgb = spatialDiff.rgb;
+                    if (histLen >= 4.0 && changeSignal < 0.25)
+                    {
+                        float slowL = gi_luma(h.diffuse.rgb);
+                        float currL = gi_luma(currRgb);
+                        float maxAllowedL = max(slowL * 3.5 + 0.25, 0.6);
+                        if (currL > maxAllowedL)
+                            currRgb *= maxAllowedL / currL;
+                    }
+                    spatialDiff = lerp(h.diffuse, float4(currRgb, spatialDiff.a), alphaSlow);
+                    spatialSpec = fastDiff;
+
+                    float momAlpha = max(0.2, rcp(max(histLen, 1.0)));
+                    outM1 = lerp(prevMom.moments.x, spatialLum, momAlpha);
+                    outM2 = lerp(prevMom.moments.y, spatialLum * spatialLum, momAlpha);
+                    float tempVar = max(0.0, outM2 - outM1 * outM1);
+                    outHistLen = histLen;
+                    float lowHist = saturate(1.0 - (histLen - 1.0) / 5.0);
+                    outVar = lerp(tempVar, max(spatialVar, tempVar), lowHist);
+                    outVar = max(outVar, noise * (0.04 * spatialLum * spatialLum + 0.002) * lowHist);
+                }
+                else
+                {
+                    spatialSpec = spatialDiff;
+                    outVar = max(spatialVar, noise * (0.04 * spatialLum * spatialLum + 0.002));
+                }
+            }
+            else if (gi_try_sample_history_with_moments(prev, root.PrevMomentsTex, centerFull, fullSize, logDepth, centerN, false, 0u, h, prevMom))
             {
                 float histLen = min(prevMom.histLen + 1.0, 32.0);
                 float alpha = hasOutMoments ? max(root.TemporalBlendAlpha, rcp(histLen)) : root.TemporalBlendAlpha;
@@ -301,6 +531,10 @@ public void csMain(uint3 id : SV_DispatchThreadID, uint3 groupId : SV_GroupID, u
                 outHistLen = histLen;
                 outVar = histLen < 4.0 ? lerp(spatialVar, tempVar, saturate((histLen - 1.0) / 3.0)) : tempVar;
             }
+        }
+        else if (reblurMode)
+        {
+            spatialSpec = spatialDiff;
         }
         if (hasOutMoments)
             gpu_texture<RWTexture2D<float4>>(root.OutMomentsTex.index)[id.xy] = float4(outM1, outM2, outHistLen, outVar);

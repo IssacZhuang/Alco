@@ -166,6 +166,10 @@ internal sealed record SandboxOptions
     public bool BootstrapGi { get; private init; }
     /// <summary>Gets whether to execute the automated high-speed camera fly stress test.</summary>
     public bool FlyStress { get; private init; }
+    /// <summary>Gets an optional constant camera translation velocity (m/s) applied per fixed frame.</summary>
+    public Vector3? PanVelocity { get; private init; }
+    /// <summary>Gets an optional constant camera yaw velocity (degrees/s) around world +Z per fixed frame.</summary>
+    public float? YawVelocityDegrees { get; private init; }
     /// <summary>Gets whether to enable Bistro fixture lights or the procedural demo lights.</summary>
     public bool PointLightsEnabled => !LargeWorld && (PointLightsOverride ?? !Procedural);
     /// <summary>Gets the requested night comparison mode, or null for the standard scene.</summary>
@@ -337,6 +341,10 @@ internal sealed record SandboxOptions
                     break;
                 case "--pos" when TryParseVector(value, out Vector3 position): options = options with { Position = position }; break;
                 case "--look" when TryParseVector(value, out Vector3 look): options = options with { Look = look }; break;
+                case "--pan-vel" when TryParseVector(value, out Vector3 panVel): options = options with { PanVelocity = panVel }; break;
+                case "--yaw-vel" when float.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out float yawVel) && float.IsFinite(yawVel):
+                    options = options with { YawVelocityDegrees = yawVel };
+                    break;
                 default:
                     error = $"Unknown or invalid option '{arg}'.";
                     return false;
