@@ -155,6 +155,25 @@ public sealed class AlcoGraphicsNoGpuTests
         public void Execute(in RenderGraphContext context, int passId) { }
     }
 
+    private sealed class TransientBufferMemoryProbeNode : IRenderGraphNode
+    {
+        private RGBuffer _buffer;
+        public MemoryType? ObservedMemory;
+
+        public void Setup(RenderGraphBuilder builder)
+        {
+            _buffer = builder.CreateBuffer(new RGBufferDesc { Name = "probe_buf", SizeBytes = 512 });
+            RenderGraphPassBuilder pass = builder.AddPass("ProbeBuffer", 0);
+            pass.Write(_buffer, RGUsage.ComputeWrite);
+            pass.ProducesOutput();
+        }
+
+        public void Execute(in RenderGraphContext context, int passId)
+        {
+            ObservedMemory = context.GetBuffer(_buffer).Memory;
+        }
+    }
+
     /// <summary>Verifies NoGPU device creation, heap allocation, texture sizing, and timeline signaling.</summary>
     [Test]
     public void NoGpuDevice_ResourcesAndTimeline_WorkWithoutHardwareGpu()
@@ -444,6 +463,35 @@ public sealed class AlcoGraphicsNoGpuTests
             Assert.That(graph.Statistics.AlivePassCount, Is.EqualTo(2));
 
             output.Dispose();
+        }
+        finally
+        {
+            graph.Dispose();
+            context.Dispose();
+            system.Dispose();
+            device.Destroy();
+        }
+    }
+
+    /// <summary>Verifies RenderGraph transient buffers are allocated in GPU-only memory rather than CPU-visible storage.</summary>
+    [Test]
+    public void NoGpuRenderGraph_TransientBuffer_UsesGpuOnlyMemory()
+    {
+        GPUDevice device = Gpu.CreateDevice(new DeviceDesc { Backend = GraphicsBackend.NoGPU });
+        RenderingSystem system = new(device, textureHeapByteCount: 1024 * 1024, bufferHeapByteCount: 1024 * 1024);
+        RenderContext context = new(system);
+        RenderGraph graph = new(system, new Extent2D(64, 64), "TransientBufferMemoryGraph");
+        try
+        {
+            TransientBufferMemoryProbeNode node = new();
+            graph.Use(node);
+
+            context.BeginFrame();
+            graph.Execute(context);
+            context.SubmitWithCompletion().Wait();
+
+            Assert.That(node.ObservedMemory, Is.EqualTo(MemoryType.GpuOnly));
+            Assert.That(system.GetMemoryStats().GpuBufferPool.UsedBytes, Is.GreaterThanOrEqualTo(4096UL));
         }
         finally
         {

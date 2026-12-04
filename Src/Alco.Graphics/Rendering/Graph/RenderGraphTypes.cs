@@ -445,7 +445,7 @@ public record struct RGTextureDesc
     }
 }
 
-/// <summary>Describes a transient buffer resource pooled and lifetime-aliased by a <see cref="RenderGraph"/>.</summary>
+/// <summary>Describes a GPU-only transient buffer resource pooled and lifetime-aliased by a <see cref="RenderGraph"/>.</summary>
 public record struct RGBufferDesc
 {
     /// <summary>Diagnostic name for validation errors and profiling reports.</summary>

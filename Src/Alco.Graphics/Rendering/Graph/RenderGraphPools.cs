@@ -280,7 +280,7 @@ internal sealed class RenderGraphPools
             }
         }
 
-        Buffer? buffer = dryRun ? null : _system!.CreateBuffer(bucketBytes);
+        Buffer? buffer = dryRun ? null : _system!.CreateBuffer(bucketBytes, MemoryType.GpuOnly);
         if (_bufferCount == _buffers.Length)
             Array.Resize(ref _buffers, _buffers.Length * 2);
         int created = _bufferCount++;
