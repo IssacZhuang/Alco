@@ -18,8 +18,10 @@ public sealed class TestEditorWorkspaceLayout
         Assert.Multiple(() =>
         {
             Assert.That(layout.Windows, Is.Empty);
+            Assert.That(layout.LeftWidthRatio, Is.EqualTo(EditorWorkspaceLayout.DefaultLeftWidthRatio));
             Assert.That(layout.RightWidthRatio, Is.EqualTo(EditorWorkspaceLayout.DefaultRightWidthRatio));
             Assert.That(layout.BottomHeightRatio, Is.EqualTo(EditorWorkspaceLayout.DefaultBottomHeightRatio));
+            Assert.That(layout.IsLeftCollapsed, Is.False);
             Assert.That(registry.Windows[0].IsOpenByDefault, Is.True, "The interface default must be open.");
         });
 
@@ -149,8 +151,10 @@ public sealed class TestEditorWorkspaceLayout
         WindowRegistry registry = CreateDefaultRegistry();
         EditorWorkspaceLayout layout = CreateLayout(registry);
         string defaults = JsonSerializer.Serialize(layout);
+        layout.LeftWidthRatio = 0.45f;
         layout.RightWidthRatio = 0.6f;
         layout.BottomHeightRatio = 0.7f;
+        layout.IsLeftCollapsed = true;
         Assert.That(layout.TryMove("document", EditorDockRegion.Bottom), Is.True);
         Assert.That(layout.TryMove("console", EditorDockRegion.Right), Is.True);
         Assert.That(layout.TrySetOpen("assets", false), Is.True);
@@ -191,7 +195,7 @@ public sealed class TestEditorWorkspaceLayout
     /// <summary>Invalid destination regions fail without opening, moving or selecting a window.</summary>
     /// <param name="region">An undefined enum value.</param>
     [TestCase(-1)]
-    [TestCase(3)]
+    [TestCase(4)]
     public void TryMove_InvalidRegionReturnsFalseWithoutChangingState(int region)
     {
         EditorWorkspaceLayout layout = CreateLayout(CreateDefaultRegistry());
@@ -208,8 +212,10 @@ public sealed class TestEditorWorkspaceLayout
     {
         WindowRegistry registry = CreateDefaultRegistry();
         EditorWorkspaceLayout layout = CreateLayout(registry);
+        layout.LeftWidthRatio = 0.25f;
         layout.RightWidthRatio = 0.41f;
         layout.BottomHeightRatio = 0.63f;
+        layout.IsLeftCollapsed = true;
         Assert.That(layout.TryMove("document", EditorDockRegion.Right), Is.True);
         Assert.That(layout.TrySetOpen("inspector", false), Is.True);
         Assert.That(layout.TrySetOpen("diagnostics", true), Is.True);
@@ -237,8 +243,10 @@ public sealed class TestEditorWorkspaceLayout
             new DefaultHiddenEditorWindow { Id = "new-hidden", DefaultRegion = EditorDockRegion.Top });
         var layout = new EditorWorkspaceLayout
         {
+            LeftWidthRatio = 0.28f,
             RightWidthRatio = 0.42f,
             BottomHeightRatio = 0.56f,
+            IsLeftCollapsed = true,
             Windows =
             [
                 new() { Id = "existing", Region = EditorDockRegion.Right, IsOpen = true, IsSelected = true },
@@ -255,8 +263,10 @@ public sealed class TestEditorWorkspaceLayout
         AssertPlacement(layout, "new-hidden", EditorDockRegion.Top, isOpen: false, isSelected: false);
         Assert.Multiple(() =>
         {
+            Assert.That(layout.LeftWidthRatio, Is.EqualTo(0.28f));
             Assert.That(layout.RightWidthRatio, Is.EqualTo(0.42f));
             Assert.That(layout.BottomHeightRatio, Is.EqualTo(0.56f));
+            Assert.That(layout.IsLeftCollapsed, Is.True);
             Assert.That(layout.TryGetWindow("obsolete", out _), Is.False);
         });
         AssertValidLayout(layout, registry);
@@ -276,12 +286,13 @@ public sealed class TestEditorWorkspaceLayout
     [TestCase(1f, 0.8f)]
     public void Reconcile_FiniteRatiosAreClamped(float ratio, float expected)
     {
-        var layout = new EditorWorkspaceLayout { RightWidthRatio = ratio, BottomHeightRatio = ratio };
+        var layout = new EditorWorkspaceLayout { LeftWidthRatio = ratio, RightWidthRatio = ratio, BottomHeightRatio = ratio };
 
         layout.Reconcile(new WindowRegistry());
 
         Assert.Multiple(() =>
         {
+            Assert.That(layout.LeftWidthRatio, Is.EqualTo(expected));
             Assert.That(layout.RightWidthRatio, Is.EqualTo(expected));
             Assert.That(layout.BottomHeightRatio, Is.EqualTo(expected));
             Assert.That(layout.Windows, Is.Empty);
@@ -295,12 +306,13 @@ public sealed class TestEditorWorkspaceLayout
     [TestCase(float.NegativeInfinity)]
     public void Reconcile_NonfiniteRatiosUseDefaults(float ratio)
     {
-        var layout = new EditorWorkspaceLayout { RightWidthRatio = ratio, BottomHeightRatio = ratio };
+        var layout = new EditorWorkspaceLayout { LeftWidthRatio = ratio, RightWidthRatio = ratio, BottomHeightRatio = ratio };
 
         layout.Reconcile(new WindowRegistry());
 
         Assert.Multiple(() =>
         {
+            Assert.That(layout.LeftWidthRatio, Is.EqualTo(EditorWorkspaceLayout.DefaultLeftWidthRatio));
             Assert.That(layout.RightWidthRatio, Is.EqualTo(EditorWorkspaceLayout.DefaultRightWidthRatio));
             Assert.That(layout.BottomHeightRatio, Is.EqualTo(EditorWorkspaceLayout.DefaultBottomHeightRatio));
         });
@@ -351,7 +363,7 @@ public sealed class TestEditorWorkspaceLayout
     /// <summary>Invalid saved regions fall back to registration defaults without discarding saved visibility.</summary>
     /// <param name="region">An undefined saved enum value.</param>
     [TestCase(-1)]
-    [TestCase(3)]
+    [TestCase(4)]
     public void Reconcile_InvalidSavedRegionsUseDefaults(int region)
     {
         WindowRegistry registry = CreateDefaultRegistry();
@@ -451,7 +463,7 @@ public sealed class TestEditorWorkspaceLayout
     /// <summary>Invalid default regions are programmer errors and cannot change existing registrations.</summary>
     /// <param name="region">An undefined default region.</param>
     [TestCase(-1)]
-    [TestCase(3)]
+    [TestCase(4)]
     public void Register_InvalidRegionThrowsWithoutChangingRegistry(int region)
     {
         WindowRegistry registry = CreateDefaultRegistry();
@@ -461,6 +473,88 @@ public sealed class TestEditorWorkspaceLayout
         Assert.Throws<ArgumentOutOfRangeException>(() => registry.Register(window));
 
         Assert.That(registry.Windows, Is.EqualTo(before));
+    }
+
+    /// <summary>Toggling the left sidebar flips collapsed state while preserving open tabs and selection.</summary>
+    [Test]
+    public void ToggleLeftCollapsed_TogglesAndPreservesSelection()
+    {
+        WindowRegistry registry = CreateRegistry(
+            new FakeEditorWindow { Id = "document", DefaultRegion = EditorDockRegion.Top },
+            new FakeEditorWindow { Id = "assets", DefaultRegion = EditorDockRegion.Left },
+            new FakeEditorWindow { Id = "outline", DefaultRegion = EditorDockRegion.Left });
+        EditorWorkspaceLayout layout = CreateLayout(registry);
+        Assert.That(layout.TrySelect("outline"), Is.True);
+
+        Assert.That(layout.ToggleLeftCollapsed(), Is.True);
+        Assert.Multiple(() =>
+        {
+            Assert.That(layout.IsLeftCollapsed, Is.True);
+            AssertPlacement(layout, "assets", EditorDockRegion.Left, isOpen: true, isSelected: false);
+            AssertPlacement(layout, "outline", EditorDockRegion.Left, isOpen: true, isSelected: true);
+        });
+
+        Assert.That(layout.ToggleLeftCollapsed(), Is.True);
+        Assert.Multiple(() =>
+        {
+            Assert.That(layout.IsLeftCollapsed, Is.False);
+            AssertPlacement(layout, "outline", EditorDockRegion.Left, isOpen: true, isSelected: true);
+        });
+    }
+
+    /// <summary>Toggling the left sidebar reopens the first left window when all left windows were hidden.</summary>
+    [Test]
+    public void ToggleLeftCollapsed_ReopensFirstLeftWindowWhenClosed()
+    {
+        WindowRegistry registry = CreateRegistry(
+            new FakeEditorWindow { Id = "document", DefaultRegion = EditorDockRegion.Top },
+            new FakeEditorWindow { Id = "assets", DefaultRegion = EditorDockRegion.Left },
+            new FakeEditorWindow { Id = "outline", DefaultRegion = EditorDockRegion.Left });
+        EditorWorkspaceLayout layout = CreateLayout(registry);
+        Assert.That(layout.TrySetOpen("assets", false), Is.True);
+        Assert.That(layout.TrySetOpen("outline", false), Is.True);
+        layout.IsLeftCollapsed = true;
+
+        Assert.That(layout.ToggleLeftCollapsed(), Is.True);
+        Assert.Multiple(() =>
+        {
+            Assert.That(layout.IsLeftCollapsed, Is.False);
+            AssertPlacement(layout, "assets", EditorDockRegion.Left, isOpen: true, isSelected: true);
+            AssertPlacement(layout, "outline", EditorDockRegion.Left, isOpen: false, isSelected: false);
+        });
+    }
+
+    /// <summary>Toggling the left sidebar returns false when no window is assigned to the left region.</summary>
+    [Test]
+    public void ToggleLeftCollapsed_ReturnsFalseWhenLeftHasNoWindows()
+    {
+        EditorWorkspaceLayout layout = CreateLayout(CreateDefaultRegistry());
+
+        Assert.That(layout.ToggleLeftCollapsed(), Is.False);
+        Assert.That(layout.IsLeftCollapsed, Is.False);
+    }
+
+    /// <summary>Showing, moving into, or selecting a left window expands a collapsed left sidebar.</summary>
+    [Test]
+    public void LeftActions_ExpandCollapsedSidebar()
+    {
+        WindowRegistry registry = CreateRegistry(
+            new FakeEditorWindow { Id = "document", DefaultRegion = EditorDockRegion.Top },
+            new FakeEditorWindow { Id = "assets", DefaultRegion = EditorDockRegion.Left },
+            new FakeEditorWindow { Id = "inspector", DefaultRegion = EditorDockRegion.Right });
+        EditorWorkspaceLayout layout = CreateLayout(registry);
+
+        layout.IsLeftCollapsed = true;
+        Assert.That(layout.TrySetOpen("assets", true), Is.True);
+        Assert.That(layout.IsLeftCollapsed, Is.False);
+
+        layout.IsLeftCollapsed = true;
+        Assert.That(layout.TrySelect("assets"), Is.True);
+        Assert.That(layout.IsLeftCollapsed, Is.False);
+
+        layout.IsLeftCollapsed = true;
+        Assert.That(layout.TryMove("inspector", EditorDockRegion.Left), Is.True);
+        Assert.That(layout.IsLeftCollapsed, Is.False);
     }
 
     private static WindowRegistry CreateDefaultRegistry() => CreateRegistry(
@@ -510,8 +604,10 @@ public sealed class TestEditorWorkspaceLayout
     {
         Assert.Multiple(() =>
         {
+            Assert.That(layout.LeftWidthRatio, Is.EqualTo(EditorWorkspaceLayout.DefaultLeftWidthRatio));
             Assert.That(layout.RightWidthRatio, Is.EqualTo(EditorWorkspaceLayout.DefaultRightWidthRatio));
             Assert.That(layout.BottomHeightRatio, Is.EqualTo(EditorWorkspaceLayout.DefaultBottomHeightRatio));
+            Assert.That(layout.IsLeftCollapsed, Is.False);
             Assert.That(layout.Windows.Select(window => (window.Id, window.Region, window.IsOpen)),
                 Is.EqualTo(registry.Windows.Select(window => (window.Id, window.DefaultRegion, window.IsOpenByDefault))));
         });

@@ -5,7 +5,7 @@ using Alco.ImGUI;
 namespace Alco.Editor;
 
 /// <summary>
-/// Built-in asset editor workspace mode hosting the three-region <see cref="EditorWorkspace"/>,
+/// Built-in asset editor workspace mode hosting the dockable <see cref="EditorWorkspace"/>,
 /// <see cref="DocumentManager"/>, and legacy floating <see cref="IEditorPanel"/>s.
 /// </summary>
 public sealed class AssetEditorMode : IEditorMode

@@ -1,6 +1,6 @@
 namespace Alco.Editor.Extensibility;
 
-/// <summary>The three tabbed regions of the editor workspace.</summary>
+/// <summary>The dockable regions of the editor workspace.</summary>
 public enum EditorDockRegion
 {
     /// <summary>The main document region above the bottom region.</summary>
@@ -11,6 +11,9 @@ public enum EditorDockRegion
 
     /// <summary>The full-height region on the right.</summary>
     Right,
+
+    /// <summary>The collapsible full-height region on the left.</summary>
+    Left,
 }
 
 /// <summary>

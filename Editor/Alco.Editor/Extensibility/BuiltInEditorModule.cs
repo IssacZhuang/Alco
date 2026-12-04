@@ -43,6 +43,12 @@ public sealed class BuiltInEditorModule : IEditorModule
         });
         registry.Menus.AddItem("File/Exit", new EditorMenuItem(
             () => registry.Services.Get<EditorSystem>().RequestExit()));
+        registry.Menus.AddItem(EditorSystem.WindowMenuTitle + "/Toggle Left Sidebar", new EditorMenuItem(
+            () => registry.Services.Get<EditorSystem>().Workspace.ToggleLeftSidebar())
+        {
+            Shortcut = "Ctrl+B",
+            IsEnabled = () => registry.Services.Get<EditorSystem>().Workspace.HasRegionWindows(EditorDockRegion.Left),
+        });
         registry.Menus.AddItem(EditorSystem.WindowMenuTitle + "/Reset Layout", new EditorMenuItem(
             () => registry.Services.Get<EditorSystem>().RequestResetLayout()));
 
@@ -53,7 +59,7 @@ public sealed class BuiltInEditorModule : IEditorModule
         registry.Windows.Register(new EditorWindow(EditorSystem.AssetBrowserWindowId, "Asset Browser",
             _ => registry.Services.Get<EditorSystem>().AssetBrowser.DrawContent())
         {
-            DefaultRegion = EditorDockRegion.Bottom,
+            DefaultRegion = EditorDockRegion.Left,
         });
         registry.Windows.Register(new EditorWindow(EditorSystem.InspectorWindowId, "Inspector",
             _ => registry.Services.Get<EditorSystem>().Inspector.DrawContent())

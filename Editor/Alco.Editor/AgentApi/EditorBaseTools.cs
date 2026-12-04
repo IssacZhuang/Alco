@@ -152,7 +152,7 @@ public sealed class EditorBaseTools
 
     /// <summary>Restores default window visibility, placement and region proportions.</summary>
     [AgentFunction]
-    [Description("Restores the default three-region workspace: Asset Document at the top, Asset Browser at the bottom, Inspector on the right. Reopens default windows and resets splitter sizes.")]
+    [Description("Restores the default workspace: collapsible Asset Browser on the left, Asset Document in the center, Inspector on the right. Reopens default windows and resets splitter sizes.")]
     public string ResetLayout()
     {
         _editor.RequestResetLayout();

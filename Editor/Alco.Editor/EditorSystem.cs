@@ -161,10 +161,12 @@ public sealed class EditorSystem : BaseEngineSystem
     /// <summary>Restores default window placements, visibility and region proportions.</summary>
     public void RequestResetLayout() => Workspace.ResetLayout();
 
-    /// <summary>Whether the Asset Browser window is visible.</summary>
+    /// <summary>Whether the Asset Browser window is currently visible.</summary>
     public bool AssetBrowserOpen
     {
-        get => Workspace.Layout.TryGetWindow(AssetBrowserWindowId, out EditorWindowPlacement placement) && placement.IsOpen;
+        get => Workspace.Layout.TryGetWindow(AssetBrowserWindowId, out EditorWindowPlacement placement)
+            && placement.IsOpen
+            && !(placement.Region == Extensibility.EditorDockRegion.Left && Workspace.Layout.IsLeftCollapsed);
         set => Workspace.TrySetOpen(AssetBrowserWindowId, value);
     }
 

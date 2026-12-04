@@ -30,17 +30,26 @@ public sealed class EditorWorkspaceLayout
     /// <summary>The maximum persisted fraction occupied by a resizable side region.</summary>
     public const float MaximumRegionRatio = 0.8f;
 
+    /// <summary>The initial fraction of workspace width reserved for the left sidebar region.</summary>
+    public const float DefaultLeftWidthRatio = 0.17f;
+
     /// <summary>The initial fraction of workspace width reserved for the right region.</summary>
-    public const float DefaultRightWidthRatio = 0.26f;
+    public const float DefaultRightWidthRatio = 0.23f;
 
     /// <summary>The initial fraction of left-side height reserved for the bottom region.</summary>
     public const float DefaultBottomHeightRatio = 0.3f;
 
+    /// <summary>The fraction of workspace width reserved for the left sidebar region.</summary>
+    public float LeftWidthRatio { get; set; } = DefaultLeftWidthRatio;
+
     /// <summary>The fraction of workspace width reserved for the right region.</summary>
     public float RightWidthRatio { get; set; } = DefaultRightWidthRatio;
 
-    /// <summary>The fraction of left-side height reserved for the bottom region.</summary>
+    /// <summary>The fraction of center height reserved for the bottom region.</summary>
     public float BottomHeightRatio { get; set; } = DefaultBottomHeightRatio;
+
+    /// <summary>Whether the left sidebar drawer is collapsed to its activity strip.</summary>
+    public bool IsLeftCollapsed { get; set; }
 
     /// <summary>The saved window placements, keyed by their stable IDs.</summary>
     public List<EditorWindowPlacement> Windows { get; set; } = new();
@@ -48,8 +57,10 @@ public sealed class EditorWorkspaceLayout
     /// <summary>Restores all registered windows to their default visibility and region.</summary>
     public void Reset(WindowRegistry registry)
     {
+        LeftWidthRatio = DefaultLeftWidthRatio;
         RightWidthRatio = DefaultRightWidthRatio;
         BottomHeightRatio = DefaultBottomHeightRatio;
+        IsLeftCollapsed = false;
         Windows = new List<EditorWindowPlacement>();
         Reconcile(registry);
     }
@@ -57,6 +68,7 @@ public sealed class EditorWorkspaceLayout
     /// <summary>Validates saved state and adds defaults for newly registered windows.</summary>
     public void Reconcile(WindowRegistry registry)
     {
+        LeftWidthRatio = NormalizeRatio(LeftWidthRatio, DefaultLeftWidthRatio);
         RightWidthRatio = NormalizeRatio(RightWidthRatio, DefaultRightWidthRatio);
         BottomHeightRatio = NormalizeRatio(BottomHeightRatio, DefaultBottomHeightRatio);
         var placements = new List<EditorWindowPlacement>();
@@ -91,6 +103,10 @@ public sealed class EditorWorkspaceLayout
         }
         placement.Region = region;
         placement.IsOpen = true;
+        if (region == EditorDockRegion.Left)
+        {
+            IsLeftCollapsed = false;
+        }
         Select(placement);
         NormalizeSelection();
         return true;
@@ -106,6 +122,10 @@ public sealed class EditorWorkspaceLayout
         placement.IsOpen = open;
         if (open)
         {
+            if (placement.Region == EditorDockRegion.Left)
+            {
+                IsLeftCollapsed = false;
+            }
             Select(placement);
         }
         NormalizeSelection();
@@ -119,7 +139,41 @@ public sealed class EditorWorkspaceLayout
         {
             return false;
         }
+        if (placement.Region == EditorDockRegion.Left)
+        {
+            IsLeftCollapsed = false;
+        }
         Select(placement);
+        return true;
+    }
+
+    /// <summary>Toggles whether the left sidebar drawer is collapsed, reopening a left window if none are open.</summary>
+    /// <returns>True when the left region contains at least one window.</returns>
+    public bool ToggleLeftCollapsed()
+    {
+        EditorWindowPlacement? firstLeft = null;
+        bool hasOpenLeft = false;
+        foreach (EditorWindowPlacement placement in Windows)
+        {
+            if (placement.Region != EditorDockRegion.Left)
+            {
+                continue;
+            }
+            firstLeft ??= placement;
+            if (placement.IsOpen)
+            {
+                hasOpenLeft = true;
+            }
+        }
+        if (firstLeft == null)
+        {
+            return false;
+        }
+        if (!hasOpenLeft)
+        {
+            return TrySetOpen(firstLeft.Id, true);
+        }
+        IsLeftCollapsed = !IsLeftCollapsed;
         return true;
     }
 
