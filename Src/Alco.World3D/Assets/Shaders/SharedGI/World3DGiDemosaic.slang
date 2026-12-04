@@ -243,8 +243,10 @@ public void csMain(uint3 id : SV_DispatchThreadID, uint3 groupId : SV_GroupID, u
         float varC = max(0.0, mC2 * invStat - (meanCo * meanCo + meanCg * meanCg));
         float stdC = sqrt(varC);
         float avgNoise = wStat > 1e-5 ? (noiseSum * invStat) : 0.0;
-        float maxY = meanY + 2.5 * max(stdY, 0.04);
-        float maxCRad = 2.5 * max(stdC, 0.04);
+        float darkFloorY = max(0.005, meanY * 0.25);
+        float darkFloorC = max(0.002, meanY * 0.12);
+        float maxY = meanY + 3.0 * max(stdY, darkFloorY);
+        float maxCRad = 1.6 * max(stdC, darkFloorC);
 
         float4 preDiff = float4(0.0);
         float4 preSpec = float4(0.0);
@@ -478,7 +480,8 @@ public void csMain(uint3 id : SV_DispatchThreadID, uint3 groupId : SV_GroupID, u
             {
                 if (gi_try_sample_history_reblur(prev, root.PrevMomentsTex, centerFull, fullSize, logDepth, centerN, false, 0u, h, prevMom))
                 {
-                    float maxSlow = min(32.0, rcp(max(root.TemporalBlendAlpha, 1.0 / 32.0)));
+                    float slowAlphaFloor = root.TemporalBlendAlpha < 0.15 ? min(root.TemporalBlendAlpha * 0.5, 1.0 / 32.0) : root.TemporalBlendAlpha;
+                    float maxSlow = min(48.0, rcp(max(slowAlphaFloor, 1.0 / 48.0)));
                     float fastLen = min(prevMom.histLen + 1.0, 6.0);
                     float fastAlpha = max(1.0 / 6.0, rcp(max(fastLen, 1.0)));
                     float4 fastDiff = lerp(h.specular, spatialDiff, fastAlpha);
@@ -491,13 +494,13 @@ public void csMain(uint3 id : SV_DispatchThreadID, uint3 groupId : SV_GroupID, u
 
                     float effPrevLen = lerp(min(prevMom.histLen, maxSlow), min(prevMom.histLen, 3.0), changeSignal);
                     float histLen = min(effPrevLen + 1.0, maxSlow);
-                    float alphaSlow = max(root.TemporalBlendAlpha, rcp(max(histLen, 1.0)));
+                    float alphaSlow = max(lerp(slowAlphaFloor, root.TemporalBlendAlpha, changeSignal), rcp(max(histLen, 1.0)));
                     float3 currRgb = spatialDiff.rgb;
                     if (histLen >= 4.0 && changeSignal < 0.25)
                     {
                         float slowL = gi_luma(h.diffuse.rgb);
                         float currL = gi_luma(currRgb);
-                        float maxAllowedL = max(slowL * 3.5 + 0.25, 0.6);
+                        float maxAllowedL = max(slowL * 5.0 + 0.08, 0.15);
                         if (currL > maxAllowedL)
                             currRgb *= maxAllowedL / currL;
                     }
@@ -511,7 +514,7 @@ public void csMain(uint3 id : SV_DispatchThreadID, uint3 groupId : SV_GroupID, u
                     outHistLen = histLen;
                     float lowHist = saturate(1.0 - (histLen - 1.0) / 5.0);
                     outVar = lerp(tempVar, max(spatialVar, tempVar), lowHist);
-                    outVar = max(outVar, noise * (0.04 * spatialLum * spatialLum + 0.002) * lowHist);
+                    outVar = max(outVar, noise * (0.04 * spatialLum * spatialLum + 0.002) * max(lowHist, 0.15));
                 }
                 else
                 {

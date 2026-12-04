@@ -34,6 +34,22 @@ static const float2 REBLUR_POISSON_8[8] =
     float2(-0.916,  0.399),
 };
 
+static const float2 REBLUR_POISSON_12[12] =
+{
+    float2( 0.204,  0.000),
+    float2(-0.261,  0.239),
+    float2( 0.039, -0.455),
+    float2( 0.371,  0.393),
+    float2(-0.611, -0.044),
+    float2( 0.542, -0.405),
+    float2(-0.184,  0.713),
+    float2(-0.377, -0.695),
+    float2( 0.808,  0.236),
+    float2(-0.831,  0.317),
+    float2( 0.427, -0.830),
+    float2( 0.219,  0.954),
+};
+
 float3 reconstructEyeRelative(float2 pixelCenter, float depth, World3DView view)
 {
     float2 uv = pixelCenter * view.ViewportSizeInvSize.zw;
@@ -68,11 +84,12 @@ public void csMain(uint3 id : SV_DispatchThreadID)
     Texture2D<float4> momentsTex = gpu_texture<Texture2D<float4>>(root.MomentsTex.index);
     float4 centerMom = momentsTex.Load(p3);
     float histLen = centerMom.z;
-    float relVar = centerMom.w / max(centerMom.x * centerMom.x, 1e-4);
+    float relVar = centerMom.w / max(centerMom.x * centerMom.x, 4e-6);
     bool reblurMode = (root.Reserved0 & 1u) != 0u;
     if (reblurMode)
     {
-        if (root.PassIndex > 0u && root.PassIndex < 3u && histLen >= 28.0 && relVar < 0.00005)
+        float darkGuard = 1.0 - smoothstep(0.01, 0.12, centerMom.x);
+        if (root.PassIndex > 0u && root.PassIndex < 3u && histLen >= 36.0 && relVar < 0.00003 && darkGuard < 0.05)
         {
             dstTex[id.xy] = centerDiff;
             return;
@@ -142,8 +159,8 @@ public void csMain(uint3 id : SV_DispatchThreadID)
         uint frameIdx = (root.Reserved0 >> 8u) & 1023u;
         float lowHistBoost = lerp(2.4, 1.0, saturate((histLen - 1.0) / 7.0));
         float passScale = root.PassIndex == 0u ? 1.0 : rcp(sqrt(float(1u << min(root.PassIndex - 1u, 3u))));
-        float sigmaY = max(0.035, 3.6 * sqrt(max(variance, 1e-6)) * passScale * lowHistBoost);
         float3 centerYCoCg = gi_rgb_to_ycocg(gi_tonemap_rgb(centerDiff.rgb));
+        float sigmaY = max(0.012 + 0.025 * centerYCoCg.x, 3.6 * sqrt(max(variance, 1e-6)) * passScale * lowHistBoost);
 
         float disoccT = 1.0 - saturate((histLen - 1.0) / 14.0);
         float varT = saturate(sqrt(relVar) * 2.5);
@@ -313,20 +330,29 @@ public void csMain(uint3 id : SV_DispatchThreadID)
             return;
         }
 
-        float strength = max(disoccT, varT * 0.75);
+        float darkFactor = 1.0 - smoothstep(0.01, 0.12, centerYCoCg.x);
+        float strength = max(max(disoccT, varT * 0.85), darkFactor * 0.72);
         float blurRadius = root.PassIndex == 1u
-            ? lerp(6.0, 28.0, strength)
-            : (root.PassIndex == 2u ? lerp(3.5, 14.0, strength) : lerp(1.75, 4.5, disoccT));
-        float sigmaScaleY = root.PassIndex == 1u ? 1.0 : (root.PassIndex == 2u ? 0.85 : 1.2);
-        float sigmaScaleC = root.PassIndex == 1u ? 3.0 : (root.PassIndex == 2u ? 2.6 : 3.0);
+            ? lerp(10.0, 32.0, strength)
+            : (root.PassIndex == 2u ? lerp(5.5, 18.0, strength) : lerp(2.5, 6.0, max(disoccT, darkFactor * 0.45)));
+        float sigmaScaleY = root.PassIndex == 1u ? 1.0 : (root.PassIndex == 2u ? 0.85 : 1.15);
+        float sigmaScaleC = root.PassIndex == 1u ? 3.2 : (root.PassIndex == 2u ? 2.8 : 3.0);
+        float sigmaC = max(sigmaY * sigmaScaleC, (0.045 + 0.09 * darkFactor) * passScale);
         float centerW = root.PassIndex == 1u ? 0.20 : (root.PassIndex == 2u ? 0.25 : 0.35);
+        float centerWC = centerW * 0.5;
 
-        float4 accum = centerDiff * centerW;
-        float weightSum = centerW;
+        float accumY = centerYCoCg.x * centerW;
+        float accumA = centerDiff.a * centerW;
+        float weightSumY = centerW;
+        float accumY_c = centerYCoCg.x * centerWC;
+        float2 accumC = centerYCoCg.yz * centerWC;
+
         [unroll]
-        for (uint i = 0u; i < 8u; ++i)
+        for (uint i = 0u; i < 12u; ++i)
         {
-            float2 o = REBLUR_POISSON_8[i];
+            if (root.PassIndex >= 3u && i >= 8u)
+                break;
+            float2 o = root.PassIndex < 3u ? REBLUR_POISSON_12[i] : REBLUR_POISSON_8[min(i, 7u)];
             int2 offset = int2(round(float2(o.x * cosA - o.y * sinA, o.x * sinA + o.y * cosA) * blurRadius));
             if (all(offset == int2(0)))
                 continue;
@@ -350,7 +376,7 @@ public void csMain(uint3 id : SV_DispatchThreadID)
             if (cosG < 0.85)
                 continue;
 
-            float maxTapPlaneErr = max(0.04, 1.5 * meterPerPx * max(length(float2(offset)), 1.0));
+            float maxTapPlaneErr = max(0.025, 0.9 * meterPerPx * max(length(float2(offset)), 1.0));
             float3 tapPos = reconstructEyeRelative(float2(q) + 0.5, tapDepth, view);
             float planeErr = abs(dot(tapPos - centerPos, centerGeomNormal));
             if (planeErr > maxTapPlaneErr)
@@ -363,15 +389,23 @@ public void csMain(uint3 id : SV_DispatchThreadID)
 
             float kW = exp(-1.5 * dot(o, o));
             float nW = pow(saturate(cosG), 16.0);
-            float dW = exp(-relDepth * 40.0);
+            float dW = exp(-relDepth * 55.0);
             float pW = saturate(1.0 - planeErr / maxTapPlaneErr);
-            float lW = exp(-dY / (sigmaY * sigmaScaleY) - dC / (sigmaY * sigmaScaleC));
+            float wGeo = kW * nW * dW * pW;
+            float wY = wGeo * exp(-dY / (sigmaY * sigmaScaleY) - dC / (sigmaY * sigmaScaleC));
+            float wC = wGeo * exp(-dY / (sigmaY * sigmaScaleY * 2.5) - dC / sigmaC);
 
-            float w = kW * nW * dW * pW * lW;
-            accum += tapDiff * w;
-            weightSum += w;
+            accumY += tapYCoCg.x * wY;
+            accumA += tapDiff.a * wY;
+            weightSumY += wY;
+            accumY_c += tapYCoCg.x * wC;
+            accumC += tapYCoCg.yz * wC;
         }
-        dstTex[id.xy] = weightSum > 1e-5 ? accum / weightSum : centerDiff;
+        float finalY = weightSumY > 1e-5 ? (accumY / weightSumY) : centerYCoCg.x;
+        float finalA = weightSumY > 1e-5 ? (accumA / weightSumY) : centerDiff.a;
+        float2 finalCoCg = accumY_c > 1e-6 ? ((accumC / accumY_c) * finalY) : centerYCoCg.yz;
+        float3 finalRgb = min(gi_untonemap_rgb(gi_ycocg_to_rgb(float3(finalY, finalCoCg))), float3(256.0));
+        dstTex[id.xy] = float4(all(isfinite(finalRgb)) ? max(finalRgb, float3(0.0)) : centerDiff.rgb, finalA);
         return;
     }
 

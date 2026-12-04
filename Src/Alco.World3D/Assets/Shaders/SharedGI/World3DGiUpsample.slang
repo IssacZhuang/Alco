@@ -496,7 +496,8 @@ public void csMain(uint3 id : SV_DispatchThreadID)
             {
                 usedHistory = true;
                 float coverage = supported ? (partialFootprint ? max(saturate(1.0 - rejectedWeight), 0.25) : 1.0) : 0.0;
-                float maxSlow = min(32.0, rcp(max(root.TemporalBlendAlpha, 1.0 / 32.0)));
+                float slowAlphaFloor = root.TemporalBlendAlpha < 0.15 ? min(root.TemporalBlendAlpha * 0.5, 1.0 / 32.0) : root.TemporalBlendAlpha;
+                float maxSlow = min(48.0, rcp(max(slowAlphaFloor, 1.0 / 48.0)));
 
                 float fastLen = min(prevMom.histLen + coverage, 6.0);
                 float fastAlpha = max(1.0 / 6.0, rcp(max(fastLen, 1.0)));
@@ -510,14 +511,14 @@ public void csMain(uint3 id : SV_DispatchThreadID)
 
                 float effPrevLen = lerp(min(prevMom.histLen, maxSlow), min(prevMom.histLen, 3.0), changeSignal);
                 float histLen = coverage > 0.0 ? min(effPrevLen + coverage, maxSlow) : max(1.0, effPrevLen);
-                float alphaSlow = max(root.TemporalBlendAlpha, rcp(max(histLen, 1.0)));
+                float alphaSlow = max(lerp(slowAlphaFloor, root.TemporalBlendAlpha, changeSignal), rcp(max(histLen, 1.0)));
 
                 float3 currRgb = s.diffuse.rgb;
                 if (histLen >= 4.0 && changeSignal < 0.25)
                 {
                     float slowL = gi_luma(h.diffuse.rgb);
                     float currL = gi_luma(currRgb);
-                    float maxAllowedL = max(slowL * 3.5 + 0.25, 0.6);
+                    float maxAllowedL = max(slowL * 5.0 + 0.08, 0.15);
                     if (currL > maxAllowedL)
                         currRgb *= maxAllowedL / currL;
                 }
@@ -532,9 +533,11 @@ public void csMain(uint3 id : SV_DispatchThreadID)
                 float tempVar = max(0.0, outM2 - outM1 * outM1);
                 outHistLen = histLen;
                 float lowHist = saturate(1.0 - (histLen - 1.0) / 5.0);
+                float chromaVarFloor = max(preMoments.z, 0.0) * 1.25;
+                float steadyVar = max(tempVar, chromaVarFloor);
                 float spatialVarEst = max(s.variance, preSpatialVar);
-                outVar = lerp(tempVar, max(spatialVarEst, tempVar), lowHist);
-                outVar = max(outVar, rawVarFloor * lowHist);
+                outVar = lerp(steadyVar, max(spatialVarEst, steadyVar), lowHist);
+                outVar = max(outVar, rawVarFloor * max(lowHist, 0.15));
             }
         }
         else if (gi_try_sample_history_with_moments(prev, root.PrevMomentsTex, pixel, size, logDepth, normal, true, partialFootprint ? 2u : 3u, h, prevMom))

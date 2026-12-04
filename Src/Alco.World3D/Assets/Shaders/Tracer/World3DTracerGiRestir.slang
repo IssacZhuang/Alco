@@ -285,7 +285,7 @@ public void csMain(uint3 id : SV_DispatchThreadID)
                     tracer_reservoir_unpack_meta(prevRes.PackedMeta, prevM, prevSkyVis, prevIsSky, prevValid);
                     uint maxTemporalM = root.TemporalBlendSpeed >= 30.0
                         ? 0u
-                        : clamp(uint(round(36.0 / max(root.TemporalBlendSpeed, 0.5))), 1u, 16u);
+                        : clamp(uint(round(18.0 / max(root.TemporalBlendSpeed, 0.5))), 1u, 6u);
                     if (prevValid && prevM > 0u && maxTemporalM > 0u)
                     {
                         uint clampedPrevM = min(prevM, maxTemporalM);
@@ -405,7 +405,7 @@ public void csMain(uint3 id : SV_DispatchThreadID)
     float angle = (bn.x + frac(float(frameIdx & 255u) * 0.6180339887)) * 6.2831853;
     float cosA = cos(angle);
     float sinA = sin(angle);
-    float radius = sharedFrame.HalfResMode != 0u ? 5.5 : 10.0;
+    float radius = (sharedFrame.HalfResMode != 0u ? 6.5 : 12.0) * lerp(0.65, 1.25, bn.y);
     float viewDist = max(length(eyeRelPos), 1.0);
     float maxPlaneErr = max(0.03, viewDist * 0.012);
     bool hasTlas = (tf.Flags & TRACER_RADCACHE_FLAG_HAS_TLAS) != 0u;
@@ -514,8 +514,7 @@ public void csMain(uint3 id : SV_DispatchThreadID)
 
     if (tapCount >= 2u)
     {
-        uint maxIdx = 0u;
-        float maxLum = -1.0;
+        float tapLums[4] = { 0.0, 0.0, 0.0, 0.0 };
         float totalLumW = 0.0;
         float totalW = 0.0;
         [unroll]
@@ -524,22 +523,24 @@ public void csMain(uint3 id : SV_DispatchThreadID)
             if (ti >= tapCount)
                 break;
             float lum = gi_luma(tapRgb[ti]);
+            tapLums[ti] = lum;
             totalLumW += lum * tapWeights[ti];
             totalW += tapWeights[ti];
-            if (lum > maxLum)
-            {
-                maxLum = lum;
-                maxIdx = ti;
-            }
         }
-        float otherW = max(totalW - tapWeights[maxIdx], 1e-5);
-        float otherMeanLum = max(0.0, (totalLumW - maxLum * tapWeights[maxIdx]) / otherW);
-        float knee = max(6.0 * otherMeanLum, 1.5);
-        if (maxLum > knee)
+        [unroll]
+        for (uint ti = 0u; ti < 4u; ++ti)
         {
-            float excess = maxLum - knee;
-            float compressed = knee + excess / (1.0 + excess / knee);
-            tapRgb[maxIdx] *= compressed / maxLum;
+            if (ti >= tapCount)
+                break;
+            float otherW = max(totalW - tapWeights[ti], 1e-5);
+            float otherMeanLum = max(0.0, (totalLumW - tapLums[ti] * tapWeights[ti]) / otherW);
+            float knee = max(6.0 * otherMeanLum, 1.5);
+            if (tapLums[ti] > knee)
+            {
+                float excess = tapLums[ti] - knee;
+                float compressed = knee + excess / (1.0 + excess / knee);
+                tapRgb[ti] *= compressed / tapLums[ti];
+            }
         }
     }
 
@@ -583,7 +584,7 @@ public void csMain(uint3 id : SV_DispatchThreadID)
     float varL = weightSum > 0.0 ? max(0.0, lumaSqSum / weightSum - meanL * meanL) : 0.0;
     float rgbVar = max(varL, varRad.r * 0.35 + varRad.g * 0.45 + varRad.b * 0.20);
     float speedAtten = saturate((24.0 - root.TemporalBlendSpeed) / 12.0);
-    float diffuseNoise = saturate(rgbVar / max(meanL * meanL, 2.5e-5)) * speedAtten;
+    float diffuseNoise = saturate(rgbVar / max(meanL * meanL, 1e-6)) * speedAtten;
 
     float3 material = gpu_texture<Texture2D<float4>>(root.MaterialTex.index).Load(fullCoord).xyz;
     float3 rawReflDir = reflect(-viewDir, shadingNormal);
