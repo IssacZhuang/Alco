@@ -75,7 +75,7 @@ public void csMain(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex)
     uint cellFlags = inBounds ? gpu_texture<Texture2D<uint>>(root.CellFlagsTex.index).Load(int3(id.xy, 0)) : WORLD3D_GI_CELL_SKY;
     bool isSky = (cellFlags & WORLD3D_GI_CELL_SKY) != 0u;
     bool isLegacy = !isSky && (cellFlags & WORLD3D_GI_CELL_FALLBACK_DIRECT) != 0u;
-    uint maxRays = max(2u, min(root.MaxRaysPerCell, 8u));
+    uint maxRays = max(1u, min(root.MaxRaysPerCell, 8u));
     uint lobeCount = (!isSky && !isLegacy) ? min(maxRays, gi_decode_lobe_count(cellFlags, maxRays)) : 0u;
     uint cellIdx = id.y * traceSize.x + id.x;
 

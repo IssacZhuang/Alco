@@ -125,6 +125,8 @@ internal sealed class Game : GameEngine
                 scene.Tracer.Gi.SsrtgiEnabled = ssrtgiEnabled;
                 scene.Tracer.Gi.SsrtgiOnly = ssrtgiOnly;
             }
+            if (options.RestirGiEnabled is bool restirGiEnabled)
+                scene.Tracer.Gi.RestirGiEnabled = restirGiEnabled;
             if (options.SsrtgiReference)
             {
                 scene.RasterGi.SsrtgiReference = true;
@@ -236,7 +238,7 @@ internal sealed class Game : GameEngine
                 string tracerMode = !tracerScreen ? "off" : tracerGi.SsrtgiOnly ? "only" : "hybrid";
                 int tracerDirs = !tracerGi.Enabled ? 0 : tracerGi.SsrtgiReference ? 8 : Math.Clamp(tracerGi.SsrtgiRaysPerReceiver, 2, 8);
                 return FormattableString.Invariant(
-                    $"giEnabled={tracerGi.Enabled}, giTrace={(tracerGi.HalfResolutionTrace ? "half" : "full")}, ssrtgi={tracerMode}, ssrtgiDirs={tracerDirs}, ssrtgiRange={tracerGi.SsrtgiMaxDistanceMeters:G}m, radCache={tracerGi.RadianceCacheEnabled}, secBounce={tracerGi.RadianceCacheSecondaryBounce}, giDebug={_scene.LightingDebugView}");
+                    $"giEnabled={tracerGi.Enabled}, giTrace={(tracerGi.HalfResolutionTrace ? "half" : "full")}, ssrtgi={tracerMode}, restirGi={tracerGi.RestirGiEnabled}, ssrtgiDirs={tracerDirs}, ssrtgiRange={tracerGi.SsrtgiMaxDistanceMeters:G}m, radCache={tracerGi.RadianceCacheEnabled}, secBounce={tracerGi.RadianceCacheSecondaryBounce}, giDebug={_scene.LightingDebugView}");
             }
 
             World3DRasterGiSettings gi = _scene.RasterGi;
@@ -834,6 +836,11 @@ internal sealed class Game : GameEngine
 
         bool bvhEnabled = enabled && !gi.SsrtgiOnly;
         ImGui.BeginDisabled(!bvhEnabled);
+        bool restirGi = gi.RestirGiEnabled;
+        ImGui.BeginDisabled(gi.SsrtgiEnabled);
+        if (ImGui.Checkbox("ReSTIR GI", ref restirGi))
+            gi.RestirGiEnabled = restirGi;
+        ImGui.EndDisabled();
         float maxTraceDist = gi.MaxTraceDistanceMeters;
         int maxPointLights = gi.MaxPointLights;
         bool radCache = gi.RadianceCacheEnabled;
@@ -1551,6 +1558,7 @@ internal sealed class Game : GameEngine
         name.StartsWith("World3D.PointShadows.", StringComparison.Ordinal) ||
         name.StartsWith("World3D.Gi.", StringComparison.Ordinal) ||
         name.StartsWith("World3D.BentCones.", StringComparison.Ordinal) ||
+        name.StartsWith("World3D.VolLight.", StringComparison.Ordinal) ||
         name.StartsWith("World3D.TracerGi.", StringComparison.Ordinal) ||
         name.StartsWith("World3D.Tracer.", StringComparison.Ordinal);
 

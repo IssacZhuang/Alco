@@ -104,8 +104,9 @@ public void csMain(uint3 id : SV_DispatchThreadID)
         variance = vWeight > 1e-4 ? vSum / vWeight : variance;
     }
 
-    float passScale = rcp(float(1u << min(root.PassIndex, 2u)));
-    float sigmaL = max(0.035, 3.5 * sqrt(max(variance, 1e-6)) * passScale);
+    float lowHistBoost = lerp(2.2, 1.0, saturate((histLen - 1.0) / 7.0));
+    float passScale = rcp(sqrt(float(1u << min(root.PassIndex, 3u))));
+    float sigmaL = max(0.04, 4.0 * sqrt(max(variance, 1e-6)) * passScale * lowHistBoost);
     float centerLum = gi_tonemap_luma(gi_luma(centerDiff.rgb));
 
     int step = max(1, int(root.StepSize));

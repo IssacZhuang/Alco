@@ -86,7 +86,10 @@ public sealed class World3DTracerGiSettings
     public bool Enabled { get; set; } = true;
 
     /// <summary>Gets or sets whether nearby diffuse rays trace screen space before falling back to BVH rays.</summary>
-    public bool SsrtgiEnabled { get; set; } = true;
+    public bool SsrtgiEnabled { get; set; }
+
+    /// <summary>Gets or sets whether Screen-Space ReSTIR GI spatiotemporal reservoir reuse is enabled in direct BVH GI mode.</summary>
+    public bool RestirGiEnabled { get; set; } = true;
 
     /// <summary>Gets or sets whether SSRTGI runs without BVH fallback or radiance caching.</summary>
     public bool SsrtgiOnly { get; set; }
@@ -98,10 +101,10 @@ public sealed class World3DTracerGiSettings
     public bool SsrtgiWorkDiagnostics { get; set; }
 
     /// <summary>Gets or sets the maximum screen-space ray length in meters, clamped to [0.05, 32].</summary>
-    public float SsrtgiMaxDistanceMeters { get; set; } = 32f;
+    public float SsrtgiMaxDistanceMeters { get; set; } = 8f;
 
     /// <summary>Gets or sets the base SSRTGI diffuse rays per receiver (2, 4, or 8).</summary>
-    public int SsrtgiRaysPerReceiver { get; set; } = 4;
+    public int SsrtgiRaysPerReceiver { get; set; } = 2;
 
     /// <summary>Gets or sets whether SSRTGI reduces flat converged cells from 4 rays down to 2 rays per trace cell.</summary>
     public bool SsrtgiAdaptiveRayBudget { get; set; } = true;
@@ -137,13 +140,13 @@ public sealed class World3DTracerGiSettings
     public float IndirectSpecularIntensity { get; set; } = 1.0f;
 
     /// <summary>Gets or sets the base GI temporal convergence rate (1/s).</summary>
-    public float TemporalBlendSpeed { get; set; } = 8.0f;
+    public float TemporalBlendSpeed { get; set; } = 3.0f;
 
     /// <summary>Gets or sets the maximum world-space GI ray trace distance in meters.</summary>
-    public float MaxTraceDistanceMeters { get; set; } = 256f;
+    public float MaxTraceDistanceMeters { get; set; } = 64f;
 
     /// <summary>Gets or sets whether non-opaque alpha-masked triangles evaluate cutout alpha along GI rays.</summary>
-    public bool EnableAlphaMask { get; set; } = true;
+    public bool EnableAlphaMask { get; set; }
 
     /// <summary>Gets or sets the maximum number of point lights evaluated on BVH GI hit surfaces.</summary>
     public int MaxPointLights { get; set; } = 64;

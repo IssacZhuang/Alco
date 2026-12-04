@@ -349,6 +349,13 @@ public float2 gi_diffuse_screen_phase(uint2 cell, uint frameIndex, float2 noise)
 [ForceInline]
 public float3 gi_sample_diffuse_pair(uint i, uint count, float2 phase, float3 normal, float3 tangent, float3 bitangent)
 {
+    if (count <= 1u)
+    {
+        float radiusSq = saturate(phase.y);
+        float phi = phase.x * 6.2831853;
+        float2 disk = float2(cos(phi), sin(phi)) * sqrt(radiusSq);
+        return tangent * disk.x + bitangent * disk.y + normal * sqrt(max(0.0, 1.0 - radiusSq));
+    }
     uint pair = i >> 1u;
     float offset = (pair & 1u) == 0u ? phase.y : 1.0 - phase.y;
     float radiusSq = (float(pair) + offset) * (2.0 / float(count));

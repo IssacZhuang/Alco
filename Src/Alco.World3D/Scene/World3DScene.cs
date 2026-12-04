@@ -166,6 +166,7 @@ public sealed partial class World3DScene : IDisposable
     public void InvalidateTracerGi()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        ReconcileFrame();
         _tracerLighting?.InvalidateGi();
     }
 

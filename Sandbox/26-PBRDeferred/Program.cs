@@ -93,7 +93,7 @@ internal sealed record SandboxOptions
     public const string Usage = "26-PBRDeferred [--backend=Auto] [--pipeline=raster|tracer|auto] [--interior | --procedural | --motion-demo | --large-world] " +
         "[--large-world-offset=X,Y,Z] [--streaming-radius=N] " +
         "[--asset-root=<parent of Bistro>] [--require-bistro] [--bistro-legacy-metallic] [--software-bc] " +
-        "[--no-gi] [--gi-trace=full|half] [--ssrtgi=off|hybrid|only] [--ssrtgi-reference] [--ssrtgi-range=M] [--ssrtgi-work] " +
+        "[--no-gi] [--gi-trace=full|half] [--ssrtgi=off|hybrid|only] [--restir-gi=on|off] [--ssrtgi-reference] [--ssrtgi-range=M] [--ssrtgi-work] " +
         "[--no-clouds] [--no-vollight] [--no-ssr] [--no-forward] [--no-auto-exposure] [--rsm=on|off] " +
         "[--gi-debug=<view|0..15>] [--bootstrap-gi] [--fly-stress] [--point-lights | --no-point-lights] [--gpu-timings | --no-gpu-timings] " +
         "[--pos=x,y,z] [--look=x,y,z] [--size=1280x720] [--headless] [--frames=N] [--warmup-frames=N] [--capture=<path.png>]\n" +
@@ -140,6 +140,8 @@ internal sealed record SandboxOptions
     public bool? HalfResolutionTrace { get; private init; }
     /// <summary>Gets the screen-space GI mode override, or null to use the engine default.</summary>
     public SsrtgiMode? Ssrtgi { get; private init; }
+    /// <summary>Gets an explicit Screen-Space ReSTIR GI override for Tracer direct mode, or null for the default.</summary>
+    public bool? RestirGiEnabled { get; private init; }
     /// <summary>Gets whether to request the eight-direction screen trace.</summary>
     public bool SsrtgiReference { get; private init; }
     /// <summary>Gets whether to collect and report final-frame RasterGI trace work.</summary>
@@ -247,6 +249,12 @@ internal sealed record SandboxOptions
                 case "--ssrtgi" when value.Equals("off", StringComparison.OrdinalIgnoreCase): options = options with { Ssrtgi = SsrtgiMode.Off }; break;
                 case "--ssrtgi" when value.Equals("hybrid", StringComparison.OrdinalIgnoreCase): options = options with { Ssrtgi = SsrtgiMode.Hybrid }; break;
                 case "--ssrtgi" when value.Equals("only", StringComparison.OrdinalIgnoreCase): options = options with { Ssrtgi = SsrtgiMode.Only }; break;
+                case "--restir-gi" when value.Equals("on", StringComparison.OrdinalIgnoreCase) || value.Equals("true", StringComparison.OrdinalIgnoreCase):
+                    options = options with { RestirGiEnabled = true };
+                    break;
+                case "--restir-gi" when value.Equals("off", StringComparison.OrdinalIgnoreCase) || value.Equals("false", StringComparison.OrdinalIgnoreCase):
+                    options = options with { RestirGiEnabled = false };
+                    break;
                 case "--ssrtgi-reference" when equals < 0: options = options with { SsrtgiReference = true }; break;
                 case "--ssrtgi-work" when equals < 0: options = options with { SsrtgiWork = true }; break;
                 case "--ssrtgi-range" when float.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out float range) &&

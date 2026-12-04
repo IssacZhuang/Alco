@@ -57,7 +57,7 @@ public void csMain(uint3 id : SV_DispatchThreadID)
     float3 geomNormal = decodeGeometryNormal(float2(normalSample.a, geomY));
     float2 bn = gpu_texture<Texture2D<float4>>(frame.BlueNoiseTex.index).Load(int3(int2(id.xy & 63u), 0)).xy;
 
-    uint maxRays = max(2u, min(root.MaxRaysPerCell, 8u));
+    uint maxRays = max(1u, min(root.MaxRaysPerCell, 8u));
     uint lobeCount = min(maxRays, gi_decode_lobe_count(cellFlags, maxRays));
     float2 screenPhase = gi_diffuse_screen_phase(id.xy, frameIdx, bn);
     uint baseSlot = (id.y * traceSize.x + id.x) * maxRays;

@@ -142,7 +142,8 @@ public sealed partial class World3DScene
             RasterGi.IndirectDiffuseIntensity,
             RasterGi.IndirectSpecularIntensity,
             RasterGi.TemporalBlendSpeed,
-            forceHistoryReset);
+            forceHistoryReset,
+            RasterGi.SsrtgiEnabled);
 
         private void MarkRasterGiSpatialDirty(World3DInstanceSpatialGpu spatial)
         {

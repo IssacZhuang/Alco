@@ -61,9 +61,9 @@ public bool world3d_tracer_alpha_mask_passes(GPUBufferView directory, uint packe
     uint i0 = world3d_load_index(indices, primitiveIndex * 3u + 0u);
     uint i1 = world3d_load_index(indices, primitiveIndex * 3u + 1u);
     uint i2 = world3d_load_index(indices, primitiveIndex * 3u + 2u);
-    float2 uv0 = world3d_load_vertex(vertices, i0).UV;
-    float2 uv1 = world3d_load_vertex(vertices, i1).UV;
-    float2 uv2 = world3d_load_vertex(vertices, i2).UV;
+    float2 uv0 = gpu_load<float2>(gpu_offset_bytes(vertices, i0 * 48u + 24u), 0u);
+    float2 uv1 = gpu_load<float2>(gpu_offset_bytes(vertices, i1 * 48u + 24u), 0u);
+    float2 uv2 = gpu_load<float2>(gpu_offset_bytes(vertices, i2 * 48u + 24u), 0u);
 
     float w0 = 1.0 - bary.x - bary.y;
     float2 uv = uv0 * w0 + uv1 * bary.x + uv2 * bary.y;
@@ -177,18 +177,41 @@ public float world3d_tracer_trace_sun_visibility_fast(
     ray.TMin = tMin;
     ray.TMax = tMax;
 
+    uint rayFlags = RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | (testAlphaMask ? RAY_FLAG_NONE : RAY_FLAG_FORCE_OPAQUE);
     RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
-    q.TraceRayInline(gpu_ray_query_scene, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, rayMask, ray);
+    q.TraceRayInline(gpu_ray_query_scene, rayFlags, rayMask, ray);
     while (q.Proceed())
     {
-        if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE)
+        if (testAlphaMask && q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE)
         {
-            if (!testAlphaMask || world3d_tracer_alpha_mask_passes(
+            if (world3d_tracer_alpha_mask_passes(
                     directory, q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics()))
             {
                 q.CommitNonOpaqueTriangleHit();
             }
         }
+    }
+
+    return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? 0.0 : 1.0;
+}
+
+public float world3d_tracer_trace_sun_visibility_opaque(
+    float3 origin,
+    float3 dir,
+    float tMin,
+    float tMax,
+    uint rayMask)
+{
+    RayDesc ray;
+    ray.Origin = origin;
+    ray.Direction = dir;
+    ray.TMin = tMin;
+    ray.TMax = tMax;
+
+    RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE> q;
+    q.TraceRayInline(gpu_ray_query_scene, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE, rayMask, ray);
+    while (q.Proceed())
+    {
     }
 
     return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? 0.0 : 1.0;
@@ -228,13 +251,14 @@ public bool world3d_tracer_trace_closest_gi(
     ray.TMin = tMin;
     ray.TMax = tMax;
 
+    uint rayFlags = testAlphaMask ? RAY_FLAG_NONE : RAY_FLAG_FORCE_OPAQUE;
     RayQuery<RAY_FLAG_NONE> q;
-    q.TraceRayInline(gpu_ray_query_scene, RAY_FLAG_NONE, TRACER_MASK_GI, ray);
+    q.TraceRayInline(gpu_ray_query_scene, rayFlags, TRACER_MASK_GI, ray);
     while (q.Proceed())
     {
-        if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE)
+        if (testAlphaMask && q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE)
         {
-            if (!testAlphaMask || world3d_tracer_alpha_mask_passes(
+            if (world3d_tracer_alpha_mask_passes(
                     directory, q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics()))
             {
                 q.CommitNonOpaqueTriangleHit();
@@ -263,7 +287,6 @@ public bool world3d_tracer_trace_closest_gi(
     float3 geomN = -dir;
     float3 shadingN = geomN;
     float2 uv = float2(0.0);
-    float mip = 0.0;
 
     GPUBufferView vertices;
     GPUBufferView indices;
@@ -272,17 +295,23 @@ public bool world3d_tracer_trace_closest_gi(
         uint i0 = world3d_load_index(indices, primitiveIndex * 3u + 0u);
         uint i1 = world3d_load_index(indices, primitiveIndex * 3u + 1u);
         uint i2 = world3d_load_index(indices, primitiveIndex * 3u + 2u);
-        World3DVertexGpu v0 = world3d_load_vertex(vertices, i0);
-        World3DVertexGpu v1 = world3d_load_vertex(vertices, i1);
-        World3DVertexGpu v2 = world3d_load_vertex(vertices, i2);
+        float4 va0 = gpu_load<float4>(gpu_offset_bytes(vertices, i0 * 48u), 0u);
+        float4 vb0 = gpu_load<float4>(gpu_offset_bytes(vertices, i0 * 48u + 16u), 0u);
+        float4 va1 = gpu_load<float4>(gpu_offset_bytes(vertices, i1 * 48u), 0u);
+        float4 vb1 = gpu_load<float4>(gpu_offset_bytes(vertices, i1 * 48u + 16u), 0u);
+        float4 va2 = gpu_load<float4>(gpu_offset_bytes(vertices, i2 * 48u), 0u);
+        float4 vb2 = gpu_load<float4>(gpu_offset_bytes(vertices, i2 * 48u + 16u), 0u);
 
         float3x3 linear = (float3x3)instance.Spatial.ObjectToCell;
         bool mirrored;
-        float3 localShading = v0.Normal * w0 + v1.Normal * bary.x + v2.Normal * bary.y;
+        float3 v0Normal = float3(va0.w, vb0.x, vb0.y);
+        float3 v1Normal = float3(va1.w, vb1.x, vb1.y);
+        float3 v2Normal = float3(va2.w, vb2.x, vb2.y);
+        float3 localShading = v0Normal * w0 + v1Normal * bary.x + v2Normal * bary.y;
         shadingN = world3d_tracer_transform_normal(localShading, linear, mirrored);
 
-        float3 e1W = mul(v1.Position - v0.Position, linear);
-        float3 e2W = mul(v2.Position - v0.Position, linear);
+        float3 e1W = mul(va1.xyz - va0.xyz, linear);
+        float3 e2W = mul(va2.xyz - va0.xyz, linear);
         float3 rawCross = cross(e1W, e2W);
         float triArea2 = length(rawCross);
         if (triArea2 > 1e-12)
@@ -290,21 +319,7 @@ public bool world3d_tracer_trace_closest_gi(
         else
             geomN = shadingN;
 
-        uv = v0.UV * w0 + v1.UV * bary.x + v2.UV * bary.y;
-
-        if (material.BaseColorTexture.index != 0xffffffffu && material.Sampler.index != 0xffffffffu)
-        {
-            float2 dUV1 = v1.UV - v0.UV;
-            float2 dUV2 = v2.UV - v0.UV;
-            float uvArea2 = abs(dUV1.x * dUV2.y - dUV1.y * dUV2.x);
-            Texture2D<float4> baseTex = gpu_texture<Texture2D<float4>>(gpu_nonuniform_index(material.BaseColorTexture.index));
-            uint texW = 1u;
-            uint texH = 1u;
-            baseTex.GetDimensions(texW, texH);
-            float coneRadius = max(hitT * coneSpreadAngle, 0.001);
-            float texelDensity = sqrt(max(uvArea2, 1e-10) * float(max(texW * texH, 1u)) / max(triArea2, 1e-8));
-            mip = clamp(log2(max(coneRadius * texelDensity / max(abs(dot(dir, geomN)), 0.15), 1.0)), 0.0, 8.0);
-        }
+        uv = vb0.zw * w0 + vb1.zw * bary.x + vb2.zw * bary.y;
     }
 
     bool doubleSided = (material.Flags & WORLD3D_MATERIAL_DOUBLE_SIDED) != 0u;
@@ -334,6 +349,9 @@ public bool world3d_tracer_trace_closest_gi(
     hit.ShadingNormal = shadingN;
     hit.Flags = material.Flags;
 
+    float cosHit = max(abs(dot(dir, geomN)), 0.2);
+    float mip = clamp(log2(max(hitT * coneSpreadAngle * 64.0 / cosHit, 1.0)), 1.0, 7.0);
+
     float3 baseColor = material.BaseColor.rgb;
     float2 mr = material.MetallicRoughness;
     float3 emissive = material.EmissiveAlphaCutoff.rgb;
@@ -345,12 +363,7 @@ public bool world3d_tracer_trace_closest_gi(
             Texture2D<float4> tex = gpu_texture<Texture2D<float4>>(gpu_nonuniform_index(material.BaseColorTexture.index));
             baseColor *= tex.SampleLevel(samp, uv, mip).rgb;
         }
-        if (material.MetallicRoughnessTexture.index != 0xffffffffu)
-        {
-            Texture2D<float4> tex = gpu_texture<Texture2D<float4>>(gpu_nonuniform_index(material.MetallicRoughnessTexture.index));
-            mr *= tex.SampleLevel(samp, uv, mip).bg;
-        }
-        if (material.EmissiveTexture.index != 0xffffffffu)
+        if (material.EmissiveTexture.index != 0xffffffffu && any(material.EmissiveAlphaCutoff.rgb > 1e-6))
         {
             Texture2D<float4> tex = gpu_texture<Texture2D<float4>>(gpu_nonuniform_index(material.EmissiveTexture.index));
             emissive *= tex.SampleLevel(samp, uv, mip).rgb;

@@ -512,6 +512,156 @@ public sealed class TestTracerPhase2
         h.SubmitFrame(output, cam2);
     }
 
+    /// <summary>Verifies half-resolution ReSTIR GI achieves low spatial variance without leaking across a thin dividing wall.</summary>
+    [TestCase(GraphicsBackend.Vulkan)]
+    [TestCase(GraphicsBackend.Dx12)]
+    public void TracerGi_DirectRestir_HalfRes_LowVariance_AndThinWallNoLeak(GraphicsBackend backend)
+    {
+        using TracerHarness h = CreateRayQueryHarnessOrIgnore(backend);
+        World3DScene scene = h.Scene;
+        ConfigureBaselineScene(scene);
+        scene.Lighting = DarkLighting();
+        scene.LightingDebugView = World3DLightingDebugView.GiDiffuse;
+        scene.Tracer.Gi.HalfResolutionTrace = true;
+        scene.Tracer.Gi.SsrtgiEnabled = false;
+        scene.Tracer.Gi.RestirGiEnabled = true;
+        scene.Tracer.Gi.RadianceCacheEnabled = false;
+        scene.Tracer.Gi.IndirectDiffuseIntensity = 4.0f;
+        scene.Tracer.Gi.TemporalBlendSpeed = 4.0f;
+
+        Assert.That(scene.TryAttachSector(out WorldSectorHandle sector), Is.True);
+        Assert.That(scene.TryRegisterMaterial(new World3DMaterialDesc
+        {
+            BaseColor = new Vector4(0.8f, 0.8f, 0.8f, 1f),
+            Roughness = 0.9f,
+        }, out WorldMaterialHandle matteMat), Is.True);
+        Assert.That(scene.TryRegisterMaterial(new World3DMaterialDesc
+        {
+            BaseColor = Vector4.Zero,
+            Emissive = new Vector3(60f, 60f, 60f),
+            Roughness = 1.0f,
+        }, out WorldMaterialHandle emitMat), Is.True);
+
+        WorldGeometryHandle box = UploadBoxGeometry(scene);
+        Assert.That(scene.TryAddInstance(new World3DInstanceDesc(sector, box, matteMat, TransformAt(0, 0, -0.5, 6f, 6f, 0.5f)), out _), Is.True);
+        Assert.That(scene.TryAddInstance(new World3DInstanceDesc(sector, box, matteMat, TransformAt(0, 0, 4.5, 6f, 6f, 0.5f)), out _), Is.True);
+        Assert.That(scene.TryAddInstance(new World3DInstanceDesc(sector, box, matteMat, TransformAt(-4.5, 0, 2, 0.5f, 5f, 2.5f)), out _), Is.True);
+        Assert.That(scene.TryAddInstance(new World3DInstanceDesc(sector, box, matteMat, TransformAt(0, -4.5, 2, 5f, 0.5f, 2.5f)), out _), Is.True);
+        Assert.That(scene.TryAddInstance(new World3DInstanceDesc(sector, box, matteMat, TransformAt(0, 4.5, 2, 5f, 0.5f, 2.5f)), out _), Is.True);
+
+        World3DInstanceDesc baffleDesc = new(sector, box, matteMat, TransformAt(4.0, 0, 2, 0.05f, 4.5f, 2.5f));
+        Assert.That(scene.TryAddInstance(in baffleDesc, out WorldInstanceHandle baffleInst), Is.True);
+        Assert.That(scene.TryAddInstance(new World3DInstanceDesc(sector, box, emitMat, TransformAt(6.0, 0, 2, 0.5f, 6f, 3.5f)), out _), Is.True);
+
+        using Texture output = h.CreateOutput(128, 128);
+        World3DCamera cam = LookAt(new Vector3(-1.5f, 0f, 2.2f), new Vector3(2.5f, 0f, 0.2f));
+
+        for (int i = 0; i < 10; ++i)
+            h.SubmitFrame(output, cam);
+        double closedLuma = AverageRegionLuma(ReadPixels(h.System, output, 128), 128, 28, 100, 60, 110);
+
+        Assert.That(scene.TryUpdateInstance(baffleInst, baffleDesc with { Transform = TransformAt(200, 0, 2, 0.05f, 4.5f, 2.5f) }), Is.True);
+        for (int i = 0; i < 16; ++i)
+            h.SubmitFrame(output, cam);
+        byte[] openPixels = ReadPixels(h.System, output, 128);
+        ComputeRegionStats(openPixels, 128, 36, 92, 76, 112, out double openMean, out double openStdDev);
+        double relStdDev = openStdDev / Math.Max(openMean, 1.0);
+
+        TestContext.WriteLine($"[{backend}] ReSTIR HalfRes Closed={closedLuma:F2}, OpenMean={openMean:F2}, OpenStdDev={openStdDev:F2} (rel={relStdDev:F3})");
+        Assert.That(closedLuma, Is.LessThan(2.5), "ReSTIR spatial reuse must validate visibility across thin dividing walls.");
+        Assert.That(openMean, Is.GreaterThan(65.0), "Half-res ReSTIR GI must converge to bright open bounce.");
+        Assert.That(relStdDev, Is.LessThan(0.25), "Half-res ReSTIR GI + SVGF must keep interior floor variance low.");
+    }
+
+    /// <summary>Verifies active radiance cache slots still hit after neighboring idle slots expire via LRU eviction.</summary>
+    [TestCase(GraphicsBackend.Vulkan)]
+    [TestCase(GraphicsBackend.Dx12)]
+    public void TracerGi_RadianceCache_SurvivesLruTombstoneEviction(GraphicsBackend backend)
+    {
+        using TracerHarness h = CreateRayQueryHarnessOrIgnore(backend);
+        World3DScene scene = h.Scene;
+        ConfigureBaselineScene(scene);
+        scene.Lighting = scene.Lighting with
+        {
+            DirectionToSun = Vector3.Normalize(new Vector3(0.2f, 0f, 0.98f)),
+            SunIntensity = 20f,
+            AmbientFloor = 0f,
+        };
+        scene.LightingDebugView = World3DLightingDebugView.GiDiffuse;
+        scene.Tracer.Gi.HalfResolutionTrace = false;
+        scene.Tracer.Gi.SsrtgiEnabled = false;
+        scene.Tracer.Gi.RestirGiEnabled = true;
+        scene.Tracer.Gi.IndirectDiffuseIntensity = 4.0f;
+        scene.Tracer.Gi.RadianceCacheEnabled = true;
+        scene.Tracer.Gi.RadianceCacheSecondaryBounce = true;
+        scene.Tracer.Gi.RadianceCacheMaxIdleFrames = 3;
+        scene.Tracer.Gi.RadianceCacheCollectCounters = true;
+
+        Assert.That(scene.TryAttachSector(out WorldSectorHandle sector), Is.True);
+        Assert.That(scene.TryRegisterMaterial(new World3DMaterialDesc
+        {
+            BaseColor = new Vector4(0.8f, 0.8f, 0.8f, 1f),
+            Roughness = 0.9f,
+        }, out WorldMaterialHandle mat), Is.True);
+
+        WorldGeometryHandle box = UploadBoxGeometry(scene);
+        // Zone A around x = -20 and Zone B around x = +12.
+        Assert.That(scene.TryAddInstance(new World3DInstanceDesc(sector, box, mat, TransformAt(-20, 0, -0.5, 6f, 6f, 0.5f)), out _), Is.True);
+        Assert.That(scene.TryAddInstance(new World3DInstanceDesc(sector, box, mat, TransformAt(-23, 0, 2.0, 0.5f, 6f, 2.5f)), out _), Is.True);
+        Assert.That(scene.TryAddInstance(new World3DInstanceDesc(sector, box, mat, TransformAt(12, 0, -0.5, 6f, 6f, 0.5f)), out _), Is.True);
+        Assert.That(scene.TryAddInstance(new World3DInstanceDesc(sector, box, mat, TransformAt(15, 0, 2.0, 0.5f, 6f, 2.5f)), out _), Is.True);
+
+        using Texture output = h.CreateOutput(64, 64);
+        World3DCamera camA = LookAt(new Vector3(-15f, 0f, 2.0f), new Vector3(-21f, 0f, 0.5f));
+        World3DCamera camB = LookAt(new Vector3(7f, 0f, 2.0f), new Vector3(13f, 0f, 0.5f));
+
+        for (int i = 0; i < 6; ++i)
+            h.SubmitFrame(output, camA);
+        for (int i = 0; i < 2; ++i)
+            h.SubmitFrame(output, camB);
+        double initialBLuma = AverageRegionLuma(ReadPixels(h.System, output, 64), 64, 16, 48, 24, 56);
+
+        uint evictedTotal = 0;
+        uint hitsDuringRetention = 0;
+        for (int i = 0; i < 10; ++i)
+        {
+            h.SubmitFrame(output, camB);
+            Assert.That(scene.TryReadTracerRadianceCacheCounters(out World3DTracerRadianceCacheCounters c), Is.True);
+            evictedTotal += c.EvictedThisFrame;
+            if (i >= 5)
+                hitsDuringRetention += c.LookupHits;
+        }
+        Assert.That(scene.TryReadTracerRadianceCacheCounters(out World3DTracerRadianceCacheCounters finalCounters), Is.True);
+        double retainedBLuma = AverageRegionLuma(ReadPixels(h.System, output, 64), 64, 16, 48, 24, 56);
+
+        TestContext.WriteLine($"[{backend}] EvictedTotal={evictedTotal}, ActiveAfter={finalCounters.ActiveSlots}, HitsAfterEvict={hitsDuringRetention}, InitBLuma={initialBLuma:F2}, RetainedBLuma={retainedBLuma:F2}");
+        Assert.That(evictedTotal, Is.GreaterThan(0u), "Idle Zone A cache entries must expire via LRU eviction.");
+        Assert.That(finalCounters.ActiveSlots, Is.GreaterThan(0u), "Active Zone B cache entries must remain live.");
+        Assert.That(hitsDuringRetention, Is.GreaterThan(0u), "Active Zone B lookups must still hit across evicted tombstone slots.");
+        Assert.That(retainedBLuma, Is.GreaterThan(15.0));
+    }
+
+    private static void ComputeRegionStats(byte[] px, int size, int x0, int x1, int y0, int y1, out double mean, out double stdDev)
+    {
+        double sum = 0.0;
+        double sumSq = 0.0;
+        int count = 0;
+        for (int y = y0; y < y1; ++y)
+        {
+            for (int x = x0; x < x1; ++x)
+            {
+                int idx = (y * size + x) * 4;
+                double lum = 0.2126 * px[idx] + 0.7152 * px[idx + 1] + 0.0722 * px[idx + 2];
+                sum += lum;
+                sumSq += lum * lum;
+                ++count;
+            }
+        }
+        mean = count > 0 ? sum / count : 0.0;
+        double var = count > 0 ? Math.Max(0.0, sumSq / count - mean * mean) : 0.0;
+        stdDev = Math.Sqrt(var);
+    }
+
     private static World3DLighting DarkLighting() => new()
     {
         SunIntensity = 0f,

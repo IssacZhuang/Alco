@@ -36,9 +36,8 @@ struct TracerVolLightSunShadow : IVolLightSunShadow
             return 0.0;
 
         float3 origin = world3d_tracer_anchor_relative_pos(view, eyeRelPos);
-        float tMax = max(frame.FarCascadeParams.z, 10.0);
-        bool alphaMask = (frame.Flags & WORLD3D_SHADOW_FLAG_ALPHA_MASK) != 0u;
-        return world3d_tracer_trace_sun_visibility_fast(directory, origin, sunDir, 0.002, tMax, TRACER_MASK_SUN_SHADOW, alphaMask)
+        float tMax = min(max(frame.FarCascadeParams.z, 10.0), 512.0);
+        return world3d_tracer_trace_sun_visibility_opaque(origin, sunDir, 0.002, tMax, TRACER_MASK_SUN_SHADOW)
             * cloudShadow;
     }
 };

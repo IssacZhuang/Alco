@@ -45,10 +45,15 @@ public sealed partial class World3DScene
         ++_volLightFrameCounter;
 
         bool halfRes = settings.HalfResolution;
-        Extent2D trace = halfRes
-            ? new Extent2D(Math.Max(1u, (viewport.X + 1u) >> 1), Math.Max(1u, (viewport.Y + 1u) >> 1))
-            : viewport;
-        int steps = Math.Clamp(settings.StepCount, 4, 64);
+        bool rayQueryVol = halfRes && _lightingPipeline.UsesRayQuerySunShadow;
+        Extent2D trace = rayQueryVol
+            ? new Extent2D(Math.Max(1u, (viewport.X + 3u) >> 2), Math.Max(1u, (viewport.Y + 3u) >> 2))
+            : (halfRes
+                ? new Extent2D(Math.Max(1u, (viewport.X + 1u) >> 1), Math.Max(1u, (viewport.Y + 1u) >> 1))
+                : viewport);
+        int steps = rayQueryVol
+            ? Math.Clamp((settings.StepCount + 1) / 2, 8, 16)
+            : Math.Clamp(settings.StepCount, 4, 64);
 
         EvaluateFilteredSkyAndSun(Lighting, out _, out Vector3 sunColor, out float sunIntensity, out Vector3 horizon, out _);
 

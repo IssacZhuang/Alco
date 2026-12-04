@@ -144,11 +144,7 @@ public sealed partial class World3DScene
             if (!_frameShadowData.IsEmpty)
                 pass.Read(builder.ImportBuffer(_frameShadowData.Buffer!, "World3D.ShadowFrame"), RGUsage.ComputeRead);
             if (_frameTlasRG.IsValid && _scene._gpu.Directory != null)
-            {
                 pass.Read(_frameTlasRG, RGUsage.ComputeRead);
-                _scene._gpu.ReadTables(builder, pass, RGUsage.ComputeRead, materials: true);
-                _scene._gpu.ReadAllGeometryPayloadPages(builder, pass, RGUsage.ComputeRead);
-            }
         }
 
         public void DeclareForwardLightingReads(RenderGraphBuilder builder, RenderGraphPassBuilder pass)

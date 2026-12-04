@@ -9,6 +9,7 @@ public static const uint TRACER_RADCACHE_SET_COUNT = 65536u;
 public static const uint TRACER_RADCACHE_WAYS = 8u;
 public static const uint TRACER_RADCACHE_SLOT_COUNT = TRACER_RADCACHE_SET_COUNT * TRACER_RADCACHE_WAYS;
 public static const uint TRACER_RADCACHE_CASCADE_COUNT = 4u;
+public static const uint TRACER_RADCACHE_MAX_PROBES = 8192u;
 public static const float TRACER_RADCACHE_FP_SCALE = 1024.0;
 
 public static const uint TRACER_RADCACHE_FLAG_ENABLED = 1u;
@@ -34,6 +35,8 @@ public struct World3DTracerGiFrameGpu
     public GPUBufferView CacheAccum;        // 524,288 x uint4 (fixed-point RGB * 1024, sampleCount)
     public GPUBufferView CacheCounters;     // World3DTracerRadianceCacheCountersGpu
     public GPUBufferView PointLights;       // World3DPointLightGpu[]
+    public GPUBufferView ProbeQueue;        // World3DTracerRadCacheProbeGpu[8192]
+    public GPUBufferView ProbeCounter;      // uint[1 + 8192]: [0] = queue count, [1..] = lastEnqueuedFrame
     public uint PointLightCount;
     public uint CacheFrameIndex;
     public uint CacheMaxIdleFrames;
@@ -43,6 +46,41 @@ public struct World3DTracerGiFrameGpu
     public float MultiBounceIntensity;
     public uint Reserved0;
 };
+
+public struct World3DTracerRadCacheProbeGpu
+{
+    public float3 Position; // anchor-relative position
+    public uint Cascade;
+    public float3 Normal;
+    public uint Seed;
+};
+
+public struct World3DTracerGiReservoirGpu
+{
+    public float3 HitPos;          // anchor-relative hit position, or unit dir when isSky == true
+    public uint RadianceRgb9E5;    // sample radiance L_o (RGB9E5)
+    public uint HitNormalOct;      // gi_oct_pack_u16(hit.GeomNormal) (or -dir for sky)
+    public float WeightW;          // unbiased contribution weight W
+    public float SampleCosDistSq;  // hit: cosTheta_hit / max(hitDistSq, 1e-4); sky: 0.0
+    public uint PackedMeta;        // [0..15] M (u16), [16..29] skyVis14 (0..16383), [30] isSky, [31] valid
+};
+
+[ForceInline]
+public uint tracer_reservoir_pack_meta(uint m, float skyVis, bool isSky, bool valid)
+{
+    uint clampedM = min(m, 0xFFFFu);
+    uint vis14 = uint(round(saturate(skyVis) * 16383.0)) & 0x3FFFu;
+    return clampedM | (vis14 << 16u) | (isSky ? (1u << 30u) : 0u) | (valid ? (1u << 31u) : 0u);
+}
+
+[ForceInline]
+public void tracer_reservoir_unpack_meta(uint meta, out uint m, out float skyVis, out bool isSky, out bool valid)
+{
+    m = meta & 0xFFFFu;
+    skyVis = float((meta >> 16u) & 0x3FFFu) * (1.0 / 16383.0);
+    isSky = (meta & (1u << 30u)) != 0u;
+    valid = (meta & (1u << 31u)) != 0u;
+}
 
 public struct World3DTracerRadianceCacheCountersGpu
 {
@@ -176,7 +214,7 @@ bool radcacheTryLookupCascade(World3DTracerGiFrameGpu tf, int3 anchorCell, float
         uint slot = baseSlot + way;
         uint4 state = gpu_load<uint4>(tf.CacheKeysAndState, slot);
         if (state.x == 0u)
-            break;
+            continue;
         if (state.x == fp32)
         {
             float count = asfloat(state.w);
@@ -225,6 +263,8 @@ public void tracer_radcache_inject(World3DTracerGiFrameGpu tf, int3 anchorCell, 
 
     uint matchedSlot = WORLD3D_GI_INVALID_INDEX;
     uint lastUsed = 0u;
+    uint emptyMask = 0u;
+    [unroll]
     for (uint way = 0u; way < TRACER_RADCACHE_WAYS; ++way)
     {
         uint slot = baseSlot + way;
@@ -236,12 +276,22 @@ public void tracer_radcache_inject(World3DTracerGiFrameGpu tf, int3 anchorCell, 
             break;
         }
         if (state.x == 0u)
+            emptyMask |= (1u << way);
+    }
+
+    if (matchedSlot == WORLD3D_GI_INVALID_INDEX && emptyMask != 0u)
+    {
+        [unroll]
+        for (uint way = 0u; way < TRACER_RADCACHE_WAYS; ++way)
         {
+            if ((emptyMask & (1u << way)) == 0u)
+                continue;
+            uint slot = baseSlot + way;
             uint prev = gpu_atomic_cas_u32(gpu_offset_bytes(tf.CacheKeysAndState, slot * 16u), 0u, fp32);
             if (prev == 0u || prev == fp32)
             {
                 matchedSlot = slot;
-                lastUsed = prev == 0u ? 0u : state.y;
+                lastUsed = 0u;
                 break;
             }
         }
@@ -262,11 +312,42 @@ public void tracer_radcache_inject(World3DTracerGiFrameGpu tf, int3 anchorCell, 
     if (existingCount >= 16384u)
         return;
 
-    uint3 fpRgb = uint3(round(clamp(max(irradiance, float3(0.0)), float3(0.0), float3(64.0)) * TRACER_RADCACHE_FP_SCALE));
+    uint3 fpRgb = uint3(round(clamp(max(irradiance, float3(0.0)), float3(0.0), float3(32.0)) * TRACER_RADCACHE_FP_SCALE));
     if (fpRgb.x != 0u) gpu_atomic_add_u32(gpu_offset_bytes(tf.CacheAccum, accumByteOffset + 0u), fpRgb.x);
     if (fpRgb.y != 0u) gpu_atomic_add_u32(gpu_offset_bytes(tf.CacheAccum, accumByteOffset + 4u), fpRgb.y);
     if (fpRgb.z != 0u) gpu_atomic_add_u32(gpu_offset_bytes(tf.CacheAccum, accumByteOffset + 8u), fpRgb.z);
     gpu_atomic_add_u32(gpu_offset_bytes(tf.CacheAccum, accumByteOffset + 12u), 1u);
+}
+
+public void tracer_radcache_try_enqueue_probe(World3DTracerGiFrameGpu tf, int3 anchorCell, float3 anchorRelPos,
+    float3 geomNormal, uint cascade, uint seed)
+{
+    if ((tf.Flags & TRACER_RADCACHE_FLAG_ENABLED) == 0u || tf.ProbeQueue.Index == 0u || tf.ProbeCounter.Index == 0u)
+        return;
+
+    uint approxCount = gpu_load<uint>(tf.ProbeCounter, 0u);
+    if (approxCount >= TRACER_RADCACHE_MAX_PROBES)
+        return;
+
+    uint setIdx;
+    uint fp32;
+    tracer_radcache_key(anchorCell, anchorRelPos, geomNormal, cascade, setIdx, fp32);
+
+    uint dedupSlot = 1u + ((setIdx ^ fp32) & (TRACER_RADCACHE_MAX_PROBES - 1u));
+    uint prevFrame = gpu_atomic_max_u32(gpu_offset_bytes(tf.ProbeCounter, dedupSlot * 4u), tf.CacheFrameIndex);
+    if (prevFrame >= tf.CacheFrameIndex)
+        return;
+
+    uint idx = gpu_atomic_add_u32(tf.ProbeCounter, 1u);
+    if (idx >= TRACER_RADCACHE_MAX_PROBES)
+        return;
+
+    World3DTracerRadCacheProbeGpu probe;
+    probe.Position = anchorRelPos;
+    probe.Cascade = cascade;
+    probe.Normal = geomNormal;
+    probe.Seed = seed;
+    gpu_store<World3DTracerRadCacheProbeGpu>(tf.ProbeQueue, idx, probe);
 }
 
 [shader("compute")]
@@ -279,6 +360,8 @@ public void csMain(uint3 id : SV_DispatchThreadID)
 
     if (root.Mode == 0u)
     {
+        if (tf.ProbeCounter.Index != 0u && id.x < 1u + TRACER_RADCACHE_MAX_PROBES)
+            gpu_store<uint>(tf.ProbeCounter, id.x, 0u);
         if (id.x >= TRACER_RADCACHE_SLOT_COUNT)
             return;
         uint4 zero = uint4(0u, 0u, 0u, 0u);
@@ -306,17 +389,20 @@ public void csMain(uint3 id : SV_DispatchThreadID)
             float prevCount = asfloat(state.w);
             float3 prevRad = prevCount >= 0.5 ? gi_rgb9e5_decode(state.z) : newRad;
             float3 blended = newRad;
-            float nextCount = 1.0;
+            float sampleWeight = min(float(accum.w), 4.0);
+            float nextCount = min(max(tf.CacheEmaMaxSamples, 1.0), sampleWeight);
             if (prevCount >= 0.5)
             {
                 float prevLum = gi_luma(prevRad);
                 float newLum = gi_luma(newRad);
                 float relDiff = abs(newLum - prevLum) / max(0.05, max(prevLum, newLum));
                 float colorDiff = length(newRad - prevRad) / max(0.05, max(length(prevRad), length(newRad)));
-                float shock = smoothstep(0.12, 0.45, max(relDiff, colorDiff));
+                float rawShock = smoothstep(0.12, 0.40, max(relDiff, colorDiff));
+                float support = newLum < prevLum ? 1.0 : saturate(float(accum.w) / 3.0);
+                float shock = rawShock * support;
                 float effectiveCount = lerp(prevCount, 0.25, shock);
-                nextCount = min(max(tf.CacheEmaMaxSamples, 1.0), effectiveCount + 1.0);
-                float alpha = max(clamp(tf.CacheMinAlpha, 0.01, 1.0), rcp(nextCount));
+                nextCount = min(max(tf.CacheEmaMaxSamples, 1.0), effectiveCount + sampleWeight);
+                float alpha = max(clamp(tf.CacheMinAlpha, 0.01, 1.0), sampleWeight / nextCount);
                 blended = lerp(prevRad, newRad, alpha);
             }
             uint4 nextState = uint4(state.x, tf.CacheFrameIndex, gi_rgb9e5_encode(blended), asuint(nextCount));

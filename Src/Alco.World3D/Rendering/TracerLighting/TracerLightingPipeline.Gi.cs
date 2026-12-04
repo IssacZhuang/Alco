@@ -12,21 +12,44 @@ public sealed partial class World3DScene
         private const uint RadCacheSlotCount = 524288u;
         private const ulong RadCacheBufferBytes = (ulong)RadCacheSlotCount * 16UL;
         private const ulong RadCacheCountersBytes = 32UL;
+        private const uint RadCacheMaxProbes = 8192u;
+        private const ulong RadCacheProbeQueueBytes = (ulong)RadCacheMaxProbes * 32UL;
+        private const ulong RadCacheProbeCounterBytes = ((1UL + RadCacheMaxProbes) * 4UL + 15UL) & ~15UL;
+        private const ulong RestirReservoirBytes = 32UL;
         private const double GiPointLightRangeMeters = 256.0;
 
         private bool _giShadersLoaded;
         private Shader? _radCacheShader;
+        private Shader? _radCacheUpdateShader;
+        private Shader? _restirShader;
         private Material? _bvhFallbackMaterial;
         private Material? _bvhWorkFallbackMaterial;
         private GpuBuffer? _giDummyBuffer;
         private GpuBuffer? _radCacheKeysAndState;
         private GpuBuffer? _radCacheAccum;
         private GpuBuffer? _radCacheCounters;
+        private GpuBuffer? _radCacheProbeQueue;
+        private GpuBuffer? _radCacheProbeCounter;
+        private readonly GpuBuffer?[] _restirTemporalReservoirs = new GpuBuffer?[2];
+        private readonly Texture?[] _restirTemporalGeo = new Texture?[2];
+        private Extent3D _restirHistoryExtent;
+        private int _restirHistorySlot;
+        private bool _submittedRestirValid;
+        private bool _restirNeedsReset = true;
+        private World3DCell _submittedRestirAnchorCell;
+        private World3DCell _recordedAnchorCell;
+        private bool _recordedRestirActive;
+        private bool _recordedRestirHistoryValid;
+        private bool _recordedRestirResetApplied;
+        private Vector4 _recordedPrevToCurrAnchorOffset;
+        private float _recordedRestirTemporalBlendSpeed = 3.0f;
         private BufferSlice _frameTracerGi;
         private BufferSlice _frameGiPointLights;
         private int _recordedGiPointLightCount;
         private bool _recordedRadCacheEnabled;
         private bool _recordedRadCacheCollectCounters;
+        private bool _recordedRadCacheUpdateActive;
+        private bool _recordedRadCacheClearApplied;
         private bool _radCacheNeedsClear = true;
         private uint _radCacheFrameIndex = 1u;
         private bool _submittedRadCacheCountersValid;
@@ -39,6 +62,8 @@ public sealed partial class World3DScene
             _sharedGi.Invalidate();
             _radCacheNeedsClear = true;
             _submittedRadCacheCountersValid = false;
+            _submittedRestirValid = false;
+            _restirNeedsReset = true;
         }
 
         public bool TryReadRadianceCacheCounters(out World3DTracerRadianceCacheCounters counters)
@@ -75,7 +100,8 @@ public sealed partial class World3DScene
             gi.IndirectDiffuseIntensity,
             gi.IndirectSpecularIntensity,
             gi.TemporalBlendSpeed,
-            ForceHistoryReset: false);
+            ForceHistoryReset: false,
+            StochasticDiffuse: true);
 
         private void PrepareGi(RenderContext context, in World3DCamera camera, Extent2D viewport,
             in World3DView primaryView, float deltaTime)
@@ -85,19 +111,33 @@ public sealed partial class World3DScene
             _recordedGiPointLightCount = 0;
             _recordedRadCacheEnabled = false;
             _recordedRadCacheCollectCounters = false;
+            _recordedRadCacheUpdateActive = false;
+            _recordedRadCacheClearApplied = false;
+            _recordedRestirActive = false;
+            _recordedRestirHistoryValid = false;
+            _recordedRestirResetApplied = false;
+            _recordedPrevToCurrAnchorOffset = Vector4.Zero;
+            _recordedAnchorCell = primaryView.OriginAnchorCell;
 
             World3DTracerGiSettings gi = _scene.Tracer.Gi;
             if (!_scene._recordedWorld || !gi.Enabled || viewport.X == 0 || viewport.Y == 0)
             {
                 _sharedGi.PrepareFrame(context, viewport, default, deltaTime);
-                if (!gi.Enabled && _radCacheKeysAndState != null)
+                if (!gi.Enabled)
                 {
-                    _radCacheKeysAndState.Dispose(); _radCacheKeysAndState = null;
-                    _radCacheAccum?.Dispose(); _radCacheAccum = null;
-                    _radCacheCounters?.Dispose(); _radCacheCounters = null;
-                    _radCacheNeedsClear = true;
-                    _submittedRadCacheCountersValid = false;
+                    if (_radCacheKeysAndState != null)
+                    {
+                        _radCacheKeysAndState.Dispose(); _radCacheKeysAndState = null;
+                        _radCacheAccum?.Dispose(); _radCacheAccum = null;
+                        _radCacheCounters?.Dispose(); _radCacheCounters = null;
+                        _radCacheProbeQueue?.Dispose(); _radCacheProbeQueue = null;
+                        _radCacheProbeCounter?.Dispose(); _radCacheProbeCounter = null;
+                        _radCacheNeedsClear = true;
+                        _submittedRadCacheCountersValid = false;
+                    }
+                    DisposeRestirResources();
                 }
+                _submittedRestirValid = false;
                 LastRecordedGi = new World3DTracerGiStats(
                     false, false, _radCacheFrameIndex, 0, false, _lastRadCacheCounters);
                 return;
@@ -109,7 +149,29 @@ public sealed partial class World3DScene
             bool radCacheActive = gi.RadianceCacheEnabled && !gi.SsrtgiOnly;
             bool collectCounters = radCacheActive && gi.RadianceCacheCollectCounters
                 && _scene._system.ActiveBackend != GraphicsBackend.NoGPU;
-            EnsureGiResources(radCacheActive, collectCounters, context);
+            bool restirActive = !gi.SsrtgiEnabled && gi.RestirGiEnabled;
+            EnsureGiResources(radCacheActive, collectCounters, restirActive, context);
+
+            if (restirActive)
+            {
+                bool historyValid = _submittedRestirValid && !_restirNeedsReset && _sharedGi.HistoryCompatible;
+                if (historyValid)
+                {
+                    _recordedPrevToCurrAnchorOffset = new Vector4(
+                        (float)((_submittedRestirAnchorCell.X - primaryView.OriginAnchorCell.X) * World3DSceneCoordinates.CellSize),
+                        (float)((_submittedRestirAnchorCell.Y - primaryView.OriginAnchorCell.Y) * World3DSceneCoordinates.CellSize),
+                        (float)((_submittedRestirAnchorCell.Z - primaryView.OriginAnchorCell.Z) * World3DSceneCoordinates.CellSize),
+                        0f);
+                }
+                _recordedRestirActive = true;
+                _recordedRestirHistoryValid = historyValid;
+                _recordedRestirResetApplied = _restirNeedsReset;
+                _recordedRestirTemporalBlendSpeed = Math.Clamp(gi.TemporalBlendSpeed, 0.5f, 60f);
+            }
+            else
+            {
+                _submittedRestirValid = false;
+            }
 
             if (_sharedGi.HasWorkDiagnostics)
                 _bvhWorkFallbackMaterial ??= SharedGiController.CreateCollectWorkMaterial<TracerGiBvhFallbackRoot>(
@@ -146,6 +208,8 @@ public sealed partial class World3DScene
                 radCacheActive ? _radCacheAccum!.View : dummy,
                 collectCounters && _radCacheCounters != null ? _radCacheCounters.View : default,
                 !_frameGiPointLights.IsEmpty ? _frameGiPointLights.View : dummy,
+                radCacheActive && _radCacheProbeQueue != null ? _radCacheProbeQueue.View : default,
+                radCacheActive && _radCacheProbeCounter != null ? _radCacheProbeCounter.View : default,
                 (uint)_recordedGiPointLightCount,
                 frameIdx,
                 (uint)Math.Max(1, gi.RadianceCacheMaxIdleFrames),
@@ -158,6 +222,8 @@ public sealed partial class World3DScene
 
             _recordedRadCacheEnabled = radCacheActive;
             _recordedRadCacheCollectCounters = collectCounters;
+            _recordedRadCacheUpdateActive = radCacheActive && gi.RadianceCacheSecondaryBounce && _bvh.HasTlas;
+            _recordedRadCacheClearApplied = radCacheActive && _radCacheNeedsClear;
             LastRecordedGi = new World3DTracerGiStats(
                 true,
                 radCacheActive,
@@ -173,13 +239,27 @@ public sealed partial class World3DScene
             if (!submitted)
             {
                 _submittedRadCacheCountersValid = false;
+                _submittedRestirValid = false;
                 return;
             }
             _submittedRadCacheCountersValid = _sharedGi.Enabled && _recordedRadCacheEnabled && _recordedRadCacheCollectCounters;
+            if (_sharedGi.Enabled && _recordedRestirActive)
+            {
+                _restirHistorySlot = 1 - _restirHistorySlot;
+                _submittedRestirValid = true;
+                _submittedRestirAnchorCell = _recordedAnchorCell;
+                if (_recordedRestirResetApplied)
+                    _restirNeedsReset = false;
+            }
+            else
+            {
+                _submittedRestirValid = false;
+            }
             if (!_sharedGi.Enabled || !_recordedRadCacheEnabled)
                 return;
 
-            _radCacheNeedsClear = false;
+            if (_recordedRadCacheClearApplied)
+                _radCacheNeedsClear = false;
             _radCacheFrameIndex = _radCacheFrameIndex == uint.MaxValue ? 1u : _radCacheFrameIndex + 1u;
         }
 
@@ -200,6 +280,8 @@ public sealed partial class World3DScene
                 cacheTypes.First(t => t.TypeName == "World3DTracerRadianceCacheCountersGpu"));
 
             _radCacheShader = _scene.LoadSceneCompute<TracerRadianceCacheRoot>(cacheModule);
+            _radCacheUpdateShader = _scene.LoadSceneCompute<TracerRadCacheUpdateRoot>("World3DTracerRadCacheUpdate");
+            _restirShader = _scene.LoadSceneCompute<TracerGiRestirRoot>("World3DTracerGiRestir");
             const string fallbackModule = "World3DTracerGiBvhFallback";
             Shader fallbackShader = shaders.GetShaderFromSource(
                 fallbackModule, fallbackModule + ".slang", ReadWorldShader(fallbackModule), ShaderKind.Compute);
@@ -208,10 +290,39 @@ public sealed partial class World3DScene
             _giShadersLoaded = true;
         }
 
-        private void EnsureGiResources(bool radCacheEnabled, bool collectCounters, RenderContext context)
+        private void EnsureGiResources(bool radCacheEnabled, bool collectCounters, bool restirActive, RenderContext context)
         {
             RenderingSystem system = _scene._system;
             _giDummyBuffer ??= system.CreateBuffer(64, MemoryType.GpuOnly);
+
+            if (!restirActive)
+            {
+                DisposeRestirResources();
+            }
+            else
+            {
+                Extent3D traceExtent = _sharedGi.TraceExtent;
+                if (traceExtent.X > 0u && traceExtent.Y > 0u
+                    && (traceExtent != _restirHistoryExtent || _restirTemporalReservoirs[0] == null))
+                {
+                    DisposeRestirResources();
+                    ulong bufBytes = (ulong)traceExtent.X * traceExtent.Y * RestirReservoirBytes;
+                    TextureDesc geoDesc = new()
+                    {
+                        Extent = traceExtent,
+                        Format = Format.Rgba16Float,
+                        Usage = TextureUsage.Sampled | TextureUsage.Storage,
+                    };
+                    for (int i = 0; i < 2; ++i)
+                    {
+                        _restirTemporalReservoirs[i] = system.CreateBuffer(bufBytes, MemoryType.GpuOnly);
+                        _restirTemporalGeo[i] = system.CreateTexture(geoDesc);
+                    }
+                    _restirHistoryExtent = traceExtent;
+                    _submittedRestirValid = false;
+                    _restirNeedsReset = true;
+                }
+            }
 
             if (!radCacheEnabled)
             {
@@ -220,6 +331,8 @@ public sealed partial class World3DScene
                     _radCacheKeysAndState?.Dispose(); _radCacheKeysAndState = null;
                     _radCacheAccum?.Dispose(); _radCacheAccum = null;
                     _radCacheCounters?.Dispose(); _radCacheCounters = null;
+                    _radCacheProbeQueue?.Dispose(); _radCacheProbeQueue = null;
+                    _radCacheProbeCounter?.Dispose(); _radCacheProbeCounter = null;
                     _radCacheNeedsClear = true;
                     _submittedRadCacheCountersValid = false;
                 }
@@ -238,6 +351,11 @@ public sealed partial class World3DScene
                 _radCacheNeedsClear = true;
             }
 
+            _radCacheProbeQueue ??= system.CreateBuffer(RadCacheProbeQueueBytes, MemoryType.GpuOnly);
+            _radCacheProbeCounter ??= system.CreateBuffer(RadCacheProbeCounterBytes, MemoryType.GpuOnly);
+            BufferSlice zeroCounter = context.UploadTransient(0u);
+            _scene._gpu.AddCopy(zeroCounter, _radCacheProbeCounter.Slice(0UL, 4UL));
+
             if (!collectCounters)
             {
                 _radCacheCounters?.Dispose();
@@ -251,15 +369,35 @@ public sealed partial class World3DScene
             }
         }
 
+        private void DisposeRestirResources()
+        {
+            for (int i = 0; i < 2; ++i)
+            {
+                _restirTemporalReservoirs[i]?.Dispose();
+                _restirTemporalReservoirs[i] = null;
+                _restirTemporalGeo[i]?.Dispose();
+                _restirTemporalGeo[i] = null;
+            }
+            _restirHistoryExtent = default;
+            _restirHistorySlot = 0;
+            _submittedRestirValid = false;
+            _restirNeedsReset = true;
+        }
+
         private void DisposeGi()
         {
             _giDummyBuffer?.Dispose(); _giDummyBuffer = null;
             _radCacheKeysAndState?.Dispose(); _radCacheKeysAndState = null;
             _radCacheAccum?.Dispose(); _radCacheAccum = null;
             _radCacheCounters?.Dispose(); _radCacheCounters = null;
+            _radCacheProbeQueue?.Dispose(); _radCacheProbeQueue = null;
+            _radCacheProbeCounter?.Dispose(); _radCacheProbeCounter = null;
+            DisposeRestirResources();
             _bvhFallbackMaterial = null;
             _bvhWorkFallbackMaterial = null;
             _radCacheShader = null;
+            _radCacheUpdateShader = null;
+            _restirShader = null;
             _giShadersLoaded = false;
         }
 
@@ -271,11 +409,22 @@ public sealed partial class World3DScene
             private const int PassFallbackDirect = 43;
             private const int PassRadCacheInjectScreen = 44;
             private const int PassRadCacheMaintain = 45;
+            private const int PassDirectRayGen = 46;
+            private const int PassRestirTemporal = 47;
+            private const int PassRestirSpatial = 48;
+            private const int PassRadCacheUpdate = 49;
 
             private readonly TracerLightingPipeline _pipeline = pipeline;
             private RGBuffer _radCacheKeysRG;
             private RGBuffer _radCacheAccumRG;
             private RGBuffer _radCacheCountersRG;
+            private RGBuffer _radCacheProbeQueueRG;
+            private RGBuffer _radCacheProbeCounterRG;
+            private RGBuffer _restirInitReservoirsRG;
+            private RGBuffer _prevRestirReservoirsRG;
+            private RGBuffer _currRestirReservoirsRG;
+            private RGTexture _prevRestirGeoRG;
+            private RGTexture _currRestirGeoRG;
 
             void IRenderGraphNode.Setup(RenderGraphBuilder builder)
             {
@@ -284,6 +433,13 @@ public sealed partial class World3DScene
                 _radCacheKeysRG = default;
                 _radCacheAccumRG = default;
                 _radCacheCountersRG = default;
+                _radCacheProbeQueueRG = default;
+                _radCacheProbeCounterRG = default;
+                _restirInitReservoirsRG = default;
+                _prevRestirReservoirsRG = default;
+                _currRestirReservoirsRG = default;
+                _prevRestirGeoRG = default;
+                _currRestirGeoRG = default;
 
                 if (!gi.Enabled)
                     return;
@@ -299,6 +455,10 @@ public sealed partial class World3DScene
                 {
                     _radCacheKeysRG = builder.ImportBuffer(_pipeline._radCacheKeysAndState, "World3D.TracerGi.RadCacheKeys");
                     _radCacheAccumRG = builder.ImportBuffer(_pipeline._radCacheAccum!, "World3D.TracerGi.RadCacheAccum");
+                    if (_pipeline._radCacheProbeQueue != null)
+                        _radCacheProbeQueueRG = builder.ImportBuffer(_pipeline._radCacheProbeQueue, "World3D.TracerGi.ProbeQueue");
+                    if (_pipeline._radCacheProbeCounter != null)
+                        _radCacheProbeCounterRG = builder.ImportBuffer(_pipeline._radCacheProbeCounter, "World3D.TracerGi.ProbeCounter");
                     if (_pipeline._radCacheCounters != null)
                         _radCacheCountersRG = builder.ImportBuffer(_pipeline._radCacheCounters, "World3D.TracerGi.RadCacheCounters");
 
@@ -307,6 +467,7 @@ public sealed partial class World3DScene
                         RenderGraphPassBuilder clear = builder.AddPass("World3D.TracerGi.RadCacheClear", PassRadCacheClear);
                         clear.Write(_radCacheKeysRG, RGUsage.ComputeWrite);
                         clear.Write(_radCacheAccumRG, RGUsage.ComputeWrite);
+                        if (_radCacheProbeCounterRG.IsValid) clear.Write(_radCacheProbeCounterRG, RGUsage.ComputeWrite);
                         clear.ProducesOutput();
                     }
                 }
@@ -353,25 +514,130 @@ public sealed partial class World3DScene
                 }
                 else if (!gi.Ssrtgi.Enabled)
                 {
-                    RenderGraphPassBuilder p = builder.AddPass("World3D.TracerGi.BvhDirect", PassFallbackDirect);
-                    if (gi.WorkCountersRG.IsValid) p.ReadWrite(gi.WorkCountersRG, RGUsage.ComputeReadWrite);
-                    p.Read(builder.ImportBuffer(scene._frameViews.Buffer!, "World3D.Views"), RGUsage.ComputeRead);
-                    p.Read(gbuffer.Depth, RGUsage.ComputeRead);
-                    p.Read(gbuffer.Normal, RGUsage.ComputeRead);
-                    p.Read(gbuffer.Emissive, RGUsage.ComputeRead);
-                    p.Read(gbuffer.Material, RGUsage.ComputeRead);
-                    if (gi.FrameReceiverOffsetsRG.IsValid) p.Read(gi.FrameReceiverOffsetsRG, RGUsage.ComputeRead);
-                    p.Read(gi.BlueNoiseRG, RGUsage.ComputeRead);
-                    DeclareFallbackSceneReads(builder, p);
-                    if (gi.FrameCoverageRG.IsValid) p.Write(gi.FrameCoverageRG, RGUsage.ComputeWrite);
-                    p.Write(gi.RawDiffRG, RGUsage.ComputeWrite);
-                    p.Write(gi.RawSpecRG, RGUsage.ComputeWrite);
+                    bool useRestir = _pipeline._recordedRestirActive;
+                    int raysPerCell = useRestir ? 1 : gi.Ssrtgi.MaxRaysPerCell;
+                    gi.SetupBinningBuffers(builder, raysPerCell);
+
+                    if (useRestir)
+                    {
+                        Extent3D traceExt = gi.TraceExtent;
+                        ulong traceCells = Math.Max(1UL, (ulong)traceExt.X * traceExt.Y);
+                        _restirInitReservoirsRG = builder.CreateBuffer(new RGBufferDesc
+                        {
+                            Name = "World3D.TracerGi.RestirInit",
+                            SizeBytes = traceCells * RestirReservoirBytes,
+                        });
+                        int currSlot = _pipeline._restirHistorySlot;
+                        int prevSlot = 1 - currSlot;
+                        _prevRestirReservoirsRG = builder.ImportBuffer(_pipeline._restirTemporalReservoirs[prevSlot]!, "World3D.TracerGi.PrevRestir");
+                        _currRestirReservoirsRG = builder.ImportBuffer(_pipeline._restirTemporalReservoirs[currSlot]!, "World3D.TracerGi.CurrRestir");
+                        _prevRestirGeoRG = builder.ImportTexture(_pipeline._restirTemporalGeo[prevSlot]!, "World3D.TracerGi.PrevRestirGeo");
+                        _currRestirGeoRG = builder.ImportTexture(_pipeline._restirTemporalGeo[currSlot]!, "World3D.TracerGi.CurrRestirGeo");
+                    }
+
+                    {
+                        RenderGraphPassBuilder p = builder.AddPass("World3D.TracerGi.DirectRayGen", PassDirectRayGen);
+                        if (gi.WorkCountersRG.IsValid) p.ReadWrite(gi.WorkCountersRG, RGUsage.ComputeReadWrite);
+                        p.Read(builder.ImportBuffer(scene._frameViews.Buffer!, "World3D.Views"), RGUsage.ComputeRead);
+                        p.Read(gbuffer.Depth, RGUsage.ComputeRead);
+                        p.Read(gbuffer.Normal, RGUsage.ComputeRead);
+                        p.Read(gbuffer.Emissive, RGUsage.ComputeRead);
+                        if (gi.FrameReceiverOffsetsRG.IsValid) p.Read(gi.FrameReceiverOffsetsRG, RGUsage.ComputeRead);
+                        p.Read(gi.BlueNoiseRG, RGUsage.ComputeRead);
+                        p.Write(gi.CellFlagsRG, RGUsage.ComputeWrite);
+                        p.Write(gi.MissRequestsRG, RGUsage.ComputeWrite);
+                        if (useRestir)
+                        {
+                            p.Write(_restirInitReservoirsRG, RGUsage.ComputeWrite);
+                        }
+                        else
+                        {
+                            p.Write(gi.MissResultsRG, RGUsage.ComputeWrite);
+                            p.Write(gi.RawDiffRG, RGUsage.ComputeWrite);
+                            p.Write(gi.RawSpecRG, RGUsage.ComputeWrite);
+                        }
+                        if (gi.FrameCoverageRG.IsValid) p.Write(gi.FrameCoverageRG, RGUsage.ComputeWrite);
+                    }
+
+                    gi.SetupBinningPasses(builder, this);
+
+                    {
+                        RenderGraphPassBuilder p = builder.AddPass("World3D.TracerGi.BvhFallbackOctants", PassFallbackOctants);
+                        p.Read(gi.BinIndirectArgsRG, RGUsage.IndirectRead);
+                        p.Read(builder.ImportBuffer(scene._frameViews.Buffer!, "World3D.Views"), RGUsage.ComputeRead);
+                        if (gi.WorkCountersRG.IsValid) p.ReadWrite(gi.WorkCountersRG, RGUsage.ComputeReadWrite);
+                        p.Read(gi.BinMetaRG, RGUsage.ComputeRead);
+                        p.Read(gi.SortedMissSlotsRG, RGUsage.ComputeRead);
+                        p.Read(gi.MissRequestsRG, RGUsage.ComputeRead);
+                        p.Read(gbuffer.Depth, RGUsage.ComputeRead);
+                        p.Read(gbuffer.Normal, RGUsage.ComputeRead);
+                        p.Read(gbuffer.Emissive, RGUsage.ComputeRead);
+                        if (gi.FrameReceiverOffsetsRG.IsValid) p.Read(gi.FrameReceiverOffsetsRG, RGUsage.ComputeRead);
+                        p.Read(gi.BlueNoiseRG, RGUsage.ComputeRead);
+                        DeclareFallbackSceneReads(builder, p);
+                        if (useRestir)
+                            p.ReadWrite(_restirInitReservoirsRG, RGUsage.ComputeReadWrite);
+                        else
+                            p.ReadWrite(gi.MissResultsRG, RGUsage.ComputeReadWrite);
+                    }
+
+                    if (useRestir)
+                    {
+                        {
+                            RenderGraphPassBuilder p = builder.AddPass("World3D.TracerGi.RestirTemporal", PassRestirTemporal);
+                            p.Read(builder.ImportBuffer(scene._frameViews.Buffer!, "World3D.Views"), RGUsage.ComputeRead);
+                            p.Read(gbuffer.Depth, RGUsage.ComputeRead);
+                            p.Read(gbuffer.Normal, RGUsage.ComputeRead);
+                            p.Read(gbuffer.Emissive, RGUsage.ComputeRead);
+                            p.Read(gbuffer.Material, RGUsage.ComputeRead);
+                            p.Read(gbuffer.MotionVectors, RGUsage.ComputeRead);
+                            if (gi.FrameReceiverOffsetsRG.IsValid) p.Read(gi.FrameReceiverOffsetsRG, RGUsage.ComputeRead);
+                            p.Read(_restirInitReservoirsRG, RGUsage.ComputeRead);
+                            p.Read(_prevRestirReservoirsRG, RGUsage.ComputeRead);
+                            p.Read(_prevRestirGeoRG, RGUsage.ComputeRead);
+                            p.Write(_currRestirReservoirsRG, RGUsage.ComputeWrite);
+                            p.Write(_currRestirGeoRG, RGUsage.ComputeWrite);
+                            p.ProducesOutput();
+                        }
+                        {
+                            RenderGraphPassBuilder p = builder.AddPass("World3D.TracerGi.RestirSpatial", PassRestirSpatial);
+                            p.Read(builder.ImportBuffer(scene._frameViews.Buffer!, "World3D.Views"), RGUsage.ComputeRead);
+                            p.Read(gbuffer.Depth, RGUsage.ComputeRead);
+                            p.Read(gbuffer.Normal, RGUsage.ComputeRead);
+                            p.Read(gbuffer.Emissive, RGUsage.ComputeRead);
+                            p.Read(gbuffer.Material, RGUsage.ComputeRead);
+                            if (gi.FrameReceiverOffsetsRG.IsValid) p.Read(gi.FrameReceiverOffsetsRG, RGUsage.ComputeRead);
+                            p.Read(gi.BlueNoiseRG, RGUsage.ComputeRead);
+                            p.Read(_currRestirReservoirsRG, RGUsage.ComputeRead);
+                            p.Read(_currRestirGeoRG, RGUsage.ComputeRead);
+                            if (_pipeline._frameTlasRG.IsValid) p.Read(_pipeline._frameTlasRG, RGUsage.AccelerationStructureRead);
+                            p.Write(gi.RawDiffRG, RGUsage.ComputeWrite);
+                            p.Write(gi.RawSpecRG, RGUsage.ComputeWrite);
+                        }
+                    }
+                    else
+                    {
+                        gi.SetupSharedResolve(builder, this);
+                    }
                 }
 
                 gi.SetupPostResolve(builder, this);
 
                 if (_pipeline._recordedRadCacheEnabled && _radCacheKeysRG.IsValid)
                 {
+                    if (_pipeline._recordedRadCacheUpdateActive && _radCacheProbeQueueRG.IsValid && _pipeline._frameTlasRG.IsValid)
+                    {
+                        RenderGraphPassBuilder p = builder.AddPass("World3D.TracerGi.RadCacheUpdate", PassRadCacheUpdate);
+                        p.Read(builder.ImportBuffer(scene._frameViews.Buffer!, "World3D.Views"), RGUsage.ComputeRead);
+                        p.Read(_pipeline._frameTlasRG, RGUsage.AccelerationStructureRead);
+                        scene._gpu.ReadTables(builder, p, RGUsage.ComputeRead, materials: true);
+                        scene._gpu.ReadAllGeometryPayloadPages(builder, p, RGUsage.ComputeRead);
+                        p.Read(_radCacheProbeQueueRG, RGUsage.ComputeRead);
+                        p.Read(_radCacheProbeCounterRG, RGUsage.ComputeRead);
+                        p.ReadWrite(_radCacheKeysRG, RGUsage.ComputeReadWrite);
+                        p.ReadWrite(_radCacheAccumRG, RGUsage.ComputeReadWrite);
+                        if (_radCacheCountersRG.IsValid) p.ReadWrite(_radCacheCountersRG, RGUsage.ComputeReadWrite);
+                    }
                     {
                         RenderGraphPassBuilder p = builder.AddPass("World3D.TracerGi.RadCacheInject", PassRadCacheInjectScreen);
                         p.Read(builder.ImportBuffer(scene._frameViews.Buffer!, "World3D.Views"), RGUsage.ComputeRead);
@@ -402,9 +668,13 @@ public sealed partial class World3DScene
                 switch (passId)
                 {
                     case PassRadCacheClear: ExecuteRadCache(in context, mode: 0u); break;
+                    case PassDirectRayGen: ExecuteDirectRayGen(in context); break;
                     case PassFallbackOctants: ExecuteFallbackOctants(in context); break;
                     case PassFallbackLegacy: ExecuteFallbackDirectOrLegacy(in context, mode: 1u); break;
                     case PassFallbackDirect: ExecuteFallbackDirectOrLegacy(in context, mode: 2u); break;
+                    case PassRestirTemporal: ExecuteRestir(in context, mode: 0u); break;
+                    case PassRestirSpatial: ExecuteRestir(in context, mode: 1u); break;
+                    case PassRadCacheUpdate: ExecuteRadCacheUpdate(in context); break;
                     case PassRadCacheInjectScreen: ExecuteRadCache(in context, mode: 2u); break;
                     case PassRadCacheMaintain: ExecuteRadCache(in context, mode: 1u); break;
                 }
@@ -421,6 +691,8 @@ public sealed partial class World3DScene
                 }
                 if (_radCacheKeysRG.IsValid) p.ReadWrite(_radCacheKeysRG, RGUsage.ComputeReadWrite);
                 if (_radCacheAccumRG.IsValid) p.ReadWrite(_radCacheAccumRG, RGUsage.ComputeReadWrite);
+                if (_radCacheProbeQueueRG.IsValid) p.ReadWrite(_radCacheProbeQueueRG, RGUsage.ComputeReadWrite);
+                if (_radCacheProbeCounterRG.IsValid) p.ReadWrite(_radCacheProbeCounterRG, RGUsage.ComputeReadWrite);
                 if (_radCacheCountersRG.IsValid) p.ReadWrite(_radCacheCountersRG, RGUsage.ComputeReadWrite);
             }
 
@@ -430,6 +702,10 @@ public sealed partial class World3DScene
                 SharedGiController gi = _pipeline._sharedGi;
                 GBufferTargets gbuffer = scene._gbufferTargets;
                 GPUBufferView directory = scene._gpu.Directory?.View ?? default;
+                bool useRestirDirect = !gi.Ssrtgi.Enabled && _pipeline._recordedRestirActive;
+                uint maxRays = useRestirDirect ? 1u : (uint)gi.Ssrtgi.MaxRaysPerCell;
+                uint restirFlags = useRestirDirect ? 1u : 0u;
+                bool writeTextures = mode is 1u or 2u || (mode == 3u && !useRestirDirect);
 
                 return new TracerGiBvhFallbackRoot(
                     gi.FrameSlice.View,
@@ -437,23 +713,36 @@ public sealed partial class World3DScene
                     scene._frameViews.View,
                     directory,
                     gi.WorkCountersRG.IsValid ? context.GetBuffer(gi.WorkCountersRG).View : default,
-                    gi.BinMetaRG.IsValid ? context.GetBuffer(gi.BinMetaRG).View : default,
-                    gi.SortedMissSlotsRG.IsValid ? context.GetBuffer(gi.SortedMissSlotsRG).View : default,
-                    gi.LegacyCellsRG.IsValid ? context.GetBuffer(gi.LegacyCellsRG).View : default,
-                    gi.MissRequestsRG.IsValid ? context.GetBuffer(gi.MissRequestsRG).View : default,
-                    gi.MissResultsRG.IsValid ? context.GetBuffer(gi.MissResultsRG).View : default,
+                    (mode is 0u or 1u) && gi.BinMetaRG.IsValid ? context.GetBuffer(gi.BinMetaRG).View : default,
+                    mode == 0u && gi.SortedMissSlotsRG.IsValid ? context.GetBuffer(gi.SortedMissSlotsRG).View : default,
+                    mode == 1u && gi.LegacyCellsRG.IsValid ? context.GetBuffer(gi.LegacyCellsRG).View : default,
+                    (mode is 0u or 3u) && gi.MissRequestsRG.IsValid ? context.GetBuffer(gi.MissRequestsRG).View : default,
+                    (mode is 0u or 3u) && !useRestirDirect && gi.MissResultsRG.IsValid ? context.GetBuffer(gi.MissResultsRG).View : default,
+                    (mode is 0u or 3u) && useRestirDirect && _restirInitReservoirsRG.IsValid ? context.GetBuffer(_restirInitReservoirsRG).View : default,
                     GPUTextureId.FromSampled(context.GetTexture(gbuffer.Depth)),
                     GPUTextureId.FromSampled(context.GetTexture(gbuffer.Normal)),
                     GPUTextureId.FromSampled(context.GetTexture(gbuffer.Emissive)),
-                    mode == 0u ? GPUTextureId.Invalid : GPUTextureId.FromSampled(context.GetTexture(gbuffer.Material)),
+                    (mode is 1u or 2u) ? GPUTextureId.FromSampled(context.GetTexture(gbuffer.Material)) : GPUTextureId.Invalid,
                     gi.GetReceiverOffsets(in context),
-                    mode == 0u ? GPUTextureId.Invalid : gi.RawDiffuseTexture.GetStorageId(0),
-                    mode == 0u ? GPUTextureId.Invalid : gi.RawSpecularTexture.GetStorageId(0),
+                    writeTextures ? gi.RawDiffuseTexture.GetStorageId(0) : GPUTextureId.Invalid,
+                    writeTextures ? gi.RawSpecularTexture.GetStorageId(0) : GPUTextureId.Invalid,
                     (mode != 0u && gi.FrameCoverageRG.IsValid) ? context.GetTexture(gi.FrameCoverageRG).StorageId : GPUTextureId.Invalid,
+                    (mode == 3u && gi.CellFlagsRG.IsValid) ? context.GetTexture(gi.CellFlagsRG).StorageId : GPUTextureId.Invalid,
                     gi.Ssrtgi.MaxDistanceMeters,
-                    (uint)gi.Ssrtgi.MaxRaysPerCell,
+                    maxRays,
                     mode,
-                    octantIndex);
+                    octantIndex,
+                    restirFlags);
+            }
+
+            private void ExecuteDirectRayGen(in RenderGraphContext context)
+            {
+                SharedGiController gi = _pipeline._sharedGi;
+                Material fallback = !gi.HasWorkDiagnostics ? _pipeline._bvhFallbackMaterial! : _pipeline._bvhWorkFallbackMaterial!;
+                TracerGiBvhFallbackRoot root = CreateFallbackRoot(in context, mode: 3u, octantIndex: 0u);
+                Extent3D traceExt = gi.TraceExtent;
+                using RenderContext.ComputeScope compute = context.RenderContext.BeginCompute();
+                compute.Dispatch(fallback, in root, new Extent3D((traceExt.X + 7u) / 8u, (traceExt.Y + 7u) / 8u, 1u));
             }
 
             private void ExecuteFallbackOctants(in RenderGraphContext context)
@@ -494,6 +783,71 @@ public sealed partial class World3DScene
                 }
             }
 
+            private void ExecuteRestir(in RenderGraphContext context, uint mode)
+            {
+                World3DScene scene = _pipeline._scene;
+                SharedGiController gi = _pipeline._sharedGi;
+                GBufferTargets gbuffer = scene._gbufferTargets;
+                Extent3D traceExt = gi.TraceExtent;
+                bool historyValid = _pipeline._recordedRestirHistoryValid;
+
+                TracerGiRestirRoot root = new(
+                    gi.FrameSlice.View,
+                    _pipeline._frameTracerGi.View,
+                    scene._frameViews.View,
+                    mode == 0u && _restirInitReservoirsRG.IsValid ? context.GetBuffer(_restirInitReservoirsRG).View : default,
+                    mode == 0u && _prevRestirReservoirsRG.IsValid ? context.GetBuffer(_prevRestirReservoirsRG).View : default,
+                    context.GetBuffer(_currRestirReservoirsRG).View,
+                    _pipeline._recordedPrevToCurrAnchorOffset,
+                    GPUTextureId.FromSampled(context.GetTexture(gbuffer.Depth)),
+                    GPUTextureId.FromSampled(context.GetTexture(gbuffer.Normal)),
+                    GPUTextureId.FromSampled(context.GetTexture(gbuffer.Emissive)),
+                    GPUTextureId.FromSampled(context.GetTexture(gbuffer.Material)),
+                    mode == 0u ? GPUTextureId.FromSampled(context.GetTexture(gbuffer.MotionVectors)) : GPUTextureId.Invalid,
+                    gi.GetReceiverOffsets(in context),
+                    mode == 0u ? GPUTextureId.FromSampled(context.GetTexture(_prevRestirGeoRG)) : GPUTextureId.Invalid,
+                    mode == 0u ? context.GetTexture(_currRestirGeoRG).GetStorageId(0) : GPUTextureId.FromSampled(context.GetTexture(_currRestirGeoRG)),
+                    mode == 1u ? gi.RawDiffuseTexture.GetStorageId(0) : GPUTextureId.Invalid,
+                    mode == 1u ? gi.RawSpecularTexture.GetStorageId(0) : GPUTextureId.Invalid,
+                    mode,
+                    historyValid ? 1u : 0u,
+                    _pipeline._recordedRestirTemporalBlendSpeed,
+                    0u,
+                    0u,
+                    0u);
+
+                Tlas? tlas = mode == 1u ? _pipeline._bvh.ActiveTlas : null;
+                using RenderContext.ComputeScope compute = context.RenderContext.BeginCompute();
+                if (tlas != null)
+                    compute.SetRayQueryScene(tlas);
+                compute.Dispatch(_pipeline._restirShader!, in root, new Extent3D((traceExt.X + 7u) / 8u, (traceExt.Y + 7u) / 8u, 1u));
+            }
+
+            private void ExecuteRadCacheUpdate(in RenderGraphContext context)
+            {
+                Tlas? tlas = _pipeline._bvh.ActiveTlas;
+                if (tlas == null)
+                    return;
+
+                World3DScene scene = _pipeline._scene;
+                SharedGiController gi = _pipeline._sharedGi;
+                GPUBufferView directory = scene._gpu.Directory?.View ?? default;
+                TracerRadCacheUpdateRoot root = new(
+                    gi.FrameSlice.View,
+                    _pipeline._frameTracerGi.View,
+                    scene._frameViews.View,
+                    directory,
+                    Math.Clamp(scene.Tracer.Gi.MaxTraceDistanceMeters, 1f, 4096f),
+                    gi.FrameIndex,
+                    0u,
+                    0u);
+
+                uint groupsX = (RadCacheMaxProbes + 63u) / 64u;
+                using RenderContext.ComputeScope compute = context.RenderContext.BeginCompute();
+                compute.SetRayQueryScene(tlas);
+                compute.Dispatch(_pipeline._radCacheUpdateShader!, in root, new Extent3D(groupsX, 1u, 1u));
+            }
+
             private void ExecuteRadCache(in RenderGraphContext context, uint mode)
             {
                 World3DScene scene = _pipeline._scene;
@@ -527,7 +881,7 @@ public sealed partial class World3DScene
             }
         }
 
-        [StructLayout(LayoutKind.Explicit, Size = 96)]
+        [StructLayout(LayoutKind.Explicit, Size = 112)]
         private readonly record struct TracerGiFrameGpu(
             [field: FieldOffset(0)] Vector4 SunColorAndMaxDistance,
             [field: FieldOffset(16)] Vector4 SunDirAndIntensity,
@@ -535,14 +889,16 @@ public sealed partial class World3DScene
             [field: FieldOffset(40)] GPUBufferView CacheAccum,
             [field: FieldOffset(48)] GPUBufferView CacheCounters,
             [field: FieldOffset(56)] GPUBufferView PointLights,
-            [field: FieldOffset(64)] uint PointLightCount,
-            [field: FieldOffset(68)] uint CacheFrameIndex,
-            [field: FieldOffset(72)] uint CacheMaxIdleFrames,
-            [field: FieldOffset(76)] uint Flags,
-            [field: FieldOffset(80)] float CacheEmaMaxSamples,
-            [field: FieldOffset(84)] float CacheMinAlpha,
-            [field: FieldOffset(88)] float MultiBounceIntensity,
-            [field: FieldOffset(92)] uint Reserved0);
+            [field: FieldOffset(64)] GPUBufferView ProbeQueue,
+            [field: FieldOffset(72)] GPUBufferView ProbeCounter,
+            [field: FieldOffset(80)] uint PointLightCount,
+            [field: FieldOffset(84)] uint CacheFrameIndex,
+            [field: FieldOffset(88)] uint CacheMaxIdleFrames,
+            [field: FieldOffset(92)] uint Flags,
+            [field: FieldOffset(96)] float CacheEmaMaxSamples,
+            [field: FieldOffset(100)] float CacheMinAlpha,
+            [field: FieldOffset(104)] float MultiBounceIntensity,
+            [field: FieldOffset(108)] uint Reserved0);
 
         [StructLayout(LayoutKind.Sequential, Size = 64)]
         private readonly record struct TracerRadianceCacheRoot(
@@ -551,13 +907,30 @@ public sealed partial class World3DScene
             GPUTextureId GiDiffuseTex, GPUTextureId AlbedoTex,
             uint Mode, uint Width, uint Height, uint FrameIndex, uint Reserved0);
 
-        [StructLayout(LayoutKind.Sequential, Size = 128)]
+        [StructLayout(LayoutKind.Sequential, Size = 48)]
+        private readonly record struct TracerRadCacheUpdateRoot(
+            GPUBufferView SharedFrame, GPUBufferView TracerFrame, GPUBufferView Views, GPUBufferView Directory,
+            float MaxTraceDistance, uint FrameIndex, uint Reserved0, uint Reserved1);
+
+        [StructLayout(LayoutKind.Sequential, Size = 144)]
         private readonly record struct TracerGiBvhFallbackRoot(
             GPUBufferView SharedFrame, GPUBufferView TracerFrame, GPUBufferView Views, GPUBufferView Directory,
             GPUBufferView WorkCounters, GPUBufferView BinMeta, GPUBufferView SortedMissSlots,
-            GPUBufferView LegacyCells, GPUBufferView MissRequests, GPUBufferView MissResults,
+            GPUBufferView LegacyCells, GPUBufferView MissRequests, GPUBufferView MissResults, GPUBufferView OutReservoirs,
             GPUTextureId DepthTex, GPUTextureId NormalTex, GPUTextureId EmissiveTex, GPUTextureId MaterialTex,
-            GPUTextureId ReceiverOffsets, GPUTextureId OutDiffuseTex, GPUTextureId OutSpecularTex, GPUTextureId OutCoverage,
-            float SsrtgiMaxDistance, uint MaxRaysPerCell, uint Mode, uint OctantIndex);
+            GPUTextureId ReceiverOffsets, GPUTextureId OutDiffuseTex, GPUTextureId OutSpecularTex,
+            GPUTextureId OutCoverage, GPUTextureId OutCellFlags,
+            float SsrtgiMaxDistance, uint MaxRaysPerCell, uint Mode, uint OctantIndex, uint RestirFlags);
+
+        [StructLayout(LayoutKind.Sequential, Size = 128)]
+        private readonly record struct TracerGiRestirRoot(
+            GPUBufferView SharedFrame, GPUBufferView TracerFrame, GPUBufferView Views,
+            GPUBufferView InitReservoirs, GPUBufferView PrevTemporalReservoirs, GPUBufferView CurrTemporalReservoirs,
+            Vector4 PrevToCurrAnchorOffset,
+            GPUTextureId DepthTex, GPUTextureId NormalTex, GPUTextureId EmissiveTex, GPUTextureId MaterialTex,
+            GPUTextureId MotionTex, GPUTextureId ReceiverOffsets,
+            GPUTextureId PrevGeoTex, GPUTextureId CurrGeoTex,
+            GPUTextureId OutDiffuseTex, GPUTextureId OutSpecularTex,
+            uint Mode, uint HistoryValid, float TemporalBlendSpeed, uint Reserved0, uint Reserved1, uint Reserved2);
     }
 }

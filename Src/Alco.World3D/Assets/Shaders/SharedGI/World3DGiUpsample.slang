@@ -192,7 +192,7 @@ ReceiverFootprint receiverFootprint(SharedGiUpsampleRoot root, int2 pixel, int2 
 }
 
 bool reconstruct(SharedGiUpsampleRoot root, uint2 pixel, float depth, float3 normal, float3 perturbation,
-    out SpatialEstimate s, out float rejectedWeight)
+    bool gatherSingleTapStats, out SpatialEstimate s, out float rejectedWeight)
 {
     rejectedWeight = 0.0;
     uint2 fullSize = uint2(root.FullWidth, root.FullHeight);
@@ -204,6 +204,39 @@ bool reconstruct(SharedGiUpsampleRoot root, uint2 pixel, float depth, float3 nor
     if (all(ownTap == int2(pixel)))
     {
         s = singleTap(root, block, normal, perturbation);
+        if (gatherSingleTapStats)
+        {
+            int2 maxH = int2(halfSize) - 1;
+            float wSum = 1.0;
+            float lum0 = gi_tonemap_luma(gi_luma(s.diffuse.rgb));
+            float lumSum = lum0;
+            float lumSqSum = lum0 * lum0;
+            static const int2 crossOffs[4] = { int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) };
+            [unroll]
+            for (int i = 0; i < 4; ++i)
+            {
+                int2 nh = block + crossOffs[i];
+                if (any(nh < 0) || any(nh > maxH))
+                    continue;
+                int2 nTap = receiverPixel(root, nh);
+                float3 tapNormal;
+                float sw = surfaceWeight(depthTex, normalTex, int2(fullSize), int2(pixel), depth, normal, nTap, tapNormal);
+                if (sw <= 0.0)
+                    continue;
+                float4 nd, ns;
+                loadForNormal(root, nh, tapNormal, perturbation, nd, ns);
+                float nl = gi_tonemap_luma(gi_luma(nd.rgb));
+                lumSum += nl * sw;
+                lumSqSum += nl * nl * sw;
+                wSum += sw;
+                s.minD = min(s.minD, nd);
+                s.maxD = max(s.maxD, nd);
+                s.minS = min(s.minS, ns);
+                s.maxS = max(s.maxS, ns);
+            }
+            float meanLum = lumSum / wSum;
+            s.variance = max(0.0, (lumSqSum / wSum) - meanLum * meanLum);
+        }
         return true;
     }
 
@@ -330,7 +363,8 @@ public void csMain(uint3 id : SV_DispatchThreadID)
     float logDepth = log2(depth);
     SpatialEstimate s;
     float rejectedWeight;
-    bool supported = reconstruct(root, pixel, depth, normal, receiver.xyz - geomNormal, s, rejectedWeight);
+    bool supported = reconstruct(root, pixel, depth, normal, receiver.xyz - geomNormal,
+        root.InterleavedDiffuse != 0u && hasOutMoments, s, rejectedWeight);
     float noise = root.InterleavedDiffuse != 0u ? gi_unpack_diffuse_noise(s.specular) : 0.0;
     s.specular.rgb *= receiver.w;
     s.minS.rgb *= receiver.w;

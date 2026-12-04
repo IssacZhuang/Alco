@@ -13,7 +13,7 @@ namespace Alco.World3D.Test;
 [TestFixture]
 public sealed class ValidateShader
 {
-    private const int ExpectedEmbeddedShaderCount = 75;
+    private const int ExpectedEmbeddedShaderCount = 77;
     private const uint SpirvCapabilityRayQueryKhr = 4472u;
 
     private static readonly string[] s_libraryModules =
@@ -41,7 +41,9 @@ public sealed class ValidateShader
     [
         ("World3DRtSunShadow", 112u),
         ("World3DVolumetricLightMarchTracer", 112u),
-        ("World3DTracerGiBvhFallback", 128u),
+        ("World3DTracerGiBvhFallback", 144u),
+        ("World3DTracerRadCacheUpdate", 48u),
+        ("World3DTracerGiRestir", 128u),
     ];
 
     private static readonly (string Module, uint RootBytes)[] s_computeKernels =
@@ -495,7 +497,9 @@ public sealed class ValidateShader
         AssertStruct(giTypes, "World3DSharedGiFrameGpu", 64u);
 
         IReadOnlyList<ShaderTypeLayout> radCacheTypes = compiler.LoadModule("World3DTracerRadianceCache").GetTypes();
-        AssertStruct(radCacheTypes, "World3DTracerGiFrameGpu", 96u);
+        AssertStruct(radCacheTypes, "World3DTracerGiFrameGpu", 112u);
+        AssertStruct(radCacheTypes, "World3DTracerRadCacheProbeGpu", 32u);
+        AssertStruct(radCacheTypes, "World3DTracerGiReservoirGpu", 32u);
         AssertStruct(radCacheTypes, "World3DTracerRadianceCacheCountersGpu", 32u);
 
         IReadOnlyList<ShaderTypeLayout> voxelTypes = compiler.LoadModule("World3DVoxelCommon").GetTypes();

@@ -50,7 +50,8 @@ public sealed partial class World3DScene
         float IndirectDiffuseIntensity,
         float IndirectSpecularIntensity,
         float TemporalBlendSpeed,
-        bool ForceHistoryReset);
+        bool ForceHistoryReset,
+        bool StochasticDiffuse);
 
     private sealed class SharedGiController : IDisposable
     {
@@ -105,6 +106,8 @@ public sealed partial class World3DScene
         private bool _recordedHalfRes;
         private bool _recordedHistoryCompatible;
         private bool _recordedCollectWork;
+        private bool _recordedHistoryFromAtrous0;
+        private int _recordedBinRaysPerCell = 1;
         private float _recordedTemporalAlpha = 1f;
         private float _recordedEmissiveBoost = 1f;
         private float _recordedIndirectDiffuseScale = 1f;
@@ -136,6 +139,8 @@ public sealed partial class World3DScene
         private RGTexture _currHistSpecRG;
         private RGTexture _currGeometryRG;
         private RGTexture _currHistMomentsRG;
+        private RGTexture _preAtrousDiffRG;
+        private RGTexture _temporalDiffOutRG;
         private RGTexture _spatialDiffRG;
         private RGTexture _spatialSpecRG;
         private RGTexture _normalResponseRG;
@@ -189,6 +194,8 @@ public sealed partial class World3DScene
         public RGTexture RawDiffRG => _rawDiffRG;
         public RGTexture RawSpecRG => _rawSpecRG;
         public RGTexture CellFlagsRG => _cellFlagsRG;
+        public RGTexture PrevHistMomentsRG => _prevHistMomentsRG;
+        public bool CanReadPrevMoments => _recordedHistoryCompatible && _recordedSsrtgi.SvgfEnabled && _prevHistMomentsRG.IsValid;
         public RGBuffer MissRequestsRG => _missRequestsRG;
         public RGBuffer MissResultsRG => _missResultsRG;
         public RGBuffer BinMetaRG => _binMetaRG;
@@ -280,14 +287,15 @@ public sealed partial class World3DScene
                 config.SsrtgiAdaptiveRayBudget,
                 config.SsrtgiBounceMipEnabled,
                 config.SsrtgiSvgfEnabled,
-                Math.Clamp(config.SsrtgiAtrousIterations, 0, 4));
+                Math.Clamp(config.SsrtgiAtrousIterations, 0, 4),
+                config.StochasticDiffuse);
 
             _recordedHistoryCompatible = _scene.LastRecordedMotionHistoryValid && !config.ForceHistoryReset
                 && _submittedHistoryFrame != 0 && _submittedHistoryFrame == _scene._recordedFrame - 1
                 && _submittedViewport == viewport && _submittedHalfRes == _recordedHalfRes
                 && _submittedSsrtgi.MatchesHistory(in _recordedSsrtgi);
 
-            float dt = Math.Clamp(deltaTime, 0f, 0.25f);
+            float dt = Math.Clamp(deltaTime, 0f, 0.05f);
             float blendSpeed = Math.Clamp(config.TemporalBlendSpeed, 0.25f, 60f);
             _recordedTemporalAlpha = _recordedHistoryCompatible ? Math.Clamp(1f - MathF.Exp(-blendSpeed * dt), 0.02f, 1f) : 1f;
 
@@ -485,6 +493,10 @@ public sealed partial class World3DScene
 
         public void ResetFrameHandles()
         {
+            _recordedHistoryFromAtrous0 = false;
+            _recordedBinRaysPerCell = 1;
+            _preAtrousDiffRG = default;
+            _temporalDiffOutRG = default;
             _cellFlagsRG = default;
             _prevHistMomentsRG = default;
             _currHistMomentsRG = default;
@@ -519,6 +531,49 @@ public sealed partial class World3DScene
                 _workCountersRG = builder.ImportBuffer(workBuf, "World3D.Ssrtgi.WorkCounters");
         }
 
+        public void SetupBinningBuffers(RenderGraphBuilder builder, int raysPerCell)
+        {
+            Extent3D traceExt = builder.GetExtent(_rawDiffRG);
+            ulong traceCells = (ulong)traceExt.X * traceExt.Y;
+            int clampedRays = Math.Clamp(raysPerCell, 1, 8);
+            _recordedBinRaysPerCell = clampedRays;
+            ulong totalSlots = Math.Max(1UL, traceCells * (ulong)clampedRays);
+            _cellFlagsRG = builder.CreateTexture(new RGTextureDesc { Name = "World3D.Gi.CellFlags", Extent = traceExt, Format = Format.R8Uint });
+            _missRequestsRG = builder.CreateBuffer(new RGBufferDesc { Name = "World3D.Gi.MissRequests", SizeBytes = totalSlots * 8UL });
+            _missResultsRG = builder.CreateBuffer(new RGBufferDesc { Name = "World3D.Gi.MissResults", SizeBytes = totalSlots * 8UL });
+            _binMetaRG = builder.CreateBuffer(new RGBufferDesc { Name = "World3D.Gi.BinMeta", SizeBytes = 128UL });
+            _sortedMissSlotsRG = builder.CreateBuffer(new RGBufferDesc { Name = "World3D.Gi.SortedMiss", SizeBytes = totalSlots * 4UL });
+            _legacyCellsRG = builder.CreateBuffer(new RGBufferDesc { Name = "World3D.Gi.LegacyCells", SizeBytes = Math.Max(4UL, traceCells * 4UL) });
+            _binIndirectArgsRG = builder.CreateBuffer(new RGBufferDesc { Name = "World3D.Gi.BinArgs", SizeBytes = 9UL * 16UL });
+        }
+
+        public void SetupBinningPasses(RenderGraphBuilder builder, IRenderGraphNode owner)
+        {
+            {
+                RenderGraphPassBuilder p = builder.AddPass("World3D.Gi.BinClear", owner, PassBinClear);
+                p.Write(_binMetaRG, RGUsage.ComputeWrite);
+            }
+            {
+                RenderGraphPassBuilder p = builder.AddPass("World3D.Gi.BinHist", owner, PassBinHistogram);
+                p.Read(_cellFlagsRG, RGUsage.ComputeRead);
+                p.Read(_missRequestsRG, RGUsage.ComputeRead);
+                p.ReadWrite(_binMetaRG, RGUsage.ComputeReadWrite);
+                p.Write(_legacyCellsRG, RGUsage.ComputeWrite);
+            }
+            {
+                RenderGraphPassBuilder p = builder.AddPass("World3D.Gi.BinPrefix", owner, PassBinPrefixSum);
+                p.ReadWrite(_binMetaRG, RGUsage.ComputeReadWrite);
+                p.Write(_binIndirectArgsRG, RGUsage.ComputeWrite);
+            }
+            {
+                RenderGraphPassBuilder p = builder.AddPass("World3D.Gi.BinScatter", owner, PassBinScatter);
+                p.Read(_cellFlagsRG, RGUsage.ComputeRead);
+                p.Read(_missRequestsRG, RGUsage.ComputeRead);
+                p.ReadWrite(_binMetaRG, RGUsage.ComputeReadWrite);
+                p.Write(_sortedMissSlotsRG, RGUsage.ComputeWrite);
+            }
+        }
+
         public void SetupPreFallback(RenderGraphBuilder builder, IRenderGraphNode owner)
         {
             GBufferTargets gbuffer = _scene._gbufferTargets;
@@ -543,17 +598,7 @@ public sealed partial class World3DScene
 
             if (_recordedSsrtgi.Enabled && !_recordedSsrtgi.Only)
             {
-                Extent3D traceExt = builder.GetExtent(_rawDiffRG);
-                ulong traceCells = (ulong)traceExt.X * traceExt.Y;
-                ulong maxRays = (ulong)_recordedSsrtgi.MaxRaysPerCell;
-                ulong totalSlots = Math.Max(1UL, traceCells * maxRays);
-                _cellFlagsRG = builder.CreateTexture(new RGTextureDesc { Name = "World3D.Gi.CellFlags", Extent = traceExt, Format = Format.R8Uint });
-                _missRequestsRG = builder.CreateBuffer(new RGBufferDesc { Name = "World3D.Gi.MissRequests", SizeBytes = totalSlots * 8UL });
-                _missResultsRG = builder.CreateBuffer(new RGBufferDesc { Name = "World3D.Gi.MissResults", SizeBytes = totalSlots * 8UL });
-                _binMetaRG = builder.CreateBuffer(new RGBufferDesc { Name = "World3D.Gi.BinMeta", SizeBytes = 128UL });
-                _sortedMissSlotsRG = builder.CreateBuffer(new RGBufferDesc { Name = "World3D.Gi.SortedMiss", SizeBytes = totalSlots * 4UL });
-                _legacyCellsRG = builder.CreateBuffer(new RGBufferDesc { Name = "World3D.Gi.LegacyCells", SizeBytes = Math.Max(4UL, traceCells * 4UL) });
-                _binIndirectArgsRG = builder.CreateBuffer(new RGBufferDesc { Name = "World3D.Gi.BinArgs", SizeBytes = 9UL * 16UL });
+                SetupBinningBuffers(builder, _recordedSsrtgi.MaxRaysPerCell);
 
                 {
                     RenderGraphPassBuilder p = builder.AddPass("World3D.Gi.Trace", owner, PassTrace);
@@ -574,29 +619,7 @@ public sealed partial class World3DScene
                     p.Write(_rawDiffRG, RGUsage.ComputeWrite);
                     p.Write(_rawSpecRG, RGUsage.ComputeWrite);
                 }
-                {
-                    RenderGraphPassBuilder p = builder.AddPass("World3D.Gi.BinClear", owner, PassBinClear);
-                    p.Write(_binMetaRG, RGUsage.ComputeWrite);
-                }
-                {
-                    RenderGraphPassBuilder p = builder.AddPass("World3D.Gi.BinHist", owner, PassBinHistogram);
-                    p.Read(_cellFlagsRG, RGUsage.ComputeRead);
-                    p.Read(_missRequestsRG, RGUsage.ComputeRead);
-                    p.ReadWrite(_binMetaRG, RGUsage.ComputeReadWrite);
-                    p.Write(_legacyCellsRG, RGUsage.ComputeWrite);
-                }
-                {
-                    RenderGraphPassBuilder p = builder.AddPass("World3D.Gi.BinPrefix", owner, PassBinPrefixSum);
-                    p.ReadWrite(_binMetaRG, RGUsage.ComputeReadWrite);
-                    p.Write(_binIndirectArgsRG, RGUsage.ComputeWrite);
-                }
-                {
-                    RenderGraphPassBuilder p = builder.AddPass("World3D.Gi.BinScatter", owner, PassBinScatter);
-                    p.Read(_cellFlagsRG, RGUsage.ComputeRead);
-                    p.Read(_missRequestsRG, RGUsage.ComputeRead);
-                    p.ReadWrite(_binMetaRG, RGUsage.ComputeReadWrite);
-                    p.Write(_sortedMissSlotsRG, RGUsage.ComputeWrite);
-                }
+                SetupBinningPasses(builder, owner);
             }
             else if (_recordedSsrtgi.Enabled)
             {
@@ -637,6 +660,23 @@ public sealed partial class World3DScene
         public void SetupPostResolve(RenderGraphBuilder builder, IRenderGraphNode owner)
         {
             GBufferTargets gbuffer = _scene._gbufferTargets;
+            int atrousIters = _recordedSsrtgi.SvgfEnabled ? _recordedSsrtgi.AtrousIterations : 0;
+            bool feedHistoryFromAtrous0 = _recordedSsrtgi.SvgfEnabled && atrousIters > 0;
+            _recordedHistoryFromAtrous0 = feedHistoryFromAtrous0;
+
+            RGTexture temporalDiffOutRG = _currHistDiffRG;
+            if (feedHistoryFromAtrous0)
+            {
+                _preAtrousDiffRG = builder.CreateTexture(new RGTextureDesc
+                {
+                    Name = "World3D.Gi.PreAtrousDiffuse",
+                    Extent = builder.GetExtent(_currHistDiffRG),
+                    Format = Format.Rgba16Float,
+                });
+                temporalDiffOutRG = _preAtrousDiffRG;
+            }
+            _temporalDiffOutRG = temporalDiffOutRG;
+
             RenderGraphPassBuilder demosaic = builder.AddPass("World3D.Gi.Demosaic", owner, PassDemosaic);
             demosaic.Read(gbuffer.Depth, RGUsage.ComputeRead);
             demosaic.Read(gbuffer.Normal, RGUsage.ComputeRead);
@@ -679,7 +719,7 @@ public sealed partial class World3DScene
                     temporal.Read(_prevHistMomentsRG, RGUsage.ComputeRead);
                 temporal.Write(_currHistMomentsRG, RGUsage.ComputeWrite);
             }
-            temporal.Write(_currHistDiffRG, RGUsage.ComputeWrite);
+            temporal.Write(temporalDiffOutRG, RGUsage.ComputeWrite);
             temporal.Write(_currHistSpecRG, RGUsage.ComputeWrite);
             temporal.Write(_currGeometryRG, RGUsage.ComputeWrite);
             temporal.ProducesOutput();
@@ -688,29 +728,56 @@ public sealed partial class World3DScene
             _frameOutputSpecularRG = _currHistSpecRG;
             _frameRawDiffuseRG = _rawDiffRG;
 
-            int atrousIters = _recordedSsrtgi.SvgfEnabled ? _recordedSsrtgi.AtrousIterations : 0;
             if (atrousIters > 0)
             {
                 Extent3D fullExt = builder.GetExtent(_currHistDiffRG);
-                _svgfDiffRG[0] = builder.CreateTexture(new RGTextureDesc { Name = "World3D.Gi.SvgfDiffA", Extent = fullExt, Format = Format.Rgba16Float });
-                if (atrousIters > 1)
-                    _svgfDiffRG[1] = builder.CreateTexture(new RGTextureDesc { Name = "World3D.Gi.SvgfDiffB", Extent = fullExt, Format = Format.Rgba16Float });
-
-                RGTexture currSrc = _currHistDiffRG;
-                for (int iter = 0; iter < atrousIters; ++iter)
+                if (feedHistoryFromAtrous0)
                 {
-                    RGTexture currDst = _svgfDiffRG[iter & 1];
-                    RenderGraphPassBuilder p = builder.AddPass($"World3D.Gi.Atrous{iter}", owner, PassAtrousBase + iter);
-                    p.Read(builder.ImportBuffer(_scene._frameViews.Buffer!, "World3D.Views"), RGUsage.ComputeRead);
-                    p.Read(gbuffer.Depth, RGUsage.ComputeRead);
-                    p.Read(gbuffer.Normal, RGUsage.ComputeRead);
-                    p.Read(gbuffer.Emissive, RGUsage.ComputeRead);
-                    p.Read(_currHistMomentsRG, RGUsage.ComputeRead);
-                    p.Read(currSrc, RGUsage.ComputeRead);
-                    p.Write(currDst, RGUsage.ComputeWrite);
-                    currSrc = currDst;
+                    if (atrousIters > 1)
+                        _svgfDiffRG[0] = builder.CreateTexture(new RGTextureDesc { Name = "World3D.Gi.SvgfDiffA", Extent = fullExt, Format = Format.Rgba16Float });
+                    if (atrousIters > 2)
+                        _svgfDiffRG[1] = builder.CreateTexture(new RGTextureDesc { Name = "World3D.Gi.SvgfDiffB", Extent = fullExt, Format = Format.Rgba16Float });
+
+                    RGTexture currSrc = _preAtrousDiffRG;
+                    for (int iter = 0; iter < atrousIters; ++iter)
+                    {
+                        RGTexture currDst = iter == 0 ? _currHistDiffRG : _svgfDiffRG[(iter - 1) & 1];
+                        RenderGraphPassBuilder p = builder.AddPass($"World3D.Gi.Atrous{iter}", owner, PassAtrousBase + iter);
+                        p.Read(builder.ImportBuffer(_scene._frameViews.Buffer!, "World3D.Views"), RGUsage.ComputeRead);
+                        p.Read(gbuffer.Depth, RGUsage.ComputeRead);
+                        p.Read(gbuffer.Normal, RGUsage.ComputeRead);
+                        p.Read(gbuffer.Emissive, RGUsage.ComputeRead);
+                        p.Read(_currHistMomentsRG, RGUsage.ComputeRead);
+                        p.Read(currSrc, RGUsage.ComputeRead);
+                        p.Write(currDst, RGUsage.ComputeWrite);
+                        if (iter == 0)
+                            p.ProducesOutput();
+                        currSrc = currDst;
+                    }
+                    _frameOutputDiffuseRG = currSrc;
                 }
-                _frameOutputDiffuseRG = currSrc;
+                else
+                {
+                    _svgfDiffRG[0] = builder.CreateTexture(new RGTextureDesc { Name = "World3D.Gi.SvgfDiffA", Extent = fullExt, Format = Format.Rgba16Float });
+                    if (atrousIters > 1)
+                        _svgfDiffRG[1] = builder.CreateTexture(new RGTextureDesc { Name = "World3D.Gi.SvgfDiffB", Extent = fullExt, Format = Format.Rgba16Float });
+
+                    RGTexture currSrc = _currHistDiffRG;
+                    for (int iter = 0; iter < atrousIters; ++iter)
+                    {
+                        RGTexture currDst = _svgfDiffRG[iter & 1];
+                        RenderGraphPassBuilder p = builder.AddPass($"World3D.Gi.Atrous{iter}", owner, PassAtrousBase + iter);
+                        p.Read(builder.ImportBuffer(_scene._frameViews.Buffer!, "World3D.Views"), RGUsage.ComputeRead);
+                        p.Read(gbuffer.Depth, RGUsage.ComputeRead);
+                        p.Read(gbuffer.Normal, RGUsage.ComputeRead);
+                        p.Read(gbuffer.Emissive, RGUsage.ComputeRead);
+                        p.Read(_currHistMomentsRG, RGUsage.ComputeRead);
+                        p.Read(currSrc, RGUsage.ComputeRead);
+                        p.Write(currDst, RGUsage.ComputeWrite);
+                        currSrc = currDst;
+                    }
+                    _frameOutputDiffuseRG = currSrc;
+                }
             }
 
             if (_recordedBentConesEnabled)
@@ -946,7 +1013,7 @@ public sealed partial class World3DScene
                 GPUTextureId.FromSampled(context.GetTexture(_cellFlagsRG)),
                 traceExt.X,
                 traceExt.Y,
-                (uint)_recordedSsrtgi.MaxRaysPerCell,
+                (uint)Math.Clamp(_recordedBinRaysPerCell, 1, 8),
                 mode,
                 0u);
 
@@ -973,7 +1040,7 @@ public sealed partial class World3DScene
                 GPUTextureId.FromSampled(context.GetTexture(_cellFlagsRG)),
                 _rawDiffuse!.GetStorageId(0),
                 _rawSpecular!.GetStorageId(0),
-                (uint)_recordedSsrtgi.MaxRaysPerCell,
+                (uint)Math.Clamp(_recordedBinRaysPerCell, 1, 8),
                 0u);
 
             using RenderContext.ComputeScope compute = context.RenderContext.BeginCompute();
@@ -997,7 +1064,7 @@ public sealed partial class World3DScene
                 halfRes ? GPUTextureId.Invalid : GPUTextureId.FromSampled(context.GetTexture(_prevHistDiffRG)),
                 halfRes ? GPUTextureId.Invalid : GPUTextureId.FromSampled(context.GetTexture(_prevHistSpecRG)),
                 halfRes ? GPUTextureId.Invalid : GPUTextureId.FromSampled(context.GetTexture(_prevGeometryRG)),
-                context.GetTexture(halfRes ? _spatialDiffRG : _currHistDiffRG).GetStorageId(0),
+                context.GetTexture(halfRes ? _spatialDiffRG : _temporalDiffOutRG).GetStorageId(0),
                 context.GetTexture(halfRes ? _spatialSpecRG : _currHistSpecRG).GetStorageId(0),
                 halfRes ? GPUTextureId.Invalid : context.GetTexture(_currGeometryRG).GetStorageId(0),
                 traceExt.X,
@@ -1031,7 +1098,7 @@ public sealed partial class World3DScene
                 GPUTextureId.FromSampled(context.GetTexture(gbuffer.Normal)),
                 GPUTextureId.FromSampled(context.GetTexture(_spatialDiffRG)),
                 GPUTextureId.FromSampled(context.GetTexture(_spatialSpecRG)),
-                context.GetTexture(_currHistDiffRG).GetStorageId(0),
+                context.GetTexture(_temporalDiffOutRG).GetStorageId(0),
                 context.GetTexture(_currHistSpecRG).GetStorageId(0),
                 fullExt.X,
                 fullExt.Y,
@@ -1063,8 +1130,18 @@ public sealed partial class World3DScene
         {
             GBufferTargets gbuffer = _scene._gbufferTargets;
             Extent2D fullExt = context.Viewport;
-            RGTexture src = passIndex == 0 ? _currHistDiffRG : _svgfDiffRG[(passIndex - 1) & 1];
-            RGTexture dst = _svgfDiffRG[passIndex & 1];
+            RGTexture src;
+            RGTexture dst;
+            if (_recordedHistoryFromAtrous0)
+            {
+                src = passIndex == 0 ? _preAtrousDiffRG : (passIndex == 1 ? _currHistDiffRG : _svgfDiffRG[(passIndex - 2) & 1]);
+                dst = passIndex == 0 ? _currHistDiffRG : _svgfDiffRG[(passIndex - 1) & 1];
+            }
+            else
+            {
+                src = passIndex == 0 ? _currHistDiffRG : _svgfDiffRG[(passIndex - 1) & 1];
+                dst = _svgfDiffRG[passIndex & 1];
+            }
 
             GiAtrousRoot root = new(
                 _scene._frameViews.View,
@@ -1170,17 +1247,19 @@ public sealed partial class World3DScene
 
     private readonly record struct SsrtgiTraceState(
         bool Enabled, bool Only, bool Reference, float MaxDistanceMeters,
-        int MaxRaysPerCell, bool AdaptiveRayBudget, bool BounceMipEnabled, bool SvgfEnabled, int AtrousIterations)
+        int MaxRaysPerCell, bool AdaptiveRayBudget, bool BounceMipEnabled, bool SvgfEnabled, int AtrousIterations,
+        bool StochasticDiffuse)
     {
         /// <summary>Gets the mode bits consumed by the diffuse tracer.</summary>
         public uint Flags => (Enabled ? 1u : 0u) | (Only ? 2u : 0u) | (Reference ? 4u : 0u) | (AdaptiveRayBudget ? 8u : 0u);
 
         /// <summary>Gets whether reconstruction uses the bounds for spatially interleaved screen directions.</summary>
-        public uint InterleavedDiffuse => Enabled ? 1u : 0u;
+        public uint InterleavedDiffuse => (Enabled || StochasticDiffuse) ? 1u : 0u;
 
         /// <summary>Gets whether two states are compatible for temporal history reuse.</summary>
         public bool MatchesHistory(in SsrtgiTraceState other) =>
             Enabled == other.Enabled && Only == other.Only && Reference == other.Reference
-            && MaxDistanceMeters == other.MaxDistanceMeters && MaxRaysPerCell == other.MaxRaysPerCell;
+            && MaxDistanceMeters == other.MaxDistanceMeters && MaxRaysPerCell == other.MaxRaysPerCell
+            && StochasticDiffuse == other.StochasticDiffuse;
     }
 }
