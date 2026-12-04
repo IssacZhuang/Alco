@@ -516,6 +516,7 @@ public sealed partial class World3DScene
                 {
                     bool useRestir = _pipeline._recordedRestirActive;
                     int raysPerCell = useRestir ? 1 : gi.Ssrtgi.MaxRaysPerCell;
+                    gi.EnsureReceiverOffsets(builder);
                     gi.SetupBinningBuffers(builder, raysPerCell);
 
                     if (useRestir)
@@ -542,7 +543,16 @@ public sealed partial class World3DScene
                         p.Read(gbuffer.Depth, RGUsage.ComputeRead);
                         p.Read(gbuffer.Normal, RGUsage.ComputeRead);
                         p.Read(gbuffer.Emissive, RGUsage.ComputeRead);
-                        if (gi.FrameReceiverOffsetsRG.IsValid) p.Read(gi.FrameReceiverOffsetsRG, RGUsage.ComputeRead);
+                        if (gi.FrameReceiverOffsetsRG.IsValid)
+                        {
+                            p.Read(gbuffer.Material, RGUsage.ComputeRead);
+                            if (gi.UseReceiverHistory)
+                            {
+                                p.Read(gbuffer.MotionVectors, RGUsage.ComputeRead);
+                                p.Read(gi.PrevGeometryRG, RGUsage.ComputeRead);
+                            }
+                            p.Write(gi.FrameReceiverOffsetsRG, RGUsage.ComputeWrite);
+                        }
                         p.Read(gi.BlueNoiseRG, RGUsage.ComputeRead);
                         p.Write(gi.CellFlagsRG, RGUsage.ComputeWrite);
                         p.Write(gi.MissRequestsRG, RGUsage.ComputeWrite);
@@ -704,7 +714,9 @@ public sealed partial class World3DScene
                 GPUBufferView directory = scene._gpu.Directory?.View ?? default;
                 bool useRestirDirect = !gi.Ssrtgi.Enabled && _pipeline._recordedRestirActive;
                 uint maxRays = useRestirDirect ? 1u : (uint)gi.Ssrtgi.MaxRaysPerCell;
-                uint restirFlags = useRestirDirect ? 1u : 0u;
+                bool writeReceiverOffsets = mode == 3u && gi.FrameReceiverOffsetsRG.IsValid;
+                bool useReceiverHistory = writeReceiverOffsets && gi.UseReceiverHistory;
+                uint restirFlags = (useRestirDirect ? 1u : 0u) | (useReceiverHistory ? 2u : 0u);
                 bool writeTextures = mode is 1u or 2u || (mode == 3u && !useRestirDirect);
 
                 return new TracerGiBvhFallbackRoot(
@@ -722,12 +734,14 @@ public sealed partial class World3DScene
                     GPUTextureId.FromSampled(context.GetTexture(gbuffer.Depth)),
                     GPUTextureId.FromSampled(context.GetTexture(gbuffer.Normal)),
                     GPUTextureId.FromSampled(context.GetTexture(gbuffer.Emissive)),
-                    (mode is 1u or 2u) ? GPUTextureId.FromSampled(context.GetTexture(gbuffer.Material)) : GPUTextureId.Invalid,
-                    gi.GetReceiverOffsets(in context),
+                    (mode is 1u or 2u || writeReceiverOffsets) ? GPUTextureId.FromSampled(context.GetTexture(gbuffer.Material)) : GPUTextureId.Invalid,
+                    writeReceiverOffsets ? gi.GetReceiverOffsetsStorage(in context) : gi.GetReceiverOffsets(in context),
                     writeTextures ? gi.RawDiffuseTexture.GetStorageId(0) : GPUTextureId.Invalid,
                     writeTextures ? gi.RawSpecularTexture.GetStorageId(0) : GPUTextureId.Invalid,
                     (mode != 0u && gi.FrameCoverageRG.IsValid) ? context.GetTexture(gi.FrameCoverageRG).StorageId : GPUTextureId.Invalid,
                     (mode == 3u && gi.CellFlagsRG.IsValid) ? context.GetTexture(gi.CellFlagsRG).StorageId : GPUTextureId.Invalid,
+                    useReceiverHistory ? GPUTextureId.FromSampled(context.GetTexture(gbuffer.MotionVectors)) : GPUTextureId.Invalid,
+                    useReceiverHistory ? GPUTextureId.FromSampled(context.GetTexture(gi.PrevGeometryRG)) : GPUTextureId.Invalid,
                     gi.Ssrtgi.MaxDistanceMeters,
                     maxRays,
                     mode,
@@ -912,7 +926,7 @@ public sealed partial class World3DScene
             GPUBufferView SharedFrame, GPUBufferView TracerFrame, GPUBufferView Views, GPUBufferView Directory,
             float MaxTraceDistance, uint FrameIndex, uint Reserved0, uint Reserved1);
 
-        [StructLayout(LayoutKind.Sequential, Size = 144)]
+        [StructLayout(LayoutKind.Sequential, Size = 152)]
         private readonly record struct TracerGiBvhFallbackRoot(
             GPUBufferView SharedFrame, GPUBufferView TracerFrame, GPUBufferView Views, GPUBufferView Directory,
             GPUBufferView WorkCounters, GPUBufferView BinMeta, GPUBufferView SortedMissSlots,
@@ -920,6 +934,7 @@ public sealed partial class World3DScene
             GPUTextureId DepthTex, GPUTextureId NormalTex, GPUTextureId EmissiveTex, GPUTextureId MaterialTex,
             GPUTextureId ReceiverOffsets, GPUTextureId OutDiffuseTex, GPUTextureId OutSpecularTex,
             GPUTextureId OutCoverage, GPUTextureId OutCellFlags,
+            GPUTextureId MotionTex, GPUTextureId PrevGeometryTex,
             float SsrtgiMaxDistance, uint MaxRaysPerCell, uint Mode, uint OctantIndex, uint RestirFlags);
 
         [StructLayout(LayoutKind.Sequential, Size = 128)]

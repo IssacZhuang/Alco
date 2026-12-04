@@ -194,7 +194,9 @@ public sealed partial class World3DScene
         public RGTexture RawDiffRG => _rawDiffRG;
         public RGTexture RawSpecRG => _rawSpecRG;
         public RGTexture CellFlagsRG => _cellFlagsRG;
+        public RGTexture PrevGeometryRG => _prevGeometryRG;
         public RGTexture PrevHistMomentsRG => _prevHistMomentsRG;
+        public bool UseReceiverHistory => _recordedHistoryCompatible && _submittedHalfRes && _recordedTemporalAlpha < 0.999f;
         public bool CanReadPrevMoments => _recordedHistoryCompatible && _recordedSsrtgi.SvgfEnabled && _prevHistMomentsRG.IsValid;
         public RGBuffer MissRequestsRG => _missRequestsRG;
         public RGBuffer MissResultsRG => _missResultsRG;
@@ -430,6 +432,18 @@ public sealed partial class World3DScene
                 pass.Read(previousGiGeometry, RGUsage.ComputeRead);
                 pass.Read(gbuffer.MotionVectors, RGUsage.ComputeRead);
             }
+        }
+
+        public void EnsureReceiverOffsets(RenderGraphBuilder builder)
+        {
+            if (!_recordedHalfRes || _frameReceiverOffsetsRG.IsValid)
+                return;
+            _frameReceiverOffsetsRG = builder.CreateTexture(new RGTextureDesc
+            {
+                Name = "World3D.Ssrtgi.ReceiverOffsets",
+                Extent = _rawDiffuse!.Extent,
+                Format = Format.R8Uint,
+            });
         }
 
         public void SetupDeferredCompositeReads(RenderGraphPassBuilder pass)
@@ -837,6 +851,9 @@ public sealed partial class World3DScene
 
         public GPUTextureId GetReceiverOffsets(in RenderGraphContext context) => _frameReceiverOffsetsRG.IsValid
             ? context.GetTexture(_frameReceiverOffsetsRG).SampledId : GPUTextureId.Invalid;
+
+        public GPUTextureId GetReceiverOffsetsStorage(in RenderGraphContext context) => _frameReceiverOffsetsRG.IsValid
+            ? context.GetTexture(_frameReceiverOffsetsRG).StorageId : GPUTextureId.Invalid;
 
         public void Dispose()
         {

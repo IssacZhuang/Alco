@@ -2,6 +2,7 @@
 module World3DTracerGiBvhFallback;
 
 import Core;
+import SharedSampler;
 import World3DSceneData;
 import World3DAtmosphere;
 import World3DGiCommon;
@@ -31,11 +32,13 @@ public struct TracerGiBvhFallbackRoot
     public GPUTextureId OutSpecularTex;
     public GPUTextureId OutCoverage;
     public GPUTextureId OutCellFlags;
+    public GPUTextureId MotionTex;
+    public GPUTextureId PrevGeometryTex;
     public float SsrtgiMaxDistance;
     public uint MaxRaysPerCell;
     public uint Mode; // 0 = Octant binned misses, 1 = Legacy compacted cells, 2 = Full direct BVH RTGI, 3 = Direct BVH raygen
     public uint OctantIndex;
-    public uint RestirFlags; // bit 0 = OutputReservoirs
+    public uint RestirFlags; // bit 0 = OutputReservoirs, bit 1 = UseReceiverHistory
 };
 
 static const float DIFFUSE_RETENTION = (1.0 - 0.04) * (20.0 / 21.0);
@@ -197,8 +200,22 @@ public void csMain<let collectWork : bool>(uint3 id : SV_DispatchThreadID, uint3
 
         uint2 cell = id.xy;
         uint cellIdx = cell.y * traceSize.x + cell.x;
-        uint2 fullPixel = voxel_trace_receiver(cell, frameIdx, sharedFrame.HalfResMode, fullSize, root.ReceiverOffsets);
-        float depth = depthTex.Load(int3(fullPixel, 0));
+        uint2 fullPixel;
+        float depth;
+        if (sharedFrame.HalfResMode != 0u && root.ReceiverOffsets.index != WORLD3D_GI_INVALID_INDEX)
+        {
+            World3DDiffuseReceiverHistory history = { root.PrevGeometryTex, root.MotionTex, root.MaterialTex, root.NormalTex };
+            if ((root.RestirFlags & 2u) == 0u || root.PrevGeometryTex.index == WORLD3D_GI_INVALID_INDEX)
+                history.geometry.index = 0xffffffffu;
+            fullPixel = world3d_select_diffuse_receiver(depthTex, shared_sampler_nearest_clamp(), cell,
+                frameIdx, fullSize, view.ViewportSizeInvSize.zw, history, depth);
+            gpu_texture<RWTexture2D<uint>>(root.ReceiverOffsets.index)[cell] = world3d_receiver_offset(fullPixel);
+        }
+        else
+        {
+            fullPixel = voxel_trace_receiver(cell, frameIdx, sharedFrame.HalfResMode, fullSize, root.ReceiverOffsets);
+            depth = depthTex.Load(int3(fullPixel, 0));
+        }
 
         bool useRestir = (root.RestirFlags & 1u) != 0u;
         uint maxRays = max(1u, min(root.MaxRaysPerCell, 8u));
@@ -333,7 +350,7 @@ public void csMain<let collectWork : bool>(uint3 id : SV_DispatchThreadID, uint3
         if ((root.RestirFlags & 1u) != 0u)
         {
             float3 shadingNormal = normalize(normalSample.xyz * 2.0 - 1.0);
-            float cosS = max(dot(shadingNormal, dir), 0.05);
+            float cosS = max(dot(shadingNormal, dir), 0.15);
 
             World3DTracerGiReservoirGpu res = (World3DTracerGiReservoirGpu)0;
             if (didHit)

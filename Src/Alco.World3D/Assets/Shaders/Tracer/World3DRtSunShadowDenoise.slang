@@ -191,7 +191,9 @@ public void csMain(uint3 id : SV_DispatchThreadID)
                     float prevBlock = histBlockSum / histW;
                     float prevLen = histLenSum / histW;
 
-                    float clampBand = max(1.5 * sigma, 0.02);
+                    float support = saturate((wSum - 1.5) / 4.0);
+                    float minBand = lerp(0.85, 0.05, support);
+                    float clampBand = max(2.0 * sigma, minBand);
                     float clampedHist = clamp(prevSqrt, m1 - clampBand, m1 + clampBand);
                     histLen = min(root.MaxHistory, prevLen + 1.0);
                     float alpha = max(rcp(max(root.MaxHistory, 1.0)), rcp(histLen));
@@ -258,7 +260,7 @@ public void csMain(uint3 id : SV_DispatchThreadID)
     }
 
     float ign = frac(52.9829189 * frac(0.06711056 * float(pixel.x) + 0.00583715 * float(pixel.y)));
-    float angle = (ign + frac(float(root.FrameIndex & 63u) * 0.6180339887)) * 6.2831853;
+    float angle = ign * 6.2831853;
     float s = sin(angle);
     float c = cos(angle);
 

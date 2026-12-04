@@ -58,6 +58,8 @@ public sealed partial class World3DScene
                 if (!directStage && pipeline._sharedGi.FrameDirectBaseRG.IsValid)
                 {
                     pass.Read(pipeline._sharedGi.FrameDirectBaseRG, RGUsage.ComputeRead);
+                    if (pipeline._sharedGi.Enabled && !pipeline._sharedGi.Ssrtgi.Only)
+                        pass.Read(gbuffer.Emissive, RGUsage.ComputeRead);
                 }
                 else
                 {
@@ -111,6 +113,11 @@ public sealed partial class World3DScene
                         root.MotionVectors = context.GetTexture(gbuffer.MotionVectors).SampledId;
                     float specularScale = MathF.Max(0f, scene.Tracer.Gi.IndirectSpecularIntensity);
                     pipeline._sharedGi.ApplyDeferredCompositeRoot(in context, ref root, specularScale);
+                    if ((root.GiFlags & 1u) != 0u && !pipeline._sharedGi.Ssrtgi.Only)
+                    {
+                        root.Emissive = context.GetTexture(gbuffer.Emissive).SampledId;
+                        root.GiFlags |= 8u;
+                    }
                 }
 
                 Extent3D extent = context.GetExtent(_hdr);

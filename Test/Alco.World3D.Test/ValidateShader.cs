@@ -41,7 +41,7 @@ public sealed class ValidateShader
     [
         ("World3DRtSunShadow", 112u),
         ("World3DVolumetricLightMarchTracer", 112u),
-        ("World3DTracerGiBvhFallback", 144u),
+        ("World3DTracerGiBvhFallback", 152u),
         ("World3DTracerRadCacheUpdate", 48u),
         ("World3DTracerGiRestir", 128u),
     ];

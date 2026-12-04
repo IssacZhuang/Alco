@@ -248,21 +248,27 @@ public void csMain(uint3 id : SV_DispatchThreadID, uint3 groupId : SV_GroupID, u
 
     if (root.HalfResMode != 0u)
     {
-        float invWeight = rcp(max(sumW, 1e-5));
-        float2 meanOffset = fit.offset * invWeight;
-        float4 response = normalResponse(fit, invWeight, meanOffset, lobeLuminance(spatialDiff.rgb, spatialSpec.rgb));
         if (root.InterleavedDiffuse != 0u)
+        {
             spatialDiff = reuseScreenDiffuse(root, int2(id.xy), int2(centerFull), centerDepth, centerN,
                 depthTex, normalTex, rawDiffTex, sumDiff, sumW);
-        float geomY = gpu_texture<Texture2D<float4>>(root.EmissiveTex.index).Load(centerFullInt).a;
-        float3 geomNormal = decodeGeometryNormal(float2(normalSample.a, geomY));
-        float2 toGeometry = voxel_normal_coords(geomNormal - centerN, axis) - meanOffset;
-        float2 shift = float2(dot(response.xy, toGeometry), dot(response.zw, toGeometry));
-        float2 scale = rcp(max(1.0, max(-2.0 * shift, shift)));
-        float2 gain = 1.0 + shift * scale;
-        spatialDiff.rgb *= gain.x;
-        spatialSpec.rgb *= gain.y;
-        gpu_texture<RWTexture2D<float4>>(root.OutNormalResponseTex.index)[id.xy] = response * (scale / gain).xxyy;
+            gpu_texture<RWTexture2D<float4>>(root.OutNormalResponseTex.index)[id.xy] = float4(0.0);
+        }
+        else
+        {
+            float invWeight = rcp(max(sumW, 1e-5));
+            float2 meanOffset = fit.offset * invWeight;
+            float4 response = normalResponse(fit, invWeight, meanOffset, lobeLuminance(spatialDiff.rgb, spatialSpec.rgb));
+            float geomY = gpu_texture<Texture2D<float4>>(root.EmissiveTex.index).Load(centerFullInt).a;
+            float3 geomNormal = decodeGeometryNormal(float2(normalSample.a, geomY));
+            float2 toGeometry = voxel_normal_coords(geomNormal - centerN, axis) - meanOffset;
+            float2 shift = float2(dot(response.xy, toGeometry), dot(response.zw, toGeometry));
+            float2 scale = rcp(max(1.0, max(-2.0 * shift, shift)));
+            float2 gain = 1.0 + shift * scale;
+            spatialDiff.rgb *= gain.x;
+            spatialSpec.rgb *= gain.y;
+            gpu_texture<RWTexture2D<float4>>(root.OutNormalResponseTex.index)[id.xy] = response * (scale / gain).xxyy;
+        }
     }
     else
     {

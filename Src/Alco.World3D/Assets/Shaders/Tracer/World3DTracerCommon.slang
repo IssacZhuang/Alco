@@ -363,6 +363,11 @@ public bool world3d_tracer_trace_closest_gi(
             Texture2D<float4> tex = gpu_texture<Texture2D<float4>>(gpu_nonuniform_index(material.BaseColorTexture.index));
             baseColor *= tex.SampleLevel(samp, uv, mip).rgb;
         }
+        if (material.MetallicRoughnessTexture.index != 0xffffffffu && mr.x > 1e-4)
+        {
+            Texture2D<float4> tex = gpu_texture<Texture2D<float4>>(gpu_nonuniform_index(material.MetallicRoughnessTexture.index));
+            mr *= tex.SampleLevel(samp, uv, min(mip + 1.0, 7.0)).bg;
+        }
         if (material.EmissiveTexture.index != 0xffffffffu && any(material.EmissiveAlphaCutoff.rgb > 1e-6))
         {
             Texture2D<float4> tex = gpu_texture<Texture2D<float4>>(gpu_nonuniform_index(material.EmissiveTexture.index));

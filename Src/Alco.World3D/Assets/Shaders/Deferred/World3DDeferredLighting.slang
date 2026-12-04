@@ -201,6 +201,21 @@ float3 shadowDebugColor(uint debugView, World3DShadowEval shadow)
         * (0.4 + 0.6 * shadow.Visibility);
 }
 
+float3 synthesizeSpecularFallback(float3 reflDir, float3 geomNormal, float3 diffAccum, float diffuseSkyVis,
+    float roughness, float3 skyHorizon, float3 skyZenith, float ambientFloor)
+{
+    float skyHorizonW = smoothstep(-0.08 - roughness * 0.25, 0.18 + roughness * 0.65, reflDir.z);
+    float3 skyCol = lerp(skyHorizon * 0.65, skyZenith, pow(saturate(reflDir.z), 0.55)) * skyHorizonW;
+    float3 groundBounce = lerp(float3(0.04, 0.036, 0.032), float3(0.08, 0.095, 0.12), saturate(reflDir.z * 0.5 + 0.5));
+    float skyOcc = saturate(diffuseSkyVis * 1.15);
+    skyOcc *= skyOcc;
+    float roughSkyAtten = lerp(0.55, 0.18, saturate(roughness));
+    float3 skySpec = skyCol * (skyOcc * roughSkyAtten) + ambientFloor * groundBounce * diffuseSkyVis;
+    float3 specRadiance = lerp(skySpec, diffAccum, smoothstep(0.35, 0.90, roughness) * 0.85);
+    float h = saturate(1.0 + 1.3 * dot(reflDir, geomNormal));
+    return specRadiance * (h * h);
+}
+
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void MainCS(uint3 id : SV_DispatchThreadID)
@@ -313,8 +328,23 @@ void MainCS(uint3 id : SV_DispatchThreadID)
     if (giActive && !shadowDebug)
     {
         giDiff = loadGBuffer(root.GiDiffuse, pixel);
-        if (root.GiSpecular.index != 0u)
+        if ((root.GiFlags & 8u) != 0u)
+        {
+            float4 nSamp = loadGBuffer(root.Normal, pixel);
+            float3 nSpec = normalize(nSamp.xyz * 2.0 - 1.0);
+            float gY = loadGBuffer(root.Emissive, pixel).a;
+            float3 gNorm = decodeGeometryNormal(float2(nSamp.a, gY));
+            float rough = clamp(loadGBuffer(root.Material, pixel).y, 0.02, 1.0);
+            float3 rDir = reflect(ray, nSpec);
+            if (dot(rDir, gNorm) < 0.0)
+                rDir = normalize(rDir - gNorm * dot(rDir, gNorm) + gNorm * 0.05);
+            giSpec = float4(synthesizeSpecularFallback(rDir, gNorm, giDiff.rgb, giDiff.a, rough,
+                root.SkyHorizonAndDiscBrightness.xyz, root.SkyZenith.xyz, root.Sky.w), 1.0);
+        }
+        else if (root.GiSpecular.index != 0u)
+        {
             giSpec = loadGBuffer(root.GiSpecular, pixel);
+        }
     }
 
     if (debugView == 7u)

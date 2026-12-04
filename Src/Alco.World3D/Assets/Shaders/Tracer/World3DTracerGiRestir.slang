@@ -36,13 +36,14 @@ public struct TracerGiRestirRoot
     public uint Reserved2;
 };
 
-static const float2 RESTIR_SPATIAL_OFFSETS[5] =
+static const float2 RESTIR_SPATIAL_OFFSETS[6] =
 {
-    float2(1.000, 0.000) * 0.45,
-    float2(-0.416, 0.909) * 0.62,
-    float2(-0.654, -0.757) * 0.78,
-    float2(0.892, -0.452) * 0.90,
-    float2(-0.210, 0.978) * 1.00,
+    float2( 1.000,  0.000) * 0.28,
+    float2(-0.500,  0.866) * 0.42,
+    float2(-0.500, -0.866) * 0.56,
+    float2( 0.866,  0.500) * 0.72,
+    float2(-0.866,  0.500) * 0.86,
+    float2( 0.000, -1.000) * 1.00,
 };
 
 uint pcgNext(inout uint state)
@@ -111,10 +112,10 @@ bool evalSampleAtReceiver(
 
     gCurr = cosH / max(distSq, 1e-4);
     float j = gCurr / s.SampleCosDistSq;
-    if (!isfinite(j) || j > 10.0 || j < 0.05)
+    if (!isfinite(j) || j > 6.0 || j < 0.12)
         return false;
 
-    jacobian = min(j, 4.0);
+    jacobian = min(j, 2.0);
     pHat = lum * cosS;
     return true;
 }
@@ -246,11 +247,34 @@ public void csMain(uint3 id : SV_DispatchThreadID)
                     ? int2(floor((prevFullPixel + 0.5) * 0.5))
                     : int2(floor(prevFullPixel + 0.5));
                 prevCellI = clamp(prevCellI, int2(0), int2(traceSize) - 1);
-                uint2 prevCell = uint2(prevCellI);
                 float4 prevGeo = gpu_texture<Texture2D<float4>>(root.PrevGeoTex.index).Load(int3(prevCellI, 0));
-                if (dot(prevGeo.xyz, prevGeo.xyz) > 0.5
-                    && abs(prevGeo.w - expectedLogDepth) <= 0.0625
-                    && dot(prevGeo.xyz, geomNormal) >= 0.85)
+                bool matched = dot(prevGeo.xyz, prevGeo.xyz) > 0.5
+                    && abs(prevGeo.w - expectedLogDepth) <= 0.05
+                    && dot(prevGeo.xyz, geomNormal) >= 0.88;
+                if (!matched && sharedFrame.HalfResMode != 0u)
+                {
+                    const int2 neighborOffs[4] = { int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) };
+                    float bestDepthErr = 1e9;
+                    [unroll]
+                    for (uint ni = 0u; ni < 4u; ++ni)
+                    {
+                        int2 candCell = clamp(prevCellI + neighborOffs[ni], int2(0), int2(traceSize) - 1);
+                        float4 candGeo = gpu_texture<Texture2D<float4>>(root.PrevGeoTex.index).Load(int3(candCell, 0));
+                        float depthErr = abs(candGeo.w - expectedLogDepth);
+                        if (dot(candGeo.xyz, candGeo.xyz) > 0.5
+                            && depthErr <= 0.05
+                            && dot(candGeo.xyz, geomNormal) >= 0.88
+                            && depthErr < bestDepthErr)
+                        {
+                            bestDepthErr = depthErr;
+                            prevCellI = candCell;
+                            prevGeo = candGeo;
+                            matched = true;
+                        }
+                    }
+                }
+                uint2 prevCell = uint2(prevCellI);
+                if (matched)
                 {
                     uint prevIdx = prevCell.y * traceSize.x + prevCell.x;
                     World3DTracerGiReservoirGpu prevRes = gpu_load<World3DTracerGiReservoirGpu>(root.PrevTemporalReservoirs, prevIdx);
@@ -261,7 +285,7 @@ public void csMain(uint3 id : SV_DispatchThreadID)
                     tracer_reservoir_unpack_meta(prevRes.PackedMeta, prevM, prevSkyVis, prevIsSky, prevValid);
                     uint maxTemporalM = root.TemporalBlendSpeed >= 30.0
                         ? 0u
-                        : clamp(uint(round(20.0 / max(root.TemporalBlendSpeed, 0.5))), 1u, 8u);
+                        : clamp(uint(round(36.0 / max(root.TemporalBlendSpeed, 0.5))), 1u, 16u);
                     if (prevValid && prevM > 0u && maxTemporalM > 0u)
                     {
                         uint clampedPrevM = min(prevM, maxTemporalM);
@@ -295,7 +319,7 @@ public void csMain(uint3 id : SV_DispatchThreadID)
             }
         }
 
-        float finalW = (selPHat > 1e-7 && totalM > 0u) ? min(wSum / (float(totalM) * selPHat), 20.0) : 0.0;
+        float finalW = (selPHat > 1e-7 && totalM > 0u) ? min(wSum / (float(totalM) * selPHat), 8.0) : 0.0;
         float finalSkyVis = saturate(skyVisAccum / float(max(totalM, 1u)));
 
         World3DTracerGiReservoirGpu outRes = sel;
@@ -370,11 +394,11 @@ public void csMain(uint3 id : SV_DispatchThreadID)
     float angle = (bn.x + frac(float(frameIdx & 255u) * 0.6180339887)) * 6.2831853;
     float cosA = cos(angle);
     float sinA = sin(angle);
-    float radius = sharedFrame.HalfResMode != 0u ? 10.0 : 18.0;
+    float radius = sharedFrame.HalfResMode != 0u ? 7.0 : 12.0;
     uint rng = (cell.x * 0x85ebca6bu) ^ (cell.y * 0xc2b2ae35u) ^ (frameIdx * 0x9e3779b9u) ^ 0x517cc1b7u;
 
     [unroll]
-    for (uint k = 0u; k < 5u; ++k)
+    for (uint k = 0u; k < 6u; ++k)
     {
         float2 o = RESTIR_SPATIAL_OFFSETS[k];
         float2 rotated = float2(o.x * cosA - o.y * sinA, o.x * sinA + o.y * cosA) * radius;
@@ -383,7 +407,7 @@ public void csMain(uint3 id : SV_DispatchThreadID)
             continue;
 
         float4 nGeo = currGeoTex.Load(int3(nCell, 0));
-        if (dot(nGeo.xyz, nGeo.xyz) <= 0.5 || dot(nGeo.xyz, geomNormal) < 0.85 || abs(nGeo.w - logDepth) > 0.08)
+        if (dot(nGeo.xyz, nGeo.xyz) <= 0.5 || dot(nGeo.xyz, geomNormal) < 0.90 || abs(nGeo.w - logDepth) > 0.02)
             continue;
 
         uint nIdx = uint(nCell.y) * traceSize.x + uint(nCell.x);
@@ -430,7 +454,7 @@ public void csMain(uint3 id : SV_DispatchThreadID)
         }
     }
 
-    float finalW = (selPHat > 1e-7 && totalM > 0u) ? min(wSum / (float(totalM) * selPHat), 20.0) : 0.0;
+    float finalW = (selPHat > 1e-7 && totalM > 0u) ? min(wSum / (float(totalM) * selPHat), 8.0) : 0.0;
     bool hasTlas = (tf.Flags & TRACER_RADCACHE_FLAG_HAS_TLAS) != 0u;
     float maxTraceDist = max(tf.SunColorAndMaxDistance.w, 1.0);
 
@@ -470,8 +494,8 @@ public void csMain(uint3 id : SV_DispatchThreadID)
     float diffuseSkyVis = saturate(skyVisAccum / float(max(totalM, 1u)));
     float meanL = lumaSum / max(lumaCount, 1.0);
     float varL = max(0.0, lumaSqSum / max(lumaCount, 1.0) - meanL * meanL);
-    float effM = clamp(float(totalM), 1.0, 24.0);
-    float diffuseNoise = saturate(2.0 * varL / (effM * max(meanL * meanL, 2.5e-5)));
+    float speedAtten = saturate((24.0 - root.TemporalBlendSpeed) / 12.0);
+    float diffuseNoise = saturate(varL / max(meanL * meanL, 2.5e-5)) * speedAtten;
 
     float3 material = gpu_texture<Texture2D<float4>>(root.MaterialTex.index).Load(fullCoord).xyz;
     float3 rawReflDir = reflect(-viewDir, shadingNormal);
