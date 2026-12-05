@@ -116,6 +116,10 @@ public void csMain(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID, uint la
             }
             else
             {
+                float3 anchorPos = world3d_tracer_anchor_relative_pos(view, eyeRelPos);
+                float viewDist = max(length(eyeRelPos), 1.0);
+                float selfMaxT = max(0.10, viewDist * 0.010);
+                float selfPlaneEps = max(0.002, viewDist * 0.0003);
                 float3 origin = world3d_tracer_sun_ray_origin(view, eyeRelPos, nGeom, sunDir);
                 float tanR = root.SunDirAndTanRadius.w;
                 float tMax = max(root.MaxDistance, 1.0);
@@ -129,7 +133,9 @@ public void csMain(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID, uint la
                     float3 rayDir = world3d_tracer_sun_disc_dir(
                         sunDir, tanR, pixel, root.FrameIndex, root.SampleOffset + s, max(root.TotalSamples, samples));
                     float hitT;
-                    if (world3d_tracer_trace_sun_closest(root.Directory, origin, rayDir, 0.001, tMax, rayMask, alphaMask, hitT))
+                    if (world3d_tracer_trace_sun_closest(
+                            root.Directory, origin, rayDir, 0.001, tMax, rayMask, alphaMask,
+                            anchorPos, selfMaxT, selfPlaneEps, hitT))
                     {
                         minBlocker = min(minBlocker, hitT);
                     }
@@ -229,6 +235,10 @@ public void csMain(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID, uint la
     float4 eyeRelativeH = mul(float4(ndc, depth, 1.0), view.CameraInvVP);
     float3 eyeRelPos = eyeRelativeH.xyz / max(eyeRelativeH.w, 1e-6);
 
+    float3 anchorPos = world3d_tracer_anchor_relative_pos(view, eyeRelPos);
+    float viewDist = max(length(eyeRelPos), 1.0);
+    float selfMaxT = max(0.10, viewDist * 0.010);
+    float selfPlaneEps = max(0.002, viewDist * 0.0003);
     float3 origin = world3d_tracer_sun_ray_origin(view, eyeRelPos, nGeom, sunDir);
     float tanR = root.SunDirAndTanRadius.w;
     float tMax = max(root.MaxDistance, 1.0);
@@ -245,7 +255,9 @@ public void csMain(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID, uint la
         float3 rayDir = world3d_tracer_sun_disc_dir(
             sunDir, tanR, pixel, root.FrameIndex, root.SampleOffset + s, max(root.TotalSamples, root.SampleOffset + extra));
         float hitT;
-        if (world3d_tracer_trace_sun_closest(root.Directory, origin, rayDir, 0.001, tMax, rayMask, alphaMask, hitT))
+        if (world3d_tracer_trace_sun_closest(
+                root.Directory, origin, rayDir, 0.001, tMax, rayMask, alphaMask,
+                anchorPos, selfMaxT, selfPlaneEps, hitT))
             minBlocker = min(minBlocker, hitT);
         else
             visSum += 1.0;

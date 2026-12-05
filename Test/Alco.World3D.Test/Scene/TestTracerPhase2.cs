@@ -706,6 +706,140 @@ public sealed class TestTracerPhase2
         Assert.That(pillarLuma, Is.LessThan(5.0), "Dark foreground pillar must not suffer depth/plane edge bleed.");
     }
 
+    /// <summary>Verifies double-sided alpha-masked foliage with stylized vertex normals does not crush to black under Tracer GI or ReSTIR.</summary>
+    [TestCase(GraphicsBackend.Vulkan)]
+    [TestCase(GraphicsBackend.Dx12)]
+    public void TracerGi_AlphaMaskedStylizedNormalFoliageDoesNotCrushToBlack(GraphicsBackend backend)
+    {
+        using TracerHarness h = CreateRayQueryHarnessOrIgnore(backend);
+        World3DScene scene = h.Scene;
+        Assert.That(scene.Tracer.Gi.EnableAlphaMask, Is.True, "Tracer GI must enable alpha-mask AnyHit by default.");
+
+        ConfigureBaselineScene(scene);
+        scene.Lighting = scene.Lighting with
+        {
+            DirectionToSun = Vector3.Normalize(new Vector3(0.35f, 0.15f, 0.92f)),
+            SunIntensity = 18f,
+            SkyExposure = 1f,
+            AmbientFloor = 0f,
+        };
+        scene.Tracer.Gi.HalfResolutionTrace = false;
+        scene.Tracer.Gi.SsrtgiEnabled = false;
+        scene.Tracer.Gi.IndirectDiffuseIntensity = 2.5f;
+        scene.Tracer.Gi.TemporalBlendSpeed = 24f;
+        scene.Tracer.Gi.RadianceCacheEnabled = true;
+        scene.Tracer.Gi.RadianceCacheSecondaryBounce = true;
+
+        // Leaf card texture: opaque bright green center (UV 0.25..0.75), transparent black outer border.
+        byte[] centerLeafPixels = CreateCutoutTextureBytes(size: 16, centerOpaque: true, r: 96, g: 196, b: 64);
+        // Screen cutout texture: transparent center hole (UV 0.125..0.875), opaque green outer frame.
+        byte[] holeFramePixels = CreateCutoutTextureBytes(size: 16, centerOpaque: false, r: 96, g: 196, b: 64);
+        TextureDesc texDesc = new() { Extent = new Extent3D(16, 16, 1), Format = Format.Rgba8Unorm };
+        Assert.That(scene.TryCreateTexture(texDesc, centerLeafPixels, out WorldTextureHandle centerLeafTex), Is.True);
+        Assert.That(scene.TryCreateTexture(texDesc, holeFramePixels, out WorldTextureHandle holeFrameTex), Is.True);
+
+        Assert.That(scene.TryAttachSector(out WorldSectorHandle sector), Is.True);
+        Assert.That(scene.TryRegisterMaterial(new World3DMaterialDesc
+        {
+            BaseColor = Vector4.One,
+            BaseColorTexture = centerLeafTex,
+            Sampler = World3DMaterialSampler.NearestClamp,
+            AlphaMode = World3DAlphaMode.Mask,
+            AlphaCutoff = 0.5f,
+            DoubleSided = true,
+            Roughness = 0.85f,
+        }, out WorldMaterialHandle leafCardMat), Is.True);
+        Assert.That(scene.TryRegisterMaterial(new World3DMaterialDesc
+        {
+            BaseColor = Vector4.One,
+            BaseColorTexture = holeFrameTex,
+            Sampler = World3DMaterialSampler.NearestClamp,
+            AlphaMode = World3DAlphaMode.Mask,
+            AlphaCutoff = 0.5f,
+            DoubleSided = true,
+            Roughness = 0.85f,
+        }, out WorldMaterialHandle holeCardMat), Is.True);
+        Assert.That(scene.TryRegisterMaterial(new World3DMaterialDesc
+        {
+            BaseColor = new Vector4(0.45f, 0.80f, 0.28f, 1f),
+            Roughness = 0.9f,
+        }, out WorldMaterialHandle sunlitFoliageGroundMat), Is.True);
+
+        // Vertical +X-facing quad with stylized +UnitZ normals: viewed from -X, DoubleSided flips n to -UnitZ so dot(geomN, viewDir) < 0.
+        VertexPBR[] stylizedVerts =
+        [
+            new(new Vector3(0f, -2.0f, -2.0f), Vector3.UnitZ, new Vector2(0f, 1f)),
+            new(new Vector3(0f, 2.0f, -2.0f), Vector3.UnitZ, new Vector2(1f, 1f)),
+            new(new Vector3(0f, 2.0f, 2.0f), Vector3.UnitZ, new Vector2(1f, 0f)),
+            new(new Vector3(0f, -2.0f, 2.0f), Vector3.UnitZ, new Vector2(0f, 0f)),
+        ];
+        uint[] quadIndices = [0, 1, 2, 0, 2, 3];
+        Assert.That(scene.TryRegisterGeometry(new Vector3(-0.05f, -2f, -2f), new Vector3(0.05f, 2f, 2f), out WorldGeometryHandle verticalCardGeom), Is.True);
+        Assert.That(scene.TryQueueGeometryLod(verticalCardGeom, 0, stylizedVerts, quadIndices), Is.True);
+
+        VertexPBR[] horizVerts =
+        [
+            new(new Vector3(-3f, -3f, 0f), Vector3.UnitZ, new Vector2(0f, 0f)),
+            new(new Vector3(3f, -3f, 0f), Vector3.UnitZ, new Vector2(1f, 0f)),
+            new(new Vector3(3f, 3f, 0f), Vector3.UnitZ, new Vector2(1f, 1f)),
+            new(new Vector3(-3f, 3f, 0f), Vector3.UnitZ, new Vector2(0f, 1f)),
+        ];
+        uint[] horizIndices = [0, 1, 2, 0, 2, 3];
+        Assert.That(scene.TryRegisterGeometry(new Vector3(-3f, -3f, -0.05f), new Vector3(3f, 3f, 0.05f), out WorldGeometryHandle horizCardGeom), Is.True);
+        Assert.That(scene.TryQueueGeometryLod(horizCardGeom, 0, horizVerts, horizIndices), Is.True);
+
+        WorldGeometryHandle box = UploadBoxGeometry(scene);
+        // Target stylized-normal vertical foliage card (back side relative to sun, flipped normal pointing downward toward sunlit ground).
+        Assert.That(scene.TryAddInstance(new World3DInstanceDesc(sector, verticalCardGeom, leafCardMat, TransformAt(2.0, 0.0, 2.0)), out _), Is.True);
+        // Transparent-centered perforated foliage card directly below target card (must not block GI/spatial visibility with opaque bbox).
+        Assert.That(scene.TryAddInstance(new World3DInstanceDesc(sector, horizCardGeom, holeCardMat, TransformAt(2.0, 0.0, 0.9)), out _), Is.True);
+        // Sunlit ground & foliage bounce surface beneath the perforated card.
+        Assert.That(scene.TryAddInstance(new World3DInstanceDesc(sector, box, sunlitFoliageGroundMat, TransformAt(2.0, 0.0, -0.5, 8f, 8f, 0.5f)), out _), Is.True);
+
+        using Texture output = h.CreateOutput(128, 128);
+        World3DCamera cam = LookAt(new Vector3(-2.5f, 0.0f, 2.8f), new Vector3(2.0f, 0.0f, 2.0f));
+
+        foreach (bool restirEnabled in new[] { true, false })
+        {
+            scene.Tracer.Gi.RestirGiEnabled = restirEnabled;
+            scene.InvalidateTracerGi();
+            scene.LightingDebugView = World3DLightingDebugView.GiDiffuse;
+            for (int i = 0; i < 16; ++i)
+                h.SubmitFrame(output, cam);
+            double giLuma = AverageRegionLuma(ReadPixels(h.System, output, 128), 128, 52, 76, 52, 76);
+
+            scene.LightingDebugView = World3DLightingDebugView.None;
+            for (int i = 0; i < 4; ++i)
+                h.SubmitFrame(output, cam);
+            double finalLuma = AverageRegionLuma(ReadPixels(h.System, output, 128), 128, 52, 76, 52, 76);
+
+            TestContext.WriteLine($"[{backend}] FoliageCard Restir={restirEnabled}: GiDiffuse={giLuma:F2}, Final={finalLuma:F2}");
+            Assert.That(giLuma, Is.GreaterThan(20.0), $"Stylized-normal alpha-masked foliage GiDiffuse must not crush to black (Restir={restirEnabled}).");
+            Assert.That(finalLuma, Is.GreaterThan(15.0), $"Stylized-normal alpha-masked foliage final output must not crush to black (Restir={restirEnabled}).");
+        }
+    }
+
+    private static byte[] CreateCutoutTextureBytes(int size, bool centerOpaque, byte r, byte g, byte b)
+    {
+        byte[] pixels = new byte[size * size * 4];
+        int lo = centerOpaque ? size / 4 : size / 8;
+        int hi = size - lo;
+        for (int y = 0; y < size; ++y)
+        {
+            for (int x = 0; x < size; ++x)
+            {
+                bool inside = x >= lo && x < hi && y >= lo && y < hi;
+                bool opaque = centerOpaque ? inside : !inside;
+                int o = (y * size + x) * 4;
+                pixels[o + 0] = opaque ? r : (byte)0;
+                pixels[o + 1] = opaque ? g : (byte)0;
+                pixels[o + 2] = opaque ? b : (byte)0;
+                pixels[o + 3] = opaque ? (byte)255 : (byte)0;
+            }
+        }
+        return pixels;
+    }
+
     private static void ComputeRegionStats(byte[] px, int size, int x0, int x1, int y0, int y1, out double mean, out double stdDev)
     {
         double sum = 0.0;

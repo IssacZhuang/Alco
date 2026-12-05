@@ -578,6 +578,73 @@ public bool world3d_try_get_geometry_views(GPUBufferView directory, World3DGeome
 }
 
 [ForceInline]
+public uint4 world3d_load_instance_meta(GPUBufferView directory, uint slot)
+{
+    GPUBufferView page = world3d_lookup_page(directory, WORLD3D_INSTANCE_WINDOW, slot / WORLD3D_TABLE_PAGE_SIZE);
+    if (page.Index == 0u)
+        return uint4(0u);
+    uint byteOffset = (slot % WORLD3D_TABLE_PAGE_SIZE) * 128u + 112u;
+    return gpu_load<uint4>(gpu_offset_bytes(page, byteOffset), 0u);
+}
+
+[ForceInline]
+public float3x3 world3d_load_instance_linear(GPUBufferView directory, uint slot)
+{
+    GPUBufferView page = world3d_lookup_page(directory, WORLD3D_INSTANCE_WINDOW, slot / WORLD3D_TABLE_PAGE_SIZE);
+    if (page.Index == 0u)
+        return (float3x3)0;
+    uint baseByte = (slot % WORLD3D_TABLE_PAGE_SIZE) * 128u;
+    float3 r0 = gpu_load<float3>(gpu_offset_bytes(page, baseByte + 0u), 0u);
+    float3 r1 = gpu_load<float3>(gpu_offset_bytes(page, baseByte + 16u), 0u);
+    float3 r2 = gpu_load<float3>(gpu_offset_bytes(page, baseByte + 32u), 0u);
+    return float3x3(r0, r1, r2);
+}
+
+[ForceInline]
+public bool world3d_try_load_material_alpha(GPUBufferView directory, uint slot,
+    out float baseAlpha, out float alphaCutoff, out uint samplerIndex, out uint baseColorTexIndex)
+{
+    GPUBufferView page = world3d_lookup_page(directory, WORLD3D_MATERIAL_WINDOW, slot / WORLD3D_TABLE_PAGE_SIZE);
+    if (page.Index == 0u)
+    {
+        baseAlpha = 0.0;
+        alphaCutoff = 0.0;
+        samplerIndex = 0xffffffffu;
+        baseColorTexIndex = 0xffffffffu;
+        return false;
+    }
+    uint baseByte = (slot % WORLD3D_TABLE_PAGE_SIZE) * 64u;
+    baseAlpha = gpu_load<float>(gpu_offset_bytes(page, baseByte + 12u), 0u);
+    alphaCutoff = gpu_load<float>(gpu_offset_bytes(page, baseByte + 28u), 0u);
+    samplerIndex = gpu_load<uint>(gpu_offset_bytes(page, baseByte + 44u), 0u);
+    baseColorTexIndex = gpu_load<uint>(gpu_offset_bytes(page, baseByte + 48u), 0u);
+    return true;
+}
+
+[ForceInline]
+public bool world3d_try_get_geometry_lod_views(GPUBufferView directory, uint geometrySlot, uint lod,
+    out GPUBufferView vertices, out GPUBufferView indices, out uint indexCount)
+{
+    vertices = (GPUBufferView)0;
+    indices = (GPUBufferView)0;
+    indexCount = 0u;
+    GPUBufferView page = world3d_lookup_page(directory, WORLD3D_GEOMETRY_WINDOW, geometrySlot / WORLD3D_TABLE_PAGE_SIZE);
+    if (page.Index == 0u || lod >= WORLD3D_MAX_GEOMETRY_LODS)
+        return false;
+    uint entryByte = ((geometrySlot % WORLD3D_TABLE_PAGE_SIZE) * WORLD3D_MAX_GEOMETRY_LODS + lod) * 64u;
+    uint4 head = gpu_load<uint4>(gpu_offset_bytes(page, entryByte), 0u);
+    indexCount = gpu_load<uint>(gpu_offset_bytes(page, entryByte + 16u), 0u);
+    if (indexCount == 0u)
+        return false;
+    GPUBufferView payloadPage = world3d_lookup_page(directory, WORLD3D_GEOMETRY_PAYLOAD_WINDOW, head.x);
+    if (payloadPage.Index == 0u)
+        return false;
+    vertices = gpu_offset_bytes(payloadPage, head.y);
+    indices = gpu_offset_bytes(payloadPage, head.z);
+    return true;
+}
+
+[ForceInline]
 public World3DVertexGpu world3d_load_vertex(GPUBufferView vertices, uint vertex)
 {
     return gpu_load<World3DVertexGpu>(vertices, vertex);

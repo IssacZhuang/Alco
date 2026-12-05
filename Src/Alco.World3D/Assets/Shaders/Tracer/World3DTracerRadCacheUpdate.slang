@@ -71,6 +71,7 @@ public void csMain(uint3 id : SV_DispatchThreadID)
         + view.EyeLocalNear.xyz;
 
     bool collectCounters = (tf.Flags & TRACER_RADCACHE_FLAG_COLLECT_COUNTERS) != 0u;
+    bool enableAlphaMask = (tf.Flags & TRACER_RADCACHE_FLAG_ALPHA_MASK) != 0u;
     uint rayCount = probeCount > 4096u ? 1u : 2u;
     float2 phase = probeHash2(probe.Seed, root.FrameIndex, id.x);
     float3 origin = probe.Position + normal * 0.02;
@@ -84,7 +85,7 @@ public void csMain(uint3 id : SV_DispatchThreadID)
             tracer_radcache_count(tf, TRACER_RADCACHE_COUNTER_SECONDARY_RAYS, 1u);
 
         World3DTracerHit hit;
-        if (world3d_tracer_trace_closest_gi(root.Directory, origin, dir, 0.004, traceDist, 0.15, false, hit))
+        if (world3d_tracer_trace_closest_gi(root.Directory, origin, dir, 0.004, traceDist, 0.15, enableAlphaMask, hit))
         {
             if (hit.IsBackFace == 0u)
             {
@@ -95,17 +96,42 @@ public void csMain(uint3 id : SV_DispatchThreadID)
                 if (sunIntensity > 0.0)
                 {
                     float3 sunDir = tf.SunDirAndIntensity.xyz;
-                    float ndotL = saturate(dot(hit.ShadingNormal, sunDir));
-                    if (ndotL > 0.0 && dot(hit.GeomNormal, sunDir) > 0.0)
+                    bool isThinFoliage = (hit.Flags & WORLD3D_MATERIAL_DOUBLE_SIDED) != 0u
+                        && (hit.Flags & WORLD3D_MATERIAL_ALPHA_MODE_MASK) == 1u;
+                    float geomNdotL = dot(hit.GeomNormal, sunDir);
+                    float shadeNdotL = saturate(dot(hit.ShadingNormal, sunDir));
+                    float sunTerm = 0.0;
+                    float3 sunBiasDir = hit.GeomNormal;
+                    if (geomNdotL > 0.0)
+                    {
+                        sunTerm = isThinFoliage ? max(shadeNdotL, geomNdotL * 0.75) : shadeNdotL;
+                    }
+                    else if (isThinFoliage && geomNdotL < 0.0)
+                    {
+                        sunTerm = (-geomNdotL) * 0.45;
+                        sunBiasDir = -hit.GeomNormal;
+                    }
+
+                    if (sunTerm > 0.0)
                     {
                         float sunBias = max(0.008, hit.HitT * 0.0005);
-                        float sunVis = world3d_tracer_trace_sun_visibility_opaque(
-                            hit.Position + hit.GeomNormal * sunBias,
-                            sunDir,
-                            0.002,
-                            tf.SunColorAndMaxDistance.w,
-                            TRACER_MASK_SUN_SHADOW);
-                        L2 += (diffR / WORLD3D_PI) * tf.SunColorAndMaxDistance.rgb * sunIntensity * ndotL * sunVis;
+                        float3 sunOrigin = hit.Position + sunBiasDir * sunBias;
+                        float sunVis = (enableAlphaMask && isThinFoliage)
+                            ? world3d_tracer_trace_gi_visibility_fast(
+                                root.Directory,
+                                sunOrigin,
+                                sunDir,
+                                0.002,
+                                tf.SunColorAndMaxDistance.w,
+                                TRACER_MASK_SUN_SHADOW,
+                                true)
+                            : world3d_tracer_trace_sun_visibility_opaque(
+                                sunOrigin,
+                                sunDir,
+                                0.002,
+                                tf.SunColorAndMaxDistance.w,
+                                TRACER_MASK_SUN_SHADOW);
+                        L2 += (diffR / WORLD3D_PI) * tf.SunColorAndMaxDistance.rgb * sunIntensity * sunTerm * sunVis;
                     }
                 }
 

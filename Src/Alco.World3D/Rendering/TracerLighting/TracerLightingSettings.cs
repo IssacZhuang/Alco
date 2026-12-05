@@ -146,7 +146,7 @@ public sealed class World3DTracerGiSettings
     public float MaxTraceDistanceMeters { get; set; } = 64f;
 
     /// <summary>Gets or sets whether non-opaque alpha-masked triangles evaluate cutout alpha along GI rays.</summary>
-    public bool EnableAlphaMask { get; set; }
+    public bool EnableAlphaMask { get; set; } = true;
 
     /// <summary>Gets or sets the maximum number of point lights evaluated on BVH GI hit surfaces.</summary>
     public int MaxPointLights { get; set; } = 64;

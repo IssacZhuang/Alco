@@ -10,6 +10,7 @@ public static const uint TRACER_MASK_ALPHA_MASK = 0x02u;
 public static const uint TRACER_MASK_DYNAMIC = 0x04u;
 public static const uint TRACER_MASK_FAR_PROXY = 0x08u;
 public static const uint TRACER_MASK_GI = 0x10u;
+public static const uint TRACER_MASK_GI_OPAQUE = 0x20u;
 public static const uint TRACER_MASK_SUN_SHADOW = 0x0Fu;
 
 public struct World3DTracerHit
@@ -46,33 +47,55 @@ public float3 world3d_tracer_sun_ray_origin(World3DView view, float3 eyeRelPos, 
 }
 
 [ForceInline]
-public float3 world3d_tracer_gi_ray_origin(float3 anchorRelPos, float3 eyeRelPos, float3 biasNormal, float3 viewDir)
+public float3 world3d_tracer_gi_ray_origin(float3 anchorRelPos, float3 eyeRelPos, float3 geomNormal, float3 viewDir)
 {
     float viewDist = max(length(eyeRelPos), 1.0);
     float normalBias = max(0.0008, viewDist * 0.00015);
     float viewBias = max(0.0012, viewDist * 0.00025);
-    return anchorRelPos + biasNormal * normalBias + viewDir * viewBias;
+    if (dot(geomNormal, viewDir) >= 0.0)
+        return anchorRelPos + geomNormal * normalBias + viewDir * viewBias;
+    return anchorRelPos + geomNormal * (normalBias + viewBias);
 }
 
-public bool world3d_tracer_alpha_mask_passes(GPUBufferView directory, uint packedInstanceId, uint primitiveIndex, float2 bary)
+bool world3d_tracer_alpha_mask_passes_impl<let checkSelfPlane : bool>(
+    GPUBufferView directory,
+    uint packedInstanceId,
+    uint primitiveIndex,
+    float2 bary,
+    float alphaMip,
+    float3 receiverAnchorPos,
+    float3 candHitPos,
+    float candT,
+    float selfMaxT,
+    float selfPlaneEps)
 {
     uint instanceSlot = packedInstanceId & 0x3FFFFu;
     uint blasLod = (packedInstanceId >> 18u) & 3u;
 
-    World3DInstanceGpu instance = world3d_load_instance(directory, instanceSlot);
-    World3DMaterialGpu material = world3d_load_material(directory, instance.MaterialSlot);
-    World3DGeometryLodGpu lod = world3d_load_geometry_lod(directory, instance.GeometrySlot, blasLod);
+    uint4 instMeta = world3d_load_instance_meta(directory, instanceSlot);
+    uint geometrySlot = instMeta.x;
+    uint materialSlot = instMeta.y;
+    float fade = asfloat(instMeta.w);
+
+    float baseAlpha;
+    float alphaCutoff;
+    uint samplerIndex;
+    uint baseColorTexIndex;
+    if (!world3d_try_load_material_alpha(directory, materialSlot, baseAlpha, alphaCutoff, samplerIndex, baseColorTexIndex))
+        return true;
 
     GPUBufferView vertices;
     GPUBufferView indices;
-    if (!world3d_try_get_geometry_views(directory, lod, vertices, indices))
+    uint indexCount;
+    if (!world3d_try_get_geometry_lod_views(directory, geometrySlot, blasLod, vertices, indices, indexCount))
         return true;
-    if (primitiveIndex * 3u + 2u >= lod.IndexCount)
+    if (primitiveIndex * 3u + 2u >= indexCount)
         return true;
 
     uint i0 = world3d_load_index(indices, primitiveIndex * 3u + 0u);
     uint i1 = world3d_load_index(indices, primitiveIndex * 3u + 1u);
     uint i2 = world3d_load_index(indices, primitiveIndex * 3u + 2u);
+
     float2 uv0 = gpu_load<float2>(gpu_offset_bytes(vertices, i0 * 48u + 24u), 0u);
     float2 uv1 = gpu_load<float2>(gpu_offset_bytes(vertices, i1 * 48u + 24u), 0u);
     float2 uv2 = gpu_load<float2>(gpu_offset_bytes(vertices, i2 * 48u + 24u), 0u);
@@ -81,13 +104,55 @@ public bool world3d_tracer_alpha_mask_passes(GPUBufferView directory, uint packe
     float2 uv = uv0 * w0 + uv1 * bary.x + uv2 * bary.y;
 
     float texAlpha = 1.0;
-    if (material.BaseColorTexture.index != 0xffffffffu && material.Sampler.index != 0xffffffffu)
+    if (baseColorTexIndex != 0xffffffffu && samplerIndex != 0xffffffffu)
     {
-        Texture2D<float4> tex = gpu_texture<Texture2D<float4>>(gpu_nonuniform_index(material.BaseColorTexture.index));
-        SamplerState samp = gpu_sampler(gpu_nonuniform_index(material.Sampler.index));
-        texAlpha = tex.SampleLevel(samp, uv, 0.0).a;
+        Texture2D<float4> tex = gpu_texture<Texture2D<float4>>(gpu_nonuniform_index(baseColorTexIndex));
+        SamplerState samp = gpu_sampler(gpu_nonuniform_index(samplerIndex));
+        texAlpha = tex.SampleLevel(samp, uv, alphaMip).a;
     }
-    return (material.BaseColor.a * instance.Fade * texAlpha) >= material.EmissiveAlphaCutoff.w;
+    if ((baseAlpha * fade * texAlpha) < alphaCutoff)
+        return false;
+
+    if (checkSelfPlane && selfPlaneEps > 0.0 && candT < selfMaxT)
+    {
+        float3 p0 = gpu_load<float3>(gpu_offset_bytes(vertices, i0 * 48u), 0u);
+        float3 p1 = gpu_load<float3>(gpu_offset_bytes(vertices, i1 * 48u), 0u);
+        float3 p2 = gpu_load<float3>(gpu_offset_bytes(vertices, i2 * 48u), 0u);
+        float3x3 linear = world3d_load_instance_linear(directory, instanceSlot);
+        float3 rawN = cross(mul(p1 - p0, linear), mul(p2 - p0, linear));
+        float lenSq = dot(rawN, rawN);
+        if (lenSq > 1e-12)
+        {
+            float3 triN = rawN * rsqrt(lenSq);
+            if (abs(dot(candHitPos - receiverAnchorPos, triN)) < selfPlaneEps)
+                return false;
+        }
+    }
+
+    return true;
+}
+
+public bool world3d_tracer_alpha_mask_passes(
+    GPUBufferView directory,
+    uint packedInstanceId,
+    uint primitiveIndex,
+    float2 bary,
+    float3 receiverAnchorPos,
+    float3 candHitPos,
+    float candT,
+    float selfMaxT,
+    float selfPlaneEps)
+{
+    return world3d_tracer_alpha_mask_passes_impl<true>(
+        directory, packedInstanceId, primitiveIndex, bary, 0.0,
+        receiverAnchorPos, candHitPos, candT, selfMaxT, selfPlaneEps);
+}
+
+public bool world3d_tracer_alpha_mask_passes(GPUBufferView directory, uint packedInstanceId, uint primitiveIndex, float2 bary)
+{
+    return world3d_tracer_alpha_mask_passes_impl<false>(
+        directory, packedInstanceId, primitiveIndex, bary, 0.0,
+        float3(0.0), float3(0.0), 0.0, 0.0, 0.0);
 }
 
 public float3 world3d_tracer_sun_disc_dir(
@@ -135,7 +200,7 @@ public float3 world3d_tracer_sun_disc_dir(
     return normalize(sunDir + (t * disk.x + b * disk.y) * tanAngularRadius);
 }
 
-public bool world3d_tracer_trace_sun_closest(
+bool world3d_tracer_trace_sun_closest_impl<let checkSelfPlane : bool>(
     GPUBufferView directory,
     float3 origin,
     float3 dir,
@@ -143,6 +208,9 @@ public bool world3d_tracer_trace_sun_closest(
     float tMax,
     uint rayMask,
     bool testAlphaMask,
+    float3 receiverAnchorPos,
+    float selfMaxT,
+    float selfPlaneEps,
     out float hitT)
 {
     RayDesc ray;
@@ -151,14 +219,26 @@ public bool world3d_tracer_trace_sun_closest(
     ray.TMin = tMin;
     ray.TMax = tMax;
 
+    uint rayFlags = testAlphaMask ? RAY_FLAG_NONE : RAY_FLAG_FORCE_OPAQUE;
     RayQuery<RAY_FLAG_NONE> q;
-    q.TraceRayInline(gpu_ray_query_scene, RAY_FLAG_NONE, rayMask, ray);
+    q.TraceRayInline(gpu_ray_query_scene, rayFlags, rayMask, ray);
     while (q.Proceed())
     {
-        if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE)
+        if (testAlphaMask && q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE)
         {
-            if (!testAlphaMask || world3d_tracer_alpha_mask_passes(
-                    directory, q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics()))
+            float candT = q.CandidateTriangleRayT();
+            float alphaMip = clamp(log2(max(candT, 1.0)), 0.0, 2.0);
+            if (world3d_tracer_alpha_mask_passes_impl<checkSelfPlane>(
+                    directory,
+                    q.CandidateInstanceID(),
+                    q.CandidatePrimitiveIndex(),
+                    q.CandidateTriangleBarycentrics(),
+                    alphaMip,
+                    receiverAnchorPos,
+                    origin + dir * candT,
+                    candT,
+                    selfMaxT,
+                    selfPlaneEps))
             {
                 q.CommitNonOpaqueTriangleHit();
             }
@@ -174,14 +254,48 @@ public bool world3d_tracer_trace_sun_closest(
     return false;
 }
 
-public float world3d_tracer_trace_sun_visibility_fast(
+public bool world3d_tracer_trace_sun_closest(
     GPUBufferView directory,
     float3 origin,
     float3 dir,
     float tMin,
     float tMax,
     uint rayMask,
-    bool testAlphaMask)
+    bool testAlphaMask,
+    float3 receiverAnchorPos,
+    float selfMaxT,
+    float selfPlaneEps,
+    out float hitT)
+{
+    return world3d_tracer_trace_sun_closest_impl<true>(
+        directory, origin, dir, tMin, tMax, rayMask, testAlphaMask, receiverAnchorPos, selfMaxT, selfPlaneEps, hitT);
+}
+
+public bool world3d_tracer_trace_sun_closest(
+    GPUBufferView directory,
+    float3 origin,
+    float3 dir,
+    float tMin,
+    float tMax,
+    uint rayMask,
+    bool testAlphaMask,
+    out float hitT)
+{
+    return world3d_tracer_trace_sun_closest_impl<false>(
+        directory, origin, dir, tMin, tMax, rayMask, testAlphaMask, float3(0.0), 0.0, 0.0, hitT);
+}
+
+float world3d_tracer_trace_sun_visibility_fast_impl(
+    GPUBufferView directory,
+    float3 origin,
+    float3 dir,
+    float tMin,
+    float tMax,
+    uint rayMask,
+    bool testAlphaMask,
+    float mipScale,
+    float minMip,
+    float maxMip)
 {
     RayDesc ray;
     ray.Origin = origin;
@@ -196,8 +310,19 @@ public float world3d_tracer_trace_sun_visibility_fast(
     {
         if (testAlphaMask && q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE)
         {
-            if (world3d_tracer_alpha_mask_passes(
-                    directory, q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics()))
+            float candT = q.CandidateTriangleRayT();
+            float alphaMip = clamp(log2(max(candT * mipScale, 1.0)), minMip, maxMip);
+            if (world3d_tracer_alpha_mask_passes_impl<false>(
+                    directory,
+                    q.CandidateInstanceID(),
+                    q.CandidatePrimitiveIndex(),
+                    q.CandidateTriangleBarycentrics(),
+                    alphaMip,
+                    float3(0.0),
+                    float3(0.0),
+                    0.0,
+                    0.0,
+                    0.0))
             {
                 q.CommitNonOpaqueTriangleHit();
             }
@@ -205,6 +330,32 @@ public float world3d_tracer_trace_sun_visibility_fast(
     }
 
     return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? 0.0 : 1.0;
+}
+
+public float world3d_tracer_trace_sun_visibility_fast(
+    GPUBufferView directory,
+    float3 origin,
+    float3 dir,
+    float tMin,
+    float tMax,
+    uint rayMask,
+    bool testAlphaMask)
+{
+    return world3d_tracer_trace_sun_visibility_fast_impl(
+        directory, origin, dir, tMin, tMax, rayMask, testAlphaMask, 1.0, 0.0, 2.0);
+}
+
+public float world3d_tracer_trace_gi_visibility_fast(
+    GPUBufferView directory,
+    float3 origin,
+    float3 dir,
+    float tMin,
+    float tMax,
+    uint rayMask,
+    bool testAlphaMask)
+{
+    return world3d_tracer_trace_sun_visibility_fast_impl(
+        directory, origin, dir, tMin, tMax, rayMask, testAlphaMask, 4.0, 1.0, 3.0);
 }
 
 public float world3d_tracer_trace_sun_visibility_opaque(
@@ -245,7 +396,7 @@ float3 world3d_tracer_transform_normal(float3 normal, float3x3 linear, out bool 
     return float3(0.0, 0.0, 1.0);
 }
 
-public bool world3d_tracer_trace_closest_gi(
+bool world3d_tracer_trace_closest_gi_impl<let checkSelfPlane : bool>(
     GPUBufferView directory,
     float3 origin,
     float3 dir,
@@ -253,6 +404,9 @@ public bool world3d_tracer_trace_closest_gi(
     float tMax,
     float coneSpreadAngle,
     bool testAlphaMask,
+    float3 receiverAnchorPos,
+    float selfMaxT,
+    float selfPlaneEps,
     out World3DTracerHit hit)
 {
     hit = (World3DTracerHit)0;
@@ -270,8 +424,19 @@ public bool world3d_tracer_trace_closest_gi(
     {
         if (testAlphaMask && q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE)
         {
-            if (world3d_tracer_alpha_mask_passes(
-                    directory, q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics()))
+            float candT = q.CandidateTriangleRayT();
+            float alphaMip = clamp(log2(max(candT * 2.0, 1.0)), 0.0, 2.0);
+            if (world3d_tracer_alpha_mask_passes_impl<checkSelfPlane>(
+                    directory,
+                    q.CandidateInstanceID(),
+                    q.CandidatePrimitiveIndex(),
+                    q.CandidateTriangleBarycentrics(),
+                    alphaMip,
+                    receiverAnchorPos,
+                    origin + dir * candT,
+                    candT,
+                    selfMaxT,
+                    selfPlaneEps))
             {
                 q.CommitNonOpaqueTriangleHit();
             }
@@ -363,6 +528,8 @@ public bool world3d_tracer_trace_closest_gi(
 
     float cosHit = max(abs(dot(dir, geomN)), 0.2);
     float mip = clamp(log2(max(hitT * coneSpreadAngle * 64.0 / cosHit, 1.0)), 1.0, 7.0);
+    bool isAlphaMasked = (material.Flags & WORLD3D_MATERIAL_ALPHA_MODE_MASK) == 1u;
+    float baseColorMip = isAlphaMasked ? clamp(log2(max(hitT * 2.0, 1.0)), 0.0, 2.0) : mip;
 
     float3 baseColor = material.BaseColor.rgb;
     float2 mr = material.MetallicRoughness;
@@ -373,7 +540,7 @@ public bool world3d_tracer_trace_closest_gi(
         if (material.BaseColorTexture.index != 0xffffffffu)
         {
             Texture2D<float4> tex = gpu_texture<Texture2D<float4>>(gpu_nonuniform_index(material.BaseColorTexture.index));
-            baseColor *= tex.SampleLevel(samp, uv, mip).rgb;
+            baseColor *= tex.SampleLevel(samp, uv, baseColorMip).rgb;
         }
         if (material.MetallicRoughnessTexture.index != 0xffffffffu && mr.x > 1e-4)
         {
@@ -392,4 +559,37 @@ public bool world3d_tracer_trace_closest_gi(
     hit.Roughness = clamp(mr.y, 0.02, 1.0);
     hit.Emissive = emissive;
     return true;
+}
+
+public bool world3d_tracer_trace_closest_gi(
+    GPUBufferView directory,
+    float3 origin,
+    float3 dir,
+    float tMin,
+    float tMax,
+    float coneSpreadAngle,
+    bool testAlphaMask,
+    float3 receiverAnchorPos,
+    float selfMaxT,
+    float selfPlaneEps,
+    out World3DTracerHit hit)
+{
+    return world3d_tracer_trace_closest_gi_impl<true>(
+        directory, origin, dir, tMin, tMax, coneSpreadAngle, testAlphaMask,
+        receiverAnchorPos, selfMaxT, selfPlaneEps, hit);
+}
+
+public bool world3d_tracer_trace_closest_gi(
+    GPUBufferView directory,
+    float3 origin,
+    float3 dir,
+    float tMin,
+    float tMax,
+    float coneSpreadAngle,
+    bool testAlphaMask,
+    out World3DTracerHit hit)
+{
+    return world3d_tracer_trace_closest_gi_impl<false>(
+        directory, origin, dir, tMin, tMax, coneSpreadAngle, testAlphaMask,
+        float3(0.0), 0.0, 0.0, hit);
 }

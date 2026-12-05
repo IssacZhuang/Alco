@@ -62,23 +62,51 @@ float3 evaluateHitDirectAndEmissive(
     if (sunIntensity > 0.0)
     {
         float3 sunDir = tf.SunDirAndIntensity.xyz;
-        float ndotL = saturate(dot(hit.ShadingNormal, sunDir));
-        if (ndotL > 0.0 && dot(hit.GeomNormal, sunDir) > 0.0)
+        bool isThinFoliage = (hit.Flags & WORLD3D_MATERIAL_DOUBLE_SIDED) != 0u
+            && (hit.Flags & WORLD3D_MATERIAL_ALPHA_MODE_MASK) == 1u;
+        float geomNdotL = dot(hit.GeomNormal, sunDir);
+        float shadeNdotL = saturate(dot(hit.ShadingNormal, sunDir));
+        float sunTerm = 0.0;
+        float3 sunBiasDir = hit.GeomNormal;
+        if (geomNdotL > 0.0)
+        {
+            sunTerm = isThinFoliage ? max(shadeNdotL, geomNdotL * 0.75) : shadeNdotL;
+        }
+        else if (isThinFoliage && geomNdotL < 0.0)
+        {
+            sunTerm = (-geomNdotL) * 0.45;
+            sunBiasDir = -hit.GeomNormal;
+        }
+
+        if (sunTerm > 0.0)
         {
             float sunVis = 1.0;
             if (hasTlas)
             {
                 float sunBias = max(0.006, hit.HitT * 0.0005);
-                sunVis = world3d_tracer_trace_sun_visibility_fast(
-                    directory,
-                    hit.Position + hit.GeomNormal * sunBias,
-                    sunDir,
-                    0.002,
-                    tf.SunColorAndMaxDistance.w,
-                    TRACER_MASK_SUN_SHADOW,
-                    enableAlphaMask);
+                float3 sunOrigin = hit.Position + sunBiasDir * sunBias;
+                if (enableAlphaMask && isThinFoliage)
+                {
+                    sunVis = world3d_tracer_trace_gi_visibility_fast(
+                        directory,
+                        sunOrigin,
+                        sunDir,
+                        0.002,
+                        tf.SunColorAndMaxDistance.w,
+                        TRACER_MASK_SUN_SHADOW,
+                        true);
+                }
+                else
+                {
+                    sunVis = world3d_tracer_trace_sun_visibility_opaque(
+                        sunOrigin,
+                        sunDir,
+                        0.002,
+                        tf.SunColorAndMaxDistance.w,
+                        TRACER_MASK_SUN_SHADOW);
+                }
             }
-            radiance += (diffReflectance / WORLD3D_PI) * tf.SunColorAndMaxDistance.rgb * sunIntensity * ndotL * sunVis;
+            radiance += (diffReflectance / WORLD3D_PI) * tf.SunColorAndMaxDistance.rgb * sunIntensity * sunTerm * sunVis;
         }
     }
 
@@ -105,14 +133,12 @@ float3 evaluateHitDirectAndEmissive(
         float vis = 1.0;
         if (hasTlas && shadowTested < 1u && dist > 0.03)
         {
-            vis = world3d_tracer_trace_sun_visibility_fast(
-                directory,
+            vis = world3d_tracer_trace_sun_visibility_opaque(
                 hit.Position + hit.GeomNormal * 0.006,
                 l,
                 0.002,
                 max(0.003, dist - 0.025),
-                TRACER_MASK_SUN_SHADOW,
-                enableAlphaMask);
+                TRACER_MASK_SUN_SHADOW);
             ++shadowTested;
         }
         if (vis <= 0.0)
@@ -250,8 +276,6 @@ public void csMain<let collectWork : bool>(uint3 id : SV_DispatchThreadID, uint3
         float geomY = gpu_texture<Texture2D<float4>>(root.EmissiveTex.index).Load(fullCoord).a;
         float3 shadingNormal = normalize(normalSample.xyz * 2.0 - 1.0);
         float3 geomNormal = decodeGeometryNormal(float2(normalSample.a, geomY));
-        float3 viewDir = -normalize(eyeRelPos);
-        float3 biasNormal = dot(geomNormal, viewDir) >= 0.0 ? geomNormal : -geomNormal;
 
         float3 n = shadingNormal;
         float3 tangent = n.z > -0.9999 ? float3(1.0 - n.x * n.x / (1.0 + n.z), -n.x * n.y / (1.0 + n.z), -n.x)
@@ -265,7 +289,7 @@ public void csMain<let collectWork : bool>(uint3 id : SV_DispatchThreadID, uint3
         for (uint i = 0u; i < lobeCount; ++i)
         {
             float3 dir = gi_sample_diffuse_pair(i, lobeCount, screenPhase, shadingNormal, tangent, bitangent);
-            if (dot(dir, biasNormal) > 0.0)
+            if (dot(dir, geomNormal) > 0.0)
             {
                 gpu_store<uint2>(root.MissRequests, baseSlot + i, uint2(gi_oct_pack_u16(dir), 0x7FFFu << 16u));
                 if (!useRestir)
@@ -327,7 +351,6 @@ public void csMain<let collectWork : bool>(uint3 id : SV_DispatchThreadID, uint3
         float geomY = gpu_texture<Texture2D<float4>>(root.EmissiveTex.index).Load(fullCoord).a;
         float3 geomNormal = decodeGeometryNormal(float2(normalSample.a, geomY));
         float3 viewDir = -normalize(eyeRelPos);
-        float3 biasNormal = dot(geomNormal, viewDir) >= 0.0 ? geomNormal : -geomNormal;
 
         uint2 req = gpu_load<uint2>(root.MissRequests, slot);
         float3 dir = gi_oct_unpack_u16(req.x);
@@ -335,13 +358,18 @@ public void csMain<let collectWork : bool>(uint3 id : SV_DispatchThreadID, uint3
         float residualWeight = float((req.y >> 16u) & 0x7FFFu) / 32767.0;
         bool isClear = (req.y & 0x80000000u) != 0u;
 
-        float3 origin = world3d_tracer_gi_ray_origin(anchorRelPos, eyeRelPos, biasNormal, viewDir);
+        float viewDist = max(length(eyeRelPos), 1.0);
+        float selfMaxT = max(0.10, viewDist * 0.010);
+        float selfPlaneEps = max(0.002, viewDist * 0.0003);
+        float3 origin = world3d_tracer_gi_ray_origin(anchorRelPos, eyeRelPos, geomNormal, viewDir);
         float clearDist = isClear ? (clearNorm * root.SsrtgiMaxDistance) : 0.0;
         float tMin = isClear ? max(0.0008, min(clearDist * 0.85 - 0.05, root.SsrtgiMaxDistance)) : 0.0008;
 
         World3DTracerHit hit = (World3DTracerHit)0;
         bool didHit = hasTlas && tMin < maxTraceDist
-            && world3d_tracer_trace_closest_gi(root.Directory, origin, dir, tMin, maxTraceDist, 0.35, enableAlphaMask, hit);
+            && world3d_tracer_trace_closest_gi(
+                root.Directory, origin, dir, tMin, maxTraceDist, 0.35, enableAlphaMask,
+                anchorRelPos, selfMaxT, selfPlaneEps, hit);
         float3 hitRgb = didHit
             ? shadeGiHit(root.Directory, sharedFrame, tf, view, hit, anchorEyePos, frameIdx, slot, hasTlas, enableAlphaMask)
             : float3(0.0);
@@ -429,8 +457,10 @@ public void csMain<let collectWork : bool>(uint3 id : SV_DispatchThreadID, uint3
     float2 bn = gpu_texture<Texture2D<float4>>(sharedFrame.BlueNoiseTex.index).Load(int3(int2(cell & 63u), 0)).xy;
 
     float3 viewDir = -normalize(eyeRelPos);
-    float3 biasNormal = dot(geomNormal, viewDir) >= 0.0 ? geomNormal : -geomNormal;
-    float3 origin = world3d_tracer_gi_ray_origin(anchorRelPos, eyeRelPos, biasNormal, viewDir);
+    float viewDist = max(length(eyeRelPos), 1.0);
+    float selfMaxT = max(0.10, viewDist * 0.010);
+    float selfPlaneEps = max(0.002, viewDist * 0.0003);
+    float3 origin = world3d_tracer_gi_ray_origin(anchorRelPos, eyeRelPos, geomNormal, viewDir);
 
     float3 n = shadingNormal;
     float3 tangent = n.z > -0.9999 ? float3(1.0 - n.x * n.x / (1.0 + n.z), -n.x * n.y / (1.0 + n.z), -n.x)
@@ -457,12 +487,14 @@ public void csMain<let collectWork : bool>(uint3 id : SV_DispatchThreadID, uint3
 
         float3 tapRgb = float3(0.0);
         float tapA = 0.0;
-        if (dot(dir, biasNormal) > 0.0)
+        if (dot(dir, geomNormal) > 0.0)
         {
             if (hasTlas)
             {
                 World3DTracerHit hit;
-                if (world3d_tracer_trace_closest_gi(root.Directory, origin, dir, 0.0008, maxTraceDist, 0.35, enableAlphaMask, hit))
+                if (world3d_tracer_trace_closest_gi(
+                        root.Directory, origin, dir, 0.0008, maxTraceDist, 0.35, enableAlphaMask,
+                        anchorRelPos, selfMaxT, selfPlaneEps, hit))
                     tapRgb = shadeGiHit(root.Directory, sharedFrame, tf, view, hit, anchorEyePos, frameIdx, baseCellSeed + i, hasTlas, enableAlphaMask);
                 else
                     tapA = 1.0;

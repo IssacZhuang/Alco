@@ -61,7 +61,7 @@ bool evalSampleAtReceiver(
     float3 hitPosCurrAnchor,
     float3 anchorPos,
     float3 shadingN,
-    float3 biasN,
+    float3 geomN,
     out float pHat,
     out float cosS,
     out float gCurr,
@@ -84,7 +84,7 @@ bool evalSampleAtReceiver(
             return false;
         float3 dir = hitPosCurrAnchor * rsqrt(lenSq);
         cosS = dot(shadingN, dir);
-        if (cosS <= 0.01 || dot(biasN, dir) <= 0.01)
+        if (cosS <= 0.01 || dot(geomN, dir) <= 0.01)
             return false;
         gCurr = 0.0;
         jacobian = 1.0;
@@ -99,7 +99,7 @@ bool evalSampleAtReceiver(
 
     float3 dir = delta * rsqrt(distSq);
     cosS = dot(shadingN, dir);
-    if (cosS <= 0.01 || dot(biasN, dir) <= 0.01)
+    if (cosS <= 0.01 || dot(geomN, dir) <= 0.01)
         return false;
 
     float3 hitN = gi_oct_unpack_u16(s.HitNormalOct);
@@ -128,8 +128,7 @@ void reconstructReceiver(
     out float logDepth,
     out float3 shadingNormal,
     out float3 geomNormal,
-    out float3 viewDir,
-    out float3 biasNormal)
+    out float3 viewDir)
 {
     fullCoord = int3(int2(fullPixel), 0);
     float2 uv = (float2(fullPixel) + 0.5) * view.ViewportSizeInvSize.zw;
@@ -144,7 +143,6 @@ void reconstructReceiver(
     shadingNormal = normalize(normalSample.xyz * 2.0 - 1.0);
     geomNormal = decodeGeometryNormal(float2(normalSample.a, geomY));
     viewDir = -normalize(eyeRelPos);
-    biasNormal = dot(geomNormal, viewDir) >= 0.0 ? geomNormal : -geomNormal;
 }
 
 [shader("compute")]
@@ -187,9 +185,8 @@ public void csMain(uint3 id : SV_DispatchThreadID)
         float3 shadingNormal;
         float3 geomNormal;
         float3 viewDir;
-        float3 biasNormal;
         reconstructReceiver(root, view, fullPixelPre, depth,
-            fullCoord, anchorPos, eyeRelPos, logDepth, shadingNormal, geomNormal, viewDir, biasNormal);
+            fullCoord, anchorPos, eyeRelPos, logDepth, shadingNormal, geomNormal, viewDir);
 
         currGeoTex[cell] = float4(geomNormal, logDepth);
 
@@ -211,7 +208,7 @@ public void csMain(uint3 id : SV_DispatchThreadID)
         float cosSCurr;
         float gCurr;
         float jacCurr;
-        bool currUsable = evalSampleAtReceiver(currRes, currIsSky, currRes.HitPos, anchorPos, shadingNormal, biasNormal,
+        bool currUsable = evalSampleAtReceiver(currRes, currIsSky, currRes.HitPos, anchorPos, shadingNormal, geomNormal,
             pCurr, cosSCurr, gCurr, jacCurr);
 
         float wSum = currUsable ? (pCurr * currRes.WeightW * float(currM)) : 0.0;
@@ -290,7 +287,7 @@ public void csMain(uint3 id : SV_DispatchThreadID)
                         float cosSPrev;
                         float gPrevCurr;
                         float jacPrev;
-                        if (evalSampleAtReceiver(prevRes, prevIsSky, shiftedHitPos, anchorPos, shadingNormal, biasNormal,
+                        if (evalSampleAtReceiver(prevRes, prevIsSky, shiftedHitPos, anchorPos, shadingNormal, geomNormal,
                                 pPrev, cosSPrev, gPrevCurr, jacPrev))
                         {
                             float wPrev = pPrev * prevRes.WeightW * jacPrev * float(clampedPrevM);
@@ -341,9 +338,8 @@ public void csMain(uint3 id : SV_DispatchThreadID)
     float3 shadingNormal;
     float3 geomNormal;
     float3 viewDir;
-    float3 biasNormal;
     reconstructReceiver(root, view, fullPixelPre, depth,
-        fullCoord, anchorPos, eyeRelPos, logDepth, shadingNormal, geomNormal, viewDir, biasNormal);
+        fullCoord, anchorPos, eyeRelPos, logDepth, shadingNormal, geomNormal, viewDir);
 
     Texture2D<float4> currGeoTex = gpu_texture<Texture2D<float4>>(root.CurrGeoTex.index);
     float2 bn = gpu_texture<Texture2D<float4>>(sharedFrame.BlueNoiseTex.index).Load(int3(int2(cell & 63u), 0)).xy;
@@ -366,7 +362,7 @@ public void csMain(uint3 id : SV_DispatchThreadID)
     float cosSCenter;
     float gCenter;
     float jacCenter;
-    bool centerUsable = evalSampleAtReceiver(centerRes, centerIsSky, centerRes.HitPos, anchorPos, shadingNormal, biasNormal,
+    bool centerUsable = evalSampleAtReceiver(centerRes, centerIsSky, centerRes.HitPos, anchorPos, shadingNormal, geomNormal,
         pCenter, cosSCenter, gCenter, jacCenter);
 
     uint totalM = centerValid ? min(centerM, 16u) : 0u;
@@ -402,7 +398,7 @@ public void csMain(uint3 id : SV_DispatchThreadID)
     float maxPlaneErr = max(0.03, viewDist * 0.012);
     bool hasTlas = (tf.Flags & TRACER_RADCACHE_FLAG_HAS_TLAS) != 0u;
     float maxTraceDist = max(tf.SunColorAndMaxDistance.w, 1.0);
-    float3 giRayOrigin = world3d_tracer_gi_ray_origin(anchorPos, eyeRelPos, biasNormal, viewDir);
+    float3 giRayOrigin = world3d_tracer_gi_ray_origin(anchorPos, eyeRelPos, geomNormal, viewDir);
 
     [unroll]
     for (uint k = 0u; k < 3u; ++k)
@@ -449,7 +445,7 @@ public void csMain(uint3 id : SV_DispatchThreadID)
         float cosSN;
         float gN;
         float jacN;
-        bool nUsable = evalSampleAtReceiver(nRes, nIsSky, nRes.HitPos, anchorPos, shadingNormal, biasNormal,
+        bool nUsable = evalSampleAtReceiver(nRes, nIsSky, nRes.HitPos, anchorPos, shadingNormal, geomNormal,
             pN, cosSN, gN, jacN);
 
         float3 nContrib = float3(0.0);
@@ -486,7 +482,8 @@ public void csMain(uint3 id : SV_DispatchThreadID)
 
                     if (visTMax > 0.001)
                     {
-                        float vis = world3d_tracer_trace_sun_visibility_opaque(giRayOrigin, visDir, 0.001, visTMax, TRACER_MASK_GI);
+                        float vis = world3d_tracer_trace_sun_visibility_opaque(
+                            giRayOrigin, visDir, 0.001, visTMax, TRACER_MASK_GI_OPAQUE);
                         visible = vis >= 0.5;
                     }
                 }

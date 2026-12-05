@@ -17,6 +17,7 @@ public sealed partial class World3DScene
         private const byte MaskDynamic = 0x04;
         private const byte MaskFarProxy = 0x08;
         private const byte MaskGi = 0x10;
+        private const byte MaskGiOpaque = 0x20;
         private const int CompactionChunkCapacity = 64;
 
         private enum BlasState : byte
@@ -1048,7 +1049,11 @@ public sealed partial class World3DScene
                     mask |= farProxy ? MaskFarProxy : MaskOpaqueStatic;
             }
             if (desc.AffectsGlobalIllumination)
+            {
                 mask |= MaskGi;
+                if (opaque)
+                    mask |= MaskGiOpaque;
+            }
             return mask;
         }
 
