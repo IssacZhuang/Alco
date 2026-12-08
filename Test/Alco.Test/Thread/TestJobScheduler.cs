@@ -406,13 +406,30 @@ public class TestJobScheduler
         int callbackCount = 0;
 
         scheduler.RecordProfileMarker("PhaseA");
-        JobHandle hSingle = scheduler.Schedule(new SingleJob(() => Interlocked.Increment(ref singleDone)));
-        JobHandle hBatch = scheduler.ScheduleBatch(new BatchJob(12, _ => Interlocked.Increment(ref batchSum)), batchSize: 4);
-        JobHandle hRange = scheduler.ScheduleBatch(
-            new BatchRangeJob(16, (_, count) => Interlocked.Add(ref rangeSum, count)),
-            batchSize: 4,
-            onJobComplete: () => Interlocked.Increment(ref callbackCount));
-        JobHandle combined = scheduler.CombineDependencies(hSingle, hBatch, hRange);
+        using var gate = new ManualResetEventSlim();
+        JobHandle combined;
+        try
+        {
+            JobHandle hSingle = scheduler.Schedule(new SingleJob(() =>
+            {
+                gate.Wait();
+                Interlocked.Increment(ref singleDone);
+            }));
+            JobHandle hBatch = scheduler.ScheduleBatch(new BatchJob(12, _ =>
+            {
+                gate.Wait();
+                Interlocked.Increment(ref batchSum);
+            }), batchSize: 4);
+            JobHandle hRange = scheduler.ScheduleBatch(
+                new BatchRangeJob(16, (_, count) => Interlocked.Add(ref rangeSum, count)),
+                batchSize: 4,
+                onJobComplete: () => Interlocked.Increment(ref callbackCount));
+            combined = scheduler.CombineDependencies(hSingle, hBatch, hRange);
+        }
+        finally
+        {
+            gate.Set();
+        }
         scheduler.Complete(combined);
         scheduler.WaitAll();
 

@@ -3214,7 +3214,8 @@ internal static class MaterialTests
         try
         {
             ShaderCompilerOptions shaderOptions = new() { CacheDirectory = TestFramework.TestUtility.GetShaderCacheDirectory() };
-            system = new RenderingSystem(device, 8 * 1024 * 1024, shaderOptions: shaderOptions);
+            // Keep specializedShader compilation uncached so WarmUpPipeline deduplication reliably blocks on SlangCompiler.NativeLock.
+            system = new RenderingSystem(device, 8 * 1024 * 1024);
             using (ShaderCompiler compiler = new(device, shaderOptions))
             {
                 ShaderModule module = compiler.LoadModuleFromSource("auto_pso_mat", "auto_pso_mat.slang", MaterialShaderSource);

@@ -39,12 +39,20 @@ public sealed class TestSdl3WindowLifecycle
         try
         {
             Assert.That((bool)SDL_Init(SDL_InitFlags.Video), Is.True, SDL_GetError());
-            device = Gpu.CreateDevice(new DeviceDesc
+            try
             {
-                Backend = backend,
-                Headless = false,
-                PipelineCacheDirectory = TestUtility.GetPipelineCacheDirectory(),
-            });
+                device = Gpu.CreateDevice(new DeviceDesc
+                {
+                    Backend = backend,
+                    Headless = false,
+                    PipelineCacheDirectory = TestUtility.GetPipelineCacheDirectory(),
+                });
+            }
+            catch (GPUException ex) when (ex.Error == Error.Unsupported)
+            {
+                Assert.Ignore($"Backend {backend} is unsupported on this host: {ex.Message}");
+                return;
+            }
             Gpu.SetErrorCallback((message, _) => errors.Add(message));
             rendering = new RenderingSystem(
                 device,

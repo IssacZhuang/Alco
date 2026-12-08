@@ -14,12 +14,20 @@ internal sealed unsafe class UITestHost : IDisposable
 
     public UITestHost(GraphicsBackend backend = GraphicsBackend.NoGPU)
     {
-        Device = Gpu.CreateDevice(new DeviceDesc
+        try
         {
-            Backend = backend,
-            Headless = true,
-            PipelineCacheDirectory = TestUtility.GetPipelineCacheDirectory(),
-        });
+            Device = Gpu.CreateDevice(new DeviceDesc
+            {
+                Backend = backend,
+                Headless = true,
+                PipelineCacheDirectory = TestUtility.GetPipelineCacheDirectory(),
+            });
+        }
+        catch (GPUException ex) when (ex.Error == Error.Unsupported)
+        {
+            Assert.Ignore($"Backend {backend} is unsupported on this host: {ex.Message}");
+            throw;
+        }
         RenderingSystem = new RenderingSystem(
             Device,
             textureHeapByteCount: 16 * 1024 * 1024,

@@ -37,6 +37,7 @@ public sealed unsafe class RGNode_Bloom : IRenderGraphNode
     private const uint GaussianVTileY = 32;
     private const uint BlitFlagSampleScene = 1u << 0;
     private const uint BlitFlagSampleBloom = 1u << 1;
+    private const uint BlitFlagSceneExactLoad = 1u << 2;
 
     private const int PassIdSetup = 0;
     private const int PassIdDownsampleBase = 1;
@@ -708,8 +709,13 @@ public sealed unsafe class RGNode_Bloom : IRenderGraphNode
         uint sceneIndex = _rendering.TextureWhite.SampledIndex;
         if (!_frameCompositeIsInPlace)
         {
+            Texture sceneTexture = context.GetTexture(_frameInput);
             flags |= BlitFlagSampleScene;
-            sceneIndex = context.GetTexture(_frameInput).SampledIndex;
+            if (sceneTexture.Extent.X == targetExtent.X && sceneTexture.Extent.Y == targetExtent.Y)
+            {
+                flags |= BlitFlagSceneExactLoad;
+            }
+            sceneIndex = sceneTexture.SampledIndex;
         }
 
         uint blitBloomIndex = _rendering.TextureWhite.SampledIndex;

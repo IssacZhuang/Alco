@@ -243,6 +243,7 @@ public sealed class TestImGuiRenderer
     /// Verifies <see cref="ImGUIRenderer.IsInFrame"/> tracks frame state and stays false if <see cref="ImGui.NewFrame"/> fails.
     /// </summary>
     [Test]
+    [Platform("Win", Reason = "Throwing from [UnmanagedCallersOnly] across native cimgui aborts the process on Unix.")]
     public unsafe void NoGpu_IsInFrame_ResetsOnFailedNewFrameAndRenderIsSafeNoOp()
     {
         GPUDevice device = Gpu.CreateDevice(new DeviceDesc

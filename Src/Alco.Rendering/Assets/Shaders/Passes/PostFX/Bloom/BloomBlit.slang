@@ -12,6 +12,7 @@ import SharedSampler;
 
 public static const uint BLOOM_BLIT_SAMPLE_SCENE = 1u << 0;
 public static const uint BLOOM_BLIT_SAMPLE_BLOOM = 1u << 1;
+public static const uint BLOOM_BLIT_SCENE_EXACT_LOAD = 1u << 2;
 
 [GPURoot]
 public struct BloomBlitRoot
@@ -49,7 +50,9 @@ float4 MainPS(V2F input) : SV_Target0
     if ((root.Flags & BLOOM_BLIT_SAMPLE_SCENE) != 0u)
     {
         Texture2D<float4> scene = gpu_texture<Texture2D<float4>>(root.SceneTex.index);
-        float4 sceneColor = scene.SampleLevel(linearClamp, input.Uv, 0.0f);
+        float4 sceneColor = (root.Flags & BLOOM_BLIT_SCENE_EXACT_LOAD) != 0u
+            ? scene.Load(int3(int2(input.Position.xy), 0))
+            : scene.SampleLevel(linearClamp, input.Uv, 0.0f);
         rgb = sceneColor.rgb;
         alpha = sceneColor.a;
     }

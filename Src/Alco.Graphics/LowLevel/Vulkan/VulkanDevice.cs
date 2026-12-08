@@ -729,7 +729,9 @@ internal static unsafe partial class VulkanBackend
         }
         if (!cpuVisibleMemory) return Error.Unsupported;
 
-        bool addressCommandsExtension = !compact && Backend.HasName(available, VK_KHR_DEVICE_ADDRESS_COMMANDS_EXTENSION_NAME);
+        bool isLlvmpipe = result.Properties.deviceType == Vk.VkPhysicalDeviceType.Cpu &&
+            result.DeviceName.StartsWith("llvmpipe", StringComparison.OrdinalIgnoreCase);
+        bool addressCommandsExtension = !compact && !isLlvmpipe && Backend.HasName(available, VK_KHR_DEVICE_ADDRESS_COMMANDS_EXTENSION_NAME);
         bool unifiedImageLayoutsExtension = !compact && Backend.HasName(available, VK_KHR_UNIFIED_IMAGE_LAYOUTS_EXTENSION_NAME);
         FeatureSupport features = QueryFeatureSupport(api, PhysicalDevice, compact, presentation, unifiedImageLayoutsExtension, addressCommandsExtension, rayQueryExtensions);
         bool requiredFeatures =

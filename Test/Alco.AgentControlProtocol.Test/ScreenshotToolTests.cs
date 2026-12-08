@@ -175,8 +175,18 @@ public sealed class ScreenshotToolTests
             Graphics = GraphicsSetting.Default with { Backend = backend },
         };
 
-        using ApiCaptureHarness harness = new(setting, port);
-        harness.Run();
+        ApiCaptureHarness harness;
+        try
+        {
+            harness = new ApiCaptureHarness(setting, port);
+        }
+        catch (GPUException ex) when (ex.Error == Error.Unsupported)
+        {
+            Assert.Ignore($"Backend {backend} is unsupported on this host: {ex.Message}");
+            return;
+        }
+        using ApiCaptureHarness ownedHarness = harness;
+        ownedHarness.Run();
 
         Assert.That(harness.Failure, Is.Null, harness.Failure?.ToString());
         Assert.That(harness.ScriptResult, Does.Contain("\"success\":true").And.Contain("160"));

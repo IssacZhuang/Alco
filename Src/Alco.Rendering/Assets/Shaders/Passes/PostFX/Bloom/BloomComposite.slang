@@ -35,7 +35,11 @@ void mainCS(uint3 id : SV_DispatchThreadID)
     float2 uv = (float2(id.xy) + 0.5f) * root.InvDestSize;
 
     Texture2D<float4> scene = gpu_texture<Texture2D<float4>>(root.SceneTex.index);
-    float4 color = scene.SampleLevel(linearClamp, uv, 0.0f);
+    uint2 sceneSize;
+    scene.GetDimensions(sceneSize.x, sceneSize.y);
+    float4 color = all(sceneSize == root.DestSize)
+        ? scene.Load(int3(id.xy, 0))
+        : scene.SampleLevel(linearClamp, uv, 0.0f);
 
     if (root.HasBloom != 0u)
     {

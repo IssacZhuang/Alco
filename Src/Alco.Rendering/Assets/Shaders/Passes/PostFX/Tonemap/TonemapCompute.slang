@@ -44,7 +44,11 @@ void mainCS<let Operator : int, let EnableDither : int, let UseAutoExposure : in
     float2 pixelPos = float2(id.xy) + 0.5f;
     float2 uv = pixelPos * root.InvDestSize;
     Texture2D<float4> source = gpu_texture<Texture2D<float4>>(root.Source.index);
-    float4 sampled = source.SampleLevel(shared_sampler_linear_clamp(), uv, 0.0f);
+    uint2 sourceSize;
+    source.GetDimensions(sourceSize.x, sourceSize.y);
+    float4 sampled = all(sourceSize == root.DestSize)
+        ? source.Load(int3(id.xy, 0))
+        : source.SampleLevel(shared_sampler_linear_clamp(), uv, 0.0f);
 
     float exposure = root.Exposure;
     if (UseAutoExposure != 0 && root.ExposureState.Index != 0u)

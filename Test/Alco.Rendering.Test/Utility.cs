@@ -1,5 +1,6 @@
 using Alco.Graphics;
 using Alco.Graphics.LowLevel;
+using NUnit.Framework;
 using TestFramework;
 
 namespace Alco.Rendering.Test;
@@ -11,12 +12,20 @@ internal sealed class RenderingTestHost : IDisposable
 
     public RenderingTestHost(GraphicsBackend backend = GraphicsBackend.NoGPU, ulong textureHeapByteCount = 16 * 1024 * 1024)
     {
-        Device = Gpu.CreateDevice(new DeviceDesc
+        try
         {
-            Backend = backend,
-            Headless = true,
-            PipelineCacheDirectory = TestUtility.GetPipelineCacheDirectory(),
-        });
+            Device = Gpu.CreateDevice(new DeviceDesc
+            {
+                Backend = backend,
+                Headless = true,
+                PipelineCacheDirectory = TestUtility.GetPipelineCacheDirectory(),
+            });
+        }
+        catch (GPUException ex) when (ex.Error == Error.Unsupported)
+        {
+            Assert.Ignore($"Backend {backend} is unsupported on this host: {ex.Message}");
+            throw;
+        }
         RenderingSystem = new RenderingSystem(
             Device,
             textureHeapByteCount: textureHeapByteCount,

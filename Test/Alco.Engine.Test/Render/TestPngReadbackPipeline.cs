@@ -42,12 +42,21 @@ public class TestPngReadbackPipeline
     private static unsafe byte[] ReadBackThroughPipeline(byte[] source, PngEncodeMode mode)
     {
         const uint size = TestImageSize;
-        GPUDevice device = Gpu.CreateDevice(new DeviceDesc
+        GPUDevice device;
+        try
         {
-            Backend = GraphicsBackend.Auto,
-            Headless = true,
-            PipelineCacheDirectory = TestUtility.GetPipelineCacheDirectory(),
-        });
+            device = Gpu.CreateDevice(new DeviceDesc
+            {
+                Backend = GraphicsBackend.Auto,
+                Headless = true,
+                PipelineCacheDirectory = TestUtility.GetPipelineCacheDirectory(),
+            });
+        }
+        catch (GPUException ex) when (ex.Error == Error.Unsupported)
+        {
+            Assert.Ignore($"GPU backend is unsupported on this host: {ex.Message}");
+            throw;
+        }
         RenderingSystem rendering = new(
             device,
             textureHeapByteCount: 4 * 1024 * 1024,

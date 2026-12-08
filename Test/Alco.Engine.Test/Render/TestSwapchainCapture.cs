@@ -171,7 +171,17 @@ public sealed class TestSwapchainCapture
 
         RenderCaptureResult? result;
         Format actualFormat;
-        using (ClearWindowGame game = new(setting, clearColor))
+        ClearWindowGame game;
+        try
+        {
+            game = new ClearWindowGame(setting, clearColor);
+        }
+        catch (GPUException ex) when (ex.Error == Error.Unsupported)
+        {
+            Assert.Ignore($"Backend {setting.Graphics.Backend} is unsupported on this host: {ex.Message}");
+            return;
+        }
+        using (game)
         {
             game.Run();
             result = game.CaptureResult;

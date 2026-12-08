@@ -260,6 +260,11 @@ public sealed unsafe class ValidateEffectShaders
 
     private static ShaderCompiler CreateCompiler(ShaderTarget target)
     {
+        if (!ShaderCompiler.IsTargetSupported(target))
+        {
+            Assert.Ignore($"Shader target {target} is not supported on this host.");
+        }
+
         var compiler = new ShaderCompiler(target, EffectsTestHost.CreateCompilerOptions());
         for (int i = 0; i < AlcoEffectsShaders.BuiltInModuleOrder.Count; i++)
         {

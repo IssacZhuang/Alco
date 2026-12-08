@@ -52,7 +52,11 @@ float4 MainPS<let Operator : int, let EnableDither : int, let UseAutoExposure : 
 {
     TonemapRoot root = gpu_load_root<TonemapRoot>();
     Texture2D<float4> source = gpu_texture<Texture2D<float4>>(root.Source.index);
-    float4 sampled = source.SampleLevel(shared_sampler_linear_clamp(), input.Uv, 0.0f);
+    uint2 sourceSize;
+    source.GetDimensions(sourceSize.x, sourceSize.y);
+    float4 sampled = all(sourceSize == root.DestSize)
+        ? source.Load(int3(int2(input.Position.xy), 0))
+        : source.SampleLevel(shared_sampler_linear_clamp(), input.Uv, 0.0f);
 
     float exposure = root.Exposure;
     if (UseAutoExposure != 0 && root.ExposureState.Index != 0u)

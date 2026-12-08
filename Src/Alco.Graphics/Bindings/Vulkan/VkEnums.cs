@@ -604,6 +604,7 @@ internal enum VkObjectType
 internal enum VkPhysicalDeviceType
 {
     DiscreteGpu = 2,
+    Cpu = 4,
 }
 
 internal enum VkPipelineBindPoint
