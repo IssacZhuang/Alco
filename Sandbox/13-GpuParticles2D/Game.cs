@@ -247,10 +247,10 @@ public class Game : GameEngine
         if (_screenshotPath != null && _screenshotRequest == null && !_screenshotSaved && _frameCount >= _screenshotFrames)
             _screenshotRequest = _swapchainCapture!.RequestCaptureAsync();
 
-        if (MainPresenter.HasValidFrame)
+        RenderGraphTarget output = MainPresenter.CurrentRenderGraphTarget;
+        if (output.IsValid)
         {
-            SwapchainFrame frame = MainPresenter.CurrentFrame;
-            _renderGraph.Resize(frame.Extent);
+            _renderGraph.Resize(output.Extent);
 
             bool begun = false;
             try
@@ -259,7 +259,7 @@ public class Game : GameEngine
                 begun = true;
                 _renderGraph.Execute(
                     _renderContext,
-                    RenderGraphTarget.FromSwapchain(frame, MainPresenter.SurfaceFormat),
+                    output,
                     delta,
                     outputFinalUsage: RGUsage.ColorAttachment);
                 MainPresenter.EnqueueFrameContext(_renderContext);
@@ -508,8 +508,8 @@ public class Game : GameEngine
     {
         GraphicsDevice.WaitIdle();
         _particles.Dispose();
-        _renderGraph.Destroy();
-        _renderContext.Destroy();
+        _renderGraph.Dispose();
+        _renderContext.Dispose();
     }
 
     private static string? GetArgValue(string[] args, string prefix)

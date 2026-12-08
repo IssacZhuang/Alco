@@ -85,11 +85,11 @@ public sealed class Game : GameEngine
             _screenshotRequest = _swapchainCapture!.RequestCaptureAsync();
         }
 
-        if (MainPresenter.HasValidFrame)
+        RenderGraphTarget output = MainPresenter.CurrentRenderGraphTarget;
+        if (output.IsValid)
         {
-            SwapchainFrame frame = MainPresenter.CurrentFrame;
-            _scene.SetViewportExtent(frame.Extent);
-            _renderGraph.Resize(frame.Extent);
+            _scene.SetViewportExtent(output.Extent);
+            _renderGraph.Resize(output.Extent);
 
             bool begun = false;
             try
@@ -98,7 +98,7 @@ public sealed class Game : GameEngine
                 begun = true;
                 _renderGraph.Execute(
                     _renderContext,
-                    RenderGraphTarget.FromSwapchain(frame, MainPresenter.SurfaceFormat),
+                    output,
                     delta,
                     outputFinalUsage: RGUsage.ColorAttachment);
                 MainPresenter.EnqueueFrameContext(_renderContext);
@@ -120,9 +120,9 @@ public sealed class Game : GameEngine
     protected override void OnStop()
     {
         GraphicsDevice.WaitIdle();
-        _scene.Destroy();
-        _renderGraph.Destroy();
-        _renderContext.Destroy();
+        _scene.Dispose();
+        _renderGraph.Dispose();
+        _renderContext.Dispose();
     }
 
     private void DrawFxaaControls()
@@ -226,7 +226,7 @@ public sealed class Game : GameEngine
 
         ImGui.Separator();
         RenderGraphStatistics stats = _renderGraph.Statistics;
-        ImGui.Text($"FPS: {FrameRate}  Backend: {RenderingSystem.Device.ActiveBackend}");
+        ImGui.Text($"FPS: {FrameRate}  Backend: {GraphicsDevice.ActiveBackend}");
         ImGui.Text($"RG Passes: {stats.AlivePassCount}/{stats.TotalPassCount} (culled {stats.CulledPassCount})");
         ImGui.Text($"RG Textures: {stats.ActivePhysicalTextureCount} physical / {stats.LogicalTransientTextureCount} logical");
 
@@ -341,14 +341,14 @@ public sealed class Game : GameEngine
 
             Extent2D vp = context.Viewport;
             Texture sourceTex = context.GetTexture(_input);
-            GPURange root = context.RenderContext.AllocateRoot(new BlitOpaqueRoot
+            BufferSlice root = context.RenderContext.AllocateRoot(new BlitOpaqueRoot
             {
                 TextureIndex = sourceTex.SampledIndex,
             });
 
             ColorAttachment colorAttachment = new()
             {
-                RenderView = context.GetRenderView(_output),
+                Target = context.GetRenderTarget(_output),
                 Load = LoadOp.Discard,
                 Store = StoreOp.Store,
             };

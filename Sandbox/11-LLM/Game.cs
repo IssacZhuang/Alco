@@ -1,6 +1,7 @@
 using System;
 using System.ComponentModel;
 using System.Numerics;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using Alco;
 using Alco.Engine;
@@ -30,10 +31,81 @@ public class Game : GameEngine
         public string CustomUri { get; set; } = "";
     }
 
-    private LLMSystem _llmSystem;
+    private const string CubeShaderSource = """
+        #language slang 2025
+        module LlmSandboxCube;
+
+        import Core;
+
+        [GPURoot]
+        public struct CubeRoot
+        {
+            public float4x4 ViewProjection;
+            public float4x4 Model;
+            public float4 Color;
+        };
+
+        struct V2F
+        {
+            float4 Position : SV_Position;
+            float3 WorldNormal : TEXCOORD0;
+            float4 Color : COLOR0;
+        };
+
+        static const float3 CubePositions[36] =
+        {
+            float3( 0.5, -0.5, -0.5), float3( 0.5,  0.5, -0.5), float3( 0.5,  0.5,  0.5),
+            float3( 0.5, -0.5, -0.5), float3( 0.5,  0.5,  0.5), float3( 0.5, -0.5,  0.5),
+            float3(-0.5,  0.5, -0.5), float3(-0.5, -0.5, -0.5), float3(-0.5, -0.5,  0.5),
+            float3(-0.5,  0.5, -0.5), float3(-0.5, -0.5,  0.5), float3(-0.5,  0.5,  0.5),
+            float3( 0.5,  0.5, -0.5), float3(-0.5,  0.5, -0.5), float3(-0.5,  0.5,  0.5),
+            float3( 0.5,  0.5, -0.5), float3(-0.5,  0.5,  0.5), float3( 0.5,  0.5,  0.5),
+            float3(-0.5, -0.5, -0.5), float3( 0.5, -0.5, -0.5), float3( 0.5, -0.5,  0.5),
+            float3(-0.5, -0.5, -0.5), float3( 0.5, -0.5,  0.5), float3(-0.5, -0.5,  0.5),
+            float3(-0.5, -0.5,  0.5), float3( 0.5, -0.5,  0.5), float3( 0.5,  0.5,  0.5),
+            float3(-0.5, -0.5,  0.5), float3( 0.5,  0.5,  0.5), float3(-0.5,  0.5,  0.5),
+            float3(-0.5,  0.5, -0.5), float3( 0.5,  0.5, -0.5), float3( 0.5, -0.5, -0.5),
+            float3(-0.5,  0.5, -0.5), float3( 0.5, -0.5, -0.5), float3(-0.5, -0.5, -0.5),
+        };
+
+        static const float3 CubeNormals[6] =
+        {
+            float3( 1,  0,  0),
+            float3(-1,  0,  0),
+            float3( 0,  1,  0),
+            float3( 0, -1,  0),
+            float3( 0,  0,  1),
+            float3( 0,  0, -1),
+        };
+
+        [shader("vertex")]
+        V2F MainVS(uint vertexId : SV_VertexID)
+        {
+            CubeRoot root = gpu_load_root<CubeRoot>();
+            float3 localPos = CubePositions[vertexId];
+            float3 localNormal = CubeNormals[vertexId / 6u];
+            float4 worldPos = mul(float4(localPos, 1.0f), root.Model);
+
+            V2F output;
+            output.Position = mul(worldPos, root.ViewProjection);
+            output.WorldNormal = mul(float4(localNormal, 0.0f), root.Model).xyz;
+            output.Color = root.Color;
+            return output;
+        }
+
+        [shader("pixel")]
+        float4 MainPS(V2F input) : SV_Target0
+        {
+            float3 lightDir = normalize(float3(-0.6f, -0.4f, 0.7f));
+            float shade = 0.35f + 0.65f * max(dot(normalize(input.WorldNormal), lightDir), 0.0f);
+            return float4(input.Color.rgb * shade, input.Color.a);
+        }
+        """;
+
+    private readonly LLMSystem _llmSystem;
     private LLMAgent? _llmAgent;
     private LLMSession? _llmSession;
-    private SandboxPreference _preference;
+    private readonly SandboxPreference _preference;
 
     private string _modelId = "gpt-4o";
     private string _apiKey = "";
@@ -41,16 +113,15 @@ public class Game : GameEngine
     private string _customUri = "";
 
     private string _chatInput = "";
-    private List<(string Role, string Content)> _chatHistory = new List<(string Role, string Content)>();
+    private readonly List<(string Role, string Content)> _chatHistory = new();
     private readonly Dictionary<string, int> _toolMessageIndexByCallId = new();
     private bool _isWaitingForResponse = false;
 
     // Rendering fields
-    private readonly CameraPerspectiveBuffer _camera;
-    private readonly Shader _shader;
-    private readonly RenderContext _renderer;
-    private readonly GraphicsMaterial _material;
-    private readonly GraphicsValueBuffer<Matrix4x4> _cameraBuffer;
+    private readonly CameraPerspective _camera;
+    private readonly RenderGraph _renderGraph;
+    private readonly RenderContext _renderContext;
+    private readonly Material _cubeMaterial;
     private readonly Dictionary<string, Cube> _entities = new();
 
     /// <summary>Initializes the LLM sandbox and its rendering resources.</summary>
@@ -74,24 +145,31 @@ public class Game : GameEngine
         }
 
         // Initialize rendering components
-        _shader = BuiltInAssets.Shader_Unlit;
-        _camera = RenderingSystem.CreateCameraPerspective(1.03f, 16f / 9, 0.1f, 1000);
-        _camera.Transform.Position.X = -10;
-        _camera.UpdateMatrixToGPU();
+        _camera = new CameraPerspective
+        {
+            FieldOfView = 1.03f,
+            AspectRatio = 16f / 9f,
+            Near = 0.1f,
+            Far = 1000f,
+            ReverseInfiniteDepth = false,
+        };
+        _camera.Transform.Position = new Vector3(-10f, 0f, 0f);
 
-        _renderer = RenderingSystem.CreateRenderContext();
-        _material = RenderingSystem.CreateGraphicsMaterial(_shader, "Unlit");
+        Shader cubeShader = RenderingSystem.Shaders.GetShaderFromSource(
+            "LlmSandboxCube", "LlmSandboxCube.slang", CubeShaderSource, ShaderKind.Graphics);
+        _cubeMaterial = cubeShader.CreateMaterial("llm_cube");
+        _cubeMaterial.Rasterization = RasterizationState.CullNone;
+        _cubeMaterial.Blend = BlendState.Opaque;
 
-        _cameraBuffer = RenderingSystem.CreateGraphicsValueBuffer(_camera.Data.ViewProjectionMatrix, "camera_buffer");
-        _material.SetBuffer("camera", _cameraBuffer);
+        _renderGraph = new RenderGraph(RenderingSystem, new Extent2D(MainView.Size.X, MainView.Size.Y), "LLMSandbox");
+        _renderGraph.Use(new CubeSceneNode(this));
+        _renderContext = new RenderContext(RenderingSystem, frameDataByteCount: 256 * 1024);
 
         // Add initial cube
-        var initialCube = CreateCube(ColorFloat.White);
-        initialCube.transform.Position = new Vector3(2, 0, 0);
-        initialCube.transform.Rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.PI / 8);
+        var initialCube = new Cube(ColorFloat.White);
+        initialCube.Transform.Position = new Vector3(2, 0, 0);
+        initialCube.Transform.Rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.PI / 8);
         _entities.Add("cube 1", initialCube);
-
-        MainView.OnResize += OnMainWindowResize;
     }
 
     protected override void OnStart()
@@ -111,6 +189,7 @@ public class Game : GameEngine
         SavePreference("11-LLM", "config", _preference);
     }
 
+    /// <inheritdoc />
     protected override void OnUpdate(float delta)
     {
         if (Input.IsKeyDown(KeyCode.Escape))
@@ -118,14 +197,30 @@ public class Game : GameEngine
             Stop();
         }
 
-        // Rendering logic
-        if (MainPresenter.FrameBuffer is not { } frameBuffer) return;
-        using (RenderFrameScope frame = _renderer.BeginFrame())
-        using (RenderPassScope pass = _renderer.BeginPass(frameBuffer, ColorFloat.Black))
+        RenderGraphTarget output = MainPresenter.CurrentRenderGraphTarget;
+        if (output.IsValid)
         {
-            foreach (var cube in _entities.Values)
+            if (output.Extent.Y > 0)
             {
-                cube.OnDraw(pass);
+                _camera.AspectRatio = (float)output.Extent.X / output.Extent.Y;
+            }
+            _renderGraph.Resize(output.Extent);
+
+            bool begun = false;
+            try
+            {
+                _renderContext.BeginFrame();
+                begun = true;
+                _renderGraph.Execute(_renderContext, output, delta, outputFinalUsage: RGUsage.ColorAttachment);
+                MainPresenter.EnqueueFrameContext(_renderContext);
+            }
+            catch
+            {
+                if (begun)
+                {
+                    _renderContext.DiscardFrame();
+                }
+                throw;
             }
         }
 
@@ -133,18 +228,74 @@ public class Game : GameEngine
         RenderChatWindow();
     }
 
-    private void OnMainWindowResize(uint2 size)
+    /// <inheritdoc />
+    public override void Dispose()
     {
-        _camera.AspectRatio = (float)size.X / size.Y;
-        _camera.UpdateMatrixToGPU();
-        _cameraBuffer.UpdateBuffer(_camera.Data.ViewProjectionMatrix);
+        if (IsDisposed)
+        {
+            return;
+        }
+
+        GraphicsDevice.WaitIdle();
+        _renderGraph.Dispose();
+        _renderContext.Dispose();
+        base.Dispose();
     }
 
-    private Cube CreateCube(ColorFloat color)
+    private sealed class CubeSceneNode(Game game) : RenderGraphNode("CubeScene")
     {
-        Cube ent = new Cube(RenderingSystem.MeshCube, _material);
-        ent.Color = color;
-        return ent;
+        private RGTexture _colorTarget;
+        private RGTexture _depthTarget;
+
+        protected override void SetupPass(RenderGraphBuilder builder, RenderGraphPassBuilder pass)
+        {
+            _colorTarget = builder.Output;
+            _depthTarget = builder.CreateTexture(new RGTextureDesc
+            {
+                Name = "SceneDepth",
+                Format = Format.D32Float,
+                Usage = TextureUsage.DepthStencilAttachment,
+            });
+            pass.Write(_colorTarget, RGUsage.ColorAttachmentWrite);
+            pass.Write(_depthTarget, RGUsage.DepthStencil);
+            pass.ProducesOutput();
+        }
+
+        protected override void ExecutePass(in RenderGraphContext context)
+        {
+            RenderContext rc = context.RenderContext;
+            Extent2D vp = context.Viewport;
+
+            ColorAttachment colorAttachment = new()
+            {
+                Target = context.GetRenderTarget(_colorTarget),
+                Load = LoadOp.Clear,
+                Store = StoreOp.Store,
+                Clear = new Vector4(0.0f, 0.0f, 0.0f, 1.0f),
+            };
+            DepthAttachment depthAttachment = new()
+            {
+                Target = context.GetRenderTarget(_depthTarget),
+                Load = LoadOp.Clear,
+                Store = StoreOp.Store,
+                Clear = 1.0f,
+            };
+            RenderingDesc passDesc = new()
+            {
+                Colors = MemoryMarshal.CreateReadOnlySpan(ref colorAttachment, 1),
+                Depth = depthAttachment,
+            };
+
+            using RenderContext.RenderScope render = rc.BeginRenderPass(passDesc);
+            render.SetViewport(new Viewport { Width = vp.X, Height = vp.Y });
+            render.SetScissor(new Scissor { Width = vp.X, Height = vp.Y });
+
+            Matrix4x4 viewProjection = game._camera.ViewProjectionMatrix;
+            foreach (Cube cube in game._entities.Values)
+            {
+                cube.OnDraw(in render, game._cubeMaterial, in viewProjection);
+            }
+        }
     }
 
     private void RenderConfigWindow()

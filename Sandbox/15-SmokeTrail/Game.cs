@@ -467,12 +467,12 @@ public unsafe class Game : GameEngine
         if (_screenshotPath != null && _screenshotRequest == null && !_screenshotSaved && _tickCount >= _screenshotFrames)
             _screenshotRequest = _swapchainCapture!.RequestCaptureAsync();
 
-        if (MainPresenter.HasValidFrame)
+        RenderGraphTarget output = MainPresenter.CurrentRenderGraphTarget;
+        if (output.IsValid)
         {
-            SwapchainFrame frame = MainPresenter.CurrentFrame;
-            if (frame.Extent.Y > 0)
-                _camera.AspectRatio = (float)frame.Extent.X / frame.Extent.Y;
-            _renderGraph.Resize(frame.Extent);
+            if (output.Extent.Y > 0)
+                _camera.AspectRatio = (float)output.Extent.X / output.Extent.Y;
+            _renderGraph.Resize(output.Extent);
 
             bool begun = false;
             try
@@ -481,7 +481,7 @@ public unsafe class Game : GameEngine
                 begun = true;
                 _renderGraph.Execute(
                     _renderContext,
-                    RenderGraphTarget.FromSwapchain(frame, MainPresenter.SurfaceFormat),
+                    output,
                     delta,
                     outputFinalUsage: RGUsage.ColorAttachment);
                 MainPresenter.EnqueueFrameContext(_renderContext);
@@ -986,10 +986,10 @@ public unsafe class Game : GameEngine
     {
         GraphicsDevice.WaitIdle();
         _trails.Dispose();
-        _boxBuffers[0].Destroy();
-        _boxBuffers[1].Destroy();
-        _renderGraph.Destroy();
-        _renderContext.Destroy();
+        _boxBuffers[0].Dispose();
+        _boxBuffers[1].Dispose();
+        _renderGraph.Dispose();
+        _renderContext.Dispose();
     }
 
     private static bool RayBox(Vector3 from, Vector3 to, in Box box, out float t)
@@ -1088,7 +1088,7 @@ public unsafe class Game : GameEngine
                 [
                     new ColorAttachment
                     {
-                        RenderView = context.GetRenderView(_colorTarget),
+                        Target = context.GetRenderTarget(_colorTarget),
                         Load = LoadOp.Clear,
                         Store = StoreOp.Store,
                         Clear = new Vector4(0.08f, 0.06f, 0.07f, 1f),
@@ -1096,7 +1096,7 @@ public unsafe class Game : GameEngine
                 ],
                 Depth = new DepthAttachment
                 {
-                    RenderView = context.GetRenderView(DepthTarget),
+                    Target = context.GetRenderTarget(DepthTarget),
                     Load = LoadOp.Clear,
                     Store = StoreOp.Store,
                     Clear = 0.0f,
@@ -1104,7 +1104,6 @@ public unsafe class Game : GameEngine
             };
             Extent2D vp = context.Viewport;
 
-            GPUAllocation<byte> alloc = rc.FrameData.Allocate((ulong)sizeof(ArenaRootData));
             var root = new ArenaRootData
             {
                 ViewProjection = game._camera.ViewProjectionMatrix,
@@ -1114,14 +1113,14 @@ public unsafe class Game : GameEngine
                 SkyZenith = new Vector4(0.24f, 0.34f, 0.52f, 1.0f),
                 Instances = boxBuffer.View,
             };
-            MemoryMarshal.Write(alloc.CpuSpan, in root);
+            BufferSlice rootSlice = rc.AllocateRoot(in root);
 
             using RenderContext.RenderScope render = rc.BeginRenderPass(desc);
             render.SetViewport(new Viewport { Width = vp.X, Height = vp.Y });
             render.SetScissor(new Scissor { Width = vp.X, Height = vp.Y });
             render.Draw(
                 game._arenaMaterial,
-                alloc.GPURange,
+                rootSlice,
                 DepthStencilState.WriteReverseZ,
                 vertexCount: 36,
                 instanceCount: (uint)count);

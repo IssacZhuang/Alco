@@ -824,13 +824,13 @@ public class Game : GameEngine
         }
         ImGui.End();
 
-        if (!MainPresenter.HasValidFrame)
+        RenderGraphTarget output = MainPresenter.CurrentRenderGraphTarget;
+        if (!output.IsValid)
         {
             return;
         }
 
-        SwapchainFrame frame = MainPresenter.CurrentFrame;
-        _renderGraph.Resize(frame.Extent);
+        _renderGraph.Resize(output.Extent);
         uint2 windowSize = MainView.Size;
         _canvas.Size = new Vector2(windowSize.X, windowSize.Y);
 
@@ -841,7 +841,7 @@ public class Game : GameEngine
             begun = true;
             _renderGraph.Execute(
                 _renderContext,
-                RenderGraphTarget.FromSwapchain(frame, MainPresenter.SurfaceFormat),
+                output,
                 delta,
                 outputFinalUsage: RGUsage.ColorAttachment);
             MainPresenter.EnqueueFrameContext(_renderContext);
@@ -935,8 +935,8 @@ public class Game : GameEngine
     {
         GraphicsDevice.WaitIdle();
         _canvas.Dispose();
-        _renderGraph.Destroy();
-        _renderContext.Destroy();
+        _renderGraph.Dispose();
+        _renderContext.Dispose();
     }
 
     private void UpdateDisplayActive()

@@ -32,7 +32,7 @@ public class Game : GameEngine
         _renderContext = new RenderContext(RenderingSystem);
         _vertexBuffer = RenderingSystem.CreateBuffer<Vertex>(TriangleVertices);
 
-        Shader shader = ShaderSystem.GetShader("Triangle");
+        Shader shader = RenderingSystem.Shaders.GetShader("Triangle");
         _material = shader.CreateMaterial("classic_triangle");
         _material.SetBuffer("Vertices", _vertexBuffer);
     }
@@ -59,13 +59,13 @@ public class Game : GameEngine
 
             ColorAttachment color = new()
             {
-                RenderView = MainPresenter.CurrentFrame.RenderView,
+                Target = MainPresenter.CurrentRenderTarget,
                 Load = LoadOp.Clear,
                 Store = StoreOp.Store,
                 Clear = new Vector4(0.0f, 0.0f, 0.0f, 1.0f),
             };
             RenderingDesc pass = new() { Colors = [color] };
-            using (RenderContext.RenderScope render = _renderContext.BeginRenderPass(pass))
+            using (RenderContext.RenderScope render = _renderContext.BeginRenderPass(pass, [MainPresenter.SurfaceFormat]))
             {
                 render.Draw(_material, 3);
             }
@@ -91,8 +91,8 @@ public class Game : GameEngine
         }
 
         GraphicsDevice.WaitIdle();
-        _renderContext.Destroy();
-        _vertexBuffer.Destroy();
+        _renderContext.Dispose();
+        _vertexBuffer.Dispose();
         base.Dispose();
     }
 }

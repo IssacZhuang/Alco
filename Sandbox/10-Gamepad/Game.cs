@@ -10,14 +10,14 @@ using Alco.ImGUI;
 /// </summary>
 public class Game : GameEngine
 {
-    private readonly GPUCommandBuffer _commandBuffer;
+    private readonly RenderContext _renderContext;
 
     /// <summary>Creates the gamepad tester sandbox.</summary>
     /// <param name="setting">The engine settings for this sandbox.</param>
     public Game(GameEngineSetting setting) : base(setting)
     {
         AddSystem(new ImGUISystem(this));
-        _commandBuffer = GraphicsDevice.CreateCommandBuffer();
+        _renderContext = new RenderContext(RenderingSystem);
     }
 
     /// <summary>
@@ -54,6 +54,7 @@ public class Game : GameEngine
         }
     }
 
+    /// <inheritdoc />
     protected override void OnUpdate(float delta)
     {
         if (Input.IsKeyDown(KeyCode.Escape))
@@ -61,17 +62,52 @@ public class Game : GameEngine
             Stop();
         }
 
-        if (MainPresenter.FrameBuffer is { } frameBuffer)
+        if (MainPresenter.HasValidFrame)
         {
-            _commandBuffer.Begin();
-            using (_commandBuffer.BeginRender(frameBuffer, ColorFloat.Black))
+            bool begun = false;
+            try
             {
+                _renderContext.BeginFrame();
+                begun = true;
+
+                ColorAttachment colorAttachment = new()
+                {
+                    Target = MainPresenter.CurrentRenderTarget,
+                    Load = LoadOp.Clear,
+                    Store = StoreOp.Store,
+                    Clear = new Vector4(0.0f, 0.0f, 0.0f, 1.0f),
+                };
+                RenderingDesc pass = new() { Colors = [colorAttachment] };
+                using (_renderContext.BeginRenderPass(pass, [MainPresenter.SurfaceFormat]))
+                {
+                }
+
+                MainPresenter.EnqueueFrameContext(_renderContext);
             }
-            _commandBuffer.End();
-            GraphicsDevice.Submit(_commandBuffer);
+            catch
+            {
+                if (begun)
+                {
+                    _renderContext.DiscardFrame();
+                }
+                throw;
+            }
         }
 
         RenderImGUI();
+    }
+
+    /// <inheritdoc />
+    public override void Dispose()
+    {
+        if (IsDisposed)
+        {
+            return;
+        }
+
+        GraphicsDevice.WaitIdle();
+        _renderContext.Dispose();
+        base.Dispose();
     }
 
     private void RenderImGUI()

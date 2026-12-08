@@ -12,7 +12,7 @@ using Alco.Rendering;
 /// Procedural 3D showcase scene encapsulating crisp silhouettes, shallow-angle beams,
 /// low-contrast overlapping monoliths, curved surfaces, and surface patterns for anti-aliasing evaluation.
 /// </summary>
-public sealed class AntiAliasingScene
+public sealed class AntiAliasingScene : IDisposable
 {
     private const string Scene3DShaderSource = """
         #language slang 2025
@@ -342,10 +342,10 @@ public sealed class AntiAliasingScene
     }
 
     /// <summary>Releases GPU vertex and instance buffers created for the scene.</summary>
-    public void Destroy()
+    public void Dispose()
     {
-        _instanceBuffer.Destroy();
-        _vertexBuffer.Destroy();
+        _instanceBuffer.Dispose();
+        _vertexBuffer.Dispose();
     }
 
     private void UpdateAnimatedInstances()
@@ -949,14 +949,14 @@ public sealed class AntiAliasingScene
 
             ColorAttachment colorAttachment = new()
             {
-                RenderView = context.GetRenderView(_colorTarget),
+                Target = context.GetRenderTarget(_colorTarget),
                 Load = LoadOp.Clear,
                 Store = StoreOp.Store,
                 Clear = SkyClearColor,
             };
             DepthAttachment depthAttachment = new()
             {
-                RenderView = context.GetRenderView(DepthTarget),
+                Target = context.GetRenderTarget(DepthTarget),
                 Load = LoadOp.Clear,
                 Store = StoreOp.Store,
                 Clear = 1.0f,
@@ -991,7 +991,7 @@ public sealed class AntiAliasingScene
                     VertexOffset = batch.VertexOffset,
                     InstanceOffset = batch.InstanceOffset,
                 };
-                GPURange rootRange = rc.AllocateRoot(in root);
+                BufferSlice rootRange = rc.AllocateRoot(in root);
                 render.Draw(
                     scene._sceneMaterial,
                     rootRange,

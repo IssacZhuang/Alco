@@ -3,7 +3,6 @@ using System.Runtime.InteropServices;
 using Alco;
 using Alco.Engine;
 using Alco.Graphics;
-using Alco.Graphics.LowLevel;
 using Alco.ImGUI;
 using Alco.Rendering;
 
@@ -145,10 +144,10 @@ public sealed unsafe class Game : GameEngine
             _screenshotRequest = _swapchainCapture!.RequestCaptureAsync();
         }
 
-        if (MainPresenter.HasValidFrame)
+        RenderGraphTarget output = MainPresenter.CurrentRenderGraphTarget;
+        if (output.IsValid)
         {
-            SwapchainFrame frame = MainPresenter.CurrentFrame;
-            _renderGraph.Resize(frame.Extent);
+            _renderGraph.Resize(output.Extent);
 
             bool begun = false;
             try
@@ -157,7 +156,7 @@ public sealed unsafe class Game : GameEngine
                 begun = true;
                 _renderGraph.Execute(
                     _renderContext,
-                    RenderGraphTarget.FromSwapchain(frame, MainPresenter.SurfaceFormat),
+                    output,
                     delta,
                     outputFinalUsage: RGUsage.ColorAttachment);
                 MainPresenter.EnqueueFrameContext(_renderContext);
@@ -179,8 +178,8 @@ public sealed unsafe class Game : GameEngine
     protected override void OnStop()
     {
         GraphicsDevice.WaitIdle();
-        _renderGraph.Destroy();
-        _renderContext.Destroy();
+        _renderGraph.Dispose();
+        _renderContext.Dispose();
     }
 
     private void DrawControls()
@@ -336,7 +335,7 @@ public sealed unsafe class Game : GameEngine
             Extent3D extent = context.GetExtent(_hdrTarget);
             ColorAttachment clearAttachment = new()
             {
-                RenderView = context.GetRenderView(_hdrTarget),
+                Target = context.GetRenderTarget(_hdrTarget),
                 Load = LoadOp.Clear,
                 Store = StoreOp.Store,
                 Clear = new Vector4(0.0f, 0.0f, 0.0f, 1.0f),
@@ -355,14 +354,13 @@ public sealed unsafe class Game : GameEngine
             render.SetViewport(new Viewport { Width = extent.X, Height = extent.Y });
             render.SetScissor(new Scissor { Width = extent.X, Height = extent.Y });
 
-            GPUAllocation<HdrQuadRoot> alloc = context.RenderContext.FrameData.Allocate<HdrQuadRoot>();
-            *alloc.Cpu = new HdrQuadRoot
+            HdrQuadRoot root = new()
             {
                 ViewProjection = game._camera.ViewProjectionMatrix,
                 Color = new Vector4(game._color.R, game._color.G, game._color.B, game._color.A),
                 HalfExtent = new Vector2(48.0f, 48.0f),
             };
-            render.Draw(game._hdrQuadMaterial, alloc.GPURange, DepthStencilState.None, 6u);
+            render.Draw(game._hdrQuadMaterial, in root, DepthStencilState.None, 6u);
         }
     }
 }

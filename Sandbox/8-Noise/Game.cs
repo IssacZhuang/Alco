@@ -1,9 +1,10 @@
 using System.Numerics;
-using Alco.Engine;
-using Alco.Rendering;
+using System.Runtime.InteropServices;
 using Alco;
+using Alco.Engine;
 using Alco.Graphics;
 using Alco.ImGUI;
+using Alco.Rendering;
 
 using static Alco.Rendering.Noise;
 
@@ -19,17 +20,16 @@ public class Game : GameEngine
 
     // Texture and noise generation
     private const int TextureSize = 512;
-    private Texture2D _noiseTexture;
-    private Noise _noise;
-    private Color32[] _pixelData;
+    private readonly RenderContext _renderContext;
+    private readonly Texture _noiseTexture;
+    private readonly Noise _noise;
+    private readonly Color32[] _pixelData;
     private bool _needsUpdate = true;
 
     // Parallel noise generation
-    private NoiseGenerationTask _noiseTask;
+    private readonly NoiseGenerationTask _noiseTask;
 
-    private ImGUILogger _logger;
-
-    private readonly GPUCommandBuffer _commandBuffer;
+    private readonly ImGUILogger _logger;
 
     /// <summary>
     /// Parallel noise generation task that extends ReusableBatchTask2D for optimized performance.
@@ -75,17 +75,18 @@ public class Game : GameEngine
     public Game(GameEngineSetting setting) : base(setting)
     {
         AddSystem(new ImGUISystem(this));
-        _commandBuffer = GraphicsDevice.CreateCommandBuffer();
+        _renderContext = new RenderContext(RenderingSystem);
 
         // Initialize noise generator with default seed
         _noise = new Noise(1337);
 
         // Create texture and pixel data
-        _noiseTexture = RenderingSystem.CreateTexture2D(
-            TextureSize,
-            TextureSize,
-            ImageLoadOption.Default
-        );
+        _noiseTexture = RenderingSystem.CreateTexture(new TextureDesc
+        {
+            Extent = new Extent3D(TextureSize, TextureSize, 1u),
+            Format = Format.Rgba8Unorm,
+            Usage = TextureUsage.Sampled | TextureUsage.TransferDestination,
+        });
         _pixelData = new Color32[TextureSize * TextureSize];
 
         // Initialize parallel noise generation task
@@ -102,18 +103,9 @@ public class Game : GameEngine
         Log.Logger = _logger;
     }
 
+    /// <inheritdoc />
     protected override void OnUpdate(float delta)
     {
-        if (MainPresenter.FrameBuffer is { } frameBuffer)
-        {
-            _commandBuffer.Begin();
-            using (_commandBuffer.BeginRender(frameBuffer, ColorFloat.Black))
-            {
-            }
-            _commandBuffer.End();
-            GraphicsDevice.Submit(_commandBuffer);
-        }
-
         if (Input.IsKeyDown(KeyCode.Escape))
         {
             Stop();
@@ -131,9 +123,55 @@ public class Game : GameEngine
             _needsUpdate = false;
         }
 
+        if (MainPresenter.HasValidFrame)
+        {
+            bool begun = false;
+            try
+            {
+                _renderContext.BeginFrame();
+                begun = true;
+
+                ColorAttachment colorAttachment = new()
+                {
+                    Target = MainPresenter.CurrentRenderTarget,
+                    Load = LoadOp.Clear,
+                    Store = StoreOp.Store,
+                    Clear = new Vector4(0.0f, 0.0f, 0.0f, 1.0f),
+                };
+                RenderingDesc pass = new() { Colors = [colorAttachment] };
+                using (_renderContext.BeginRenderPass(pass, [MainPresenter.SurfaceFormat]))
+                {
+                }
+
+                MainPresenter.EnqueueFrameContext(_renderContext);
+            }
+            catch
+            {
+                if (begun)
+                {
+                    _renderContext.DiscardFrame();
+                }
+                throw;
+            }
+        }
+
         RenderImGUIContent();
 
         _logger.Draw();
+    }
+
+    /// <inheritdoc />
+    public override void Dispose()
+    {
+        if (IsDisposed)
+        {
+            return;
+        }
+
+        GraphicsDevice.WaitIdle();
+        _renderContext.Dispose();
+        _noiseTexture.Dispose();
+        base.Dispose();
     }
 
     // UpdateNoiseSettings method removed - settings are now applied directly via properties
@@ -147,7 +185,7 @@ public class Game : GameEngine
         _noiseTask.RunParallel(TextureSize, TextureSize);
 
         // Update texture with generated pixel data
-        _noiseTexture.SetPixels(_pixelData);
+        RenderingSystem.UploadTexture(_noiseTexture, MemoryMarshal.AsBytes(_pixelData.AsSpan()));
     }
 
     private void RenderImGUIContent()

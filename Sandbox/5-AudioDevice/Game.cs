@@ -1,16 +1,14 @@
 using System.Numerics;
-using Alco.Engine;
 using Alco.Audio;
-using Alco;
-using Alco.GUI;
+using Alco.Engine;
+using Alco.Graphics;
 using Alco.ImGUI;
-using Alco.Rendering;
 
 
 /// <summary>Sandbox demonstrating audio source and streaming playback with adjustable gain and pitch.</summary>
 public class Game : GameEngine
 {
-    private readonly RenderPipeline _mainPipeline;
+    private readonly RenderContext _renderContext;
     private readonly AudioSource _source;
 
     private float _gain = 1f;
@@ -24,39 +22,14 @@ public class Game : GameEngine
     /// <param name="setting">Engine settings for the game instance.</param>
     public Game(GameEngineSetting setting) : base(setting)
     {
-        _mainPipeline = new RenderPipeline(RenderingSystem, new RenderPipeline.Descriptor
-        {
-            SceneLayout = RenderingSystem.PreferredHDRPass,
-            BlitShader = BuiltInAssets.Shader_Blit,
-            Width = MainView.Size.X,
-            Height = MainView.Size.Y,
-        });
-
-        var tonemapNode = new RGNode_Tonemap(
-            RenderingSystem,
-            _mainPipeline.Graph,
-            _mainPipeline.Chain,
-            _mainPipeline.PostProcessLayout,
-            new RGNode_Tonemap.Descriptor
-            {
-                BlitShader = BuiltInAssets.Shader_Blit,
-                ReinhardShader = BuiltInAssets.Shader_ReinhardLuminanceTonemap,
-                Uncharted2Shader = BuiltInAssets.Shader_Uncharted2Tonemap,
-                FilmicShader = BuiltInAssets.Shader_FilmicTonemap,
-                AcesShader = BuiltInAssets.Shader_AcesTonemap,
-                NeutralShader = BuiltInAssets.Shader_NeutralTonemap,
-                AgxShader = BuiltInAssets.Shader_AgxTonemap,
-            });
-        _mainPipeline.Use(tonemapNode);
-
-        MainPresenter.OnResize += size => _mainPipeline.Resize(size.X, size.Y);
-
+        _renderContext = new RenderContext(RenderingSystem);
         AddSystem(new ImGUISystem(this));
 
         _source = AudioDevice.CreateAudioSource();
         _source.Gain = 1.5f;
     }
 
+    /// <inheritdoc />
     protected override void OnUpdate(float delta)
     {
         ImGui.Begin("Audio Controls");
@@ -203,7 +176,39 @@ public class Game : GameEngine
 
         ImGui.End();
 
-        _mainPipeline.Render(MainPresenter.FrameBuffer);
+        if (!MainPresenter.HasValidFrame)
+        {
+            return;
+        }
+
+        bool begun = false;
+        try
+        {
+            _renderContext.BeginFrame();
+            begun = true;
+
+            ColorAttachment colorAttachment = new()
+            {
+                Target = MainPresenter.CurrentRenderTarget,
+                Load = LoadOp.Clear,
+                Store = StoreOp.Store,
+                Clear = new Vector4(0.0f, 0.0f, 0.0f, 1.0f),
+            };
+            RenderingDesc pass = new() { Colors = [colorAttachment] };
+            using (_renderContext.BeginRenderPass(pass, [MainPresenter.SurfaceFormat]))
+            {
+            }
+
+            MainPresenter.EnqueueFrameContext(_renderContext);
+        }
+        catch
+        {
+            if (begun)
+            {
+                _renderContext.DiscardFrame();
+            }
+            throw;
+        }
     }
 
     private async void LoadAudioClipAsync(string filename)
@@ -213,13 +218,18 @@ public class Game : GameEngine
         _source.Play();
     }
 
-    protected override void OnStop()
+    /// <inheritdoc />
+    public override void Dispose()
     {
-        _mainPipeline.Dispose();
-    }
+        if (IsDisposed)
+        {
+            return;
+        }
 
-    private static byte[] LoadFile(string path)
-    {
-        return File.ReadAllBytes(Path.Combine("Assets", path));
+        GraphicsDevice.WaitIdle();
+        _renderContext.Dispose();
+        _stream?.Dispose();
+        _source.Dispose();
+        base.Dispose();
     }
 }

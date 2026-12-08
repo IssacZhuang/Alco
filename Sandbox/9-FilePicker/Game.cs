@@ -8,38 +8,74 @@ using Alco.ImGUI;
 /// <summary>Sandbox demonstrating the native file picker and its status reporting.</summary>
 public class Game : GameEngine
 {
-    private readonly GPUCommandBuffer _commandBuffer;
+    private readonly RenderContext _renderContext;
 
     private bool showWindow = true;
     private bool isPicking;
     private string lastPickStatus = "";
 
-    /// <summary>Initializes the ImGui system and command buffer.</summary>
+    /// <summary>Initializes the ImGui system and render context.</summary>
     /// <param name="setting">Engine settings for the game instance.</param>
     public Game(GameEngineSetting setting) : base(setting)
     {
         AddSystem(new ImGUISystem(this));
-        _commandBuffer = GraphicsDevice.CreateCommandBuffer();
+        _renderContext = new RenderContext(RenderingSystem);
     }
 
+    /// <inheritdoc />
     protected override void OnUpdate(float delta)
     {
-        if (MainPresenter.FrameBuffer is { } frameBuffer)
-        {
-            _commandBuffer.Begin();
-            using (_commandBuffer.BeginRender(frameBuffer, ColorFloat.Black))
-            {
-            }
-            _commandBuffer.End();
-            GraphicsDevice.Submit(_commandBuffer);
-        }
-
         if (Input.IsKeyDown(KeyCode.Escape))
         {
             Stop();
         }
 
+        if (MainPresenter.HasValidFrame)
+        {
+            bool begun = false;
+            try
+            {
+                _renderContext.BeginFrame();
+                begun = true;
+
+                ColorAttachment colorAttachment = new()
+                {
+                    Target = MainPresenter.CurrentRenderTarget,
+                    Load = LoadOp.Clear,
+                    Store = StoreOp.Store,
+                    Clear = new Vector4(0.0f, 0.0f, 0.0f, 1.0f),
+                };
+                RenderingDesc pass = new() { Colors = [colorAttachment] };
+                using (_renderContext.BeginRenderPass(pass, [MainPresenter.SurfaceFormat]))
+                {
+                }
+
+                MainPresenter.EnqueueFrameContext(_renderContext);
+            }
+            catch
+            {
+                if (begun)
+                {
+                    _renderContext.DiscardFrame();
+                }
+                throw;
+            }
+        }
+
         RenderImGUIContent();
+    }
+
+    /// <inheritdoc />
+    public override void Dispose()
+    {
+        if (IsDisposed)
+        {
+            return;
+        }
+
+        GraphicsDevice.WaitIdle();
+        _renderContext.Dispose();
+        base.Dispose();
     }
 
     private void RenderImGUIContent()

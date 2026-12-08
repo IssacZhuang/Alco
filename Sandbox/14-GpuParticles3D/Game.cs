@@ -384,12 +384,12 @@ public unsafe class Game : GameEngine
         if (_screenshotPath != null && _screenshotRequest == null && !_screenshotSaved && _frameCount >= _screenshotFrames)
             _screenshotRequest = _swapchainCapture!.RequestCaptureAsync();
 
-        if (MainPresenter.HasValidFrame)
+        RenderGraphTarget output = MainPresenter.CurrentRenderGraphTarget;
+        if (output.IsValid)
         {
-            SwapchainFrame frame = MainPresenter.CurrentFrame;
-            if (frame.Extent.Y > 0)
-                _camera.AspectRatio = (float)frame.Extent.X / frame.Extent.Y;
-            _renderGraph.Resize(frame.Extent);
+            if (output.Extent.Y > 0)
+                _camera.AspectRatio = (float)output.Extent.X / output.Extent.Y;
+            _renderGraph.Resize(output.Extent);
 
             bool begun = false;
             try
@@ -398,7 +398,7 @@ public unsafe class Game : GameEngine
                 begun = true;
                 _renderGraph.Execute(
                     _renderContext,
-                    RenderGraphTarget.FromSwapchain(frame, MainPresenter.SurfaceFormat),
+                    output,
                     delta,
                     outputFinalUsage: RGUsage.ColorAttachment);
                 MainPresenter.EnqueueFrameContext(_renderContext);
@@ -658,9 +658,9 @@ public unsafe class Game : GameEngine
     {
         GraphicsDevice.WaitIdle();
         _particles.Dispose();
-        _propsBuffer.Destroy();
-        _renderGraph.Destroy();
-        _renderContext.Destroy();
+        _propsBuffer.Dispose();
+        _renderGraph.Dispose();
+        _renderContext.Dispose();
     }
 
     private static string? GetArgValue(string[] args, string prefix)
@@ -713,7 +713,7 @@ public unsafe class Game : GameEngine
                 [
                     new ColorAttachment
                     {
-                        RenderView = context.GetRenderView(_colorTarget),
+                        Target = context.GetRenderTarget(_colorTarget),
                         Load = LoadOp.Clear,
                         Store = StoreOp.Store,
                         Clear = new Vector4(0.06f, 0.07f, 0.09f, 1f),
@@ -721,7 +721,7 @@ public unsafe class Game : GameEngine
                 ],
                 Depth = new DepthAttachment
                 {
-                    RenderView = context.GetRenderView(DepthTarget),
+                    Target = context.GetRenderTarget(DepthTarget),
                     Load = LoadOp.Clear,
                     Store = StoreOp.Store,
                     Clear = 1.0f,
@@ -729,20 +729,19 @@ public unsafe class Game : GameEngine
             };
             Extent2D vp = context.Viewport;
 
-            GPUAllocation<byte> alloc = rc.FrameData.Allocate((ulong)sizeof(PropsRootData));
             var root = new PropsRootData
             {
                 ViewProjection = game._camera.ViewProjectionMatrix,
                 Instances = game._propsBuffer.View,
             };
-            MemoryMarshal.Write(alloc.CpuSpan, in root);
+            BufferSlice rootSlice = rc.AllocateRoot(in root);
 
             using RenderContext.RenderScope render = rc.BeginRenderPass(desc);
             render.SetViewport(new Viewport { Width = vp.X, Height = vp.Y });
             render.SetScissor(new Scissor { Width = vp.X, Height = vp.Y });
             render.Draw(
                 game._propsMaterial,
-                alloc.GPURange,
+                rootSlice,
                 DepthStencilState.Write,
                 vertexCount: 36,
                 instanceCount: (uint)game._propCount);

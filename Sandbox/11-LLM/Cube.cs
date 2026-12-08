@@ -1,7 +1,7 @@
 using System.Numerics;
+using System.Runtime.InteropServices;
 using Alco;
 using Alco.Graphics;
-using Alco.Rendering;
 
 namespace _11_LLM;
 
@@ -11,60 +11,59 @@ namespace _11_LLM;
 public class Cube
 {
     /// <summary>
-    /// Per-object data for rendering.
+    /// Root payload passed to the cube shader for a single draw.
     /// </summary>
-    public struct RenderDataPerObject
+    [StructLayout(LayoutKind.Sequential)]
+    public struct CubeRoot
     {
-        public Matrix4x4 matrix;
-        public ColorFloat color;
+        /// <summary>Row-major camera view-projection matrix.</summary>
+        public Matrix4x4 ViewProjection;
+        /// <summary>Row-major world transform matrix.</summary>
+        public Matrix4x4 Model;
+        /// <summary>Linear RGBA tint color.</summary>
+        public Vector4 Color;
     }
 
-    private readonly GraphicsMaterial _material;
-    private readonly Mesh _mesh;
-    private RenderDataPerObject _renderData;
-    
     /// <summary>
     /// The transform of the cube.
     /// </summary>
-    public Transform3D transform;
+    public Transform3D Transform;
 
     /// <summary>
     /// Gets the collision shape of the cube.
     /// </summary>
-    public ShapeBox3D Shape
-    {
-        get => new ShapeBox3D(transform.Position, transform.Scale, transform.Rotation);
-    }
+    public ShapeBox3D Shape => new ShapeBox3D(Transform.Position, Transform.Scale, Transform.Rotation);
 
     /// <summary>
     /// Gets or sets the color of the cube.
     /// </summary>
-    public ColorFloat Color
-    {
-        get => _renderData.color;
-        set => _renderData.color = value;
-    }
+    public ColorFloat Color { get; set; }
 
     /// <summary>
     /// Initializes a new instance of the <see cref="Cube"/> class.
     /// </summary>
-    /// <param name="mesh">The mesh to use.</param>
-    /// <param name="material">The material to use.</param>
-    public Cube(Mesh mesh, GraphicsMaterial material)
+    /// <param name="color">The initial tint color of the cube.</param>
+    public Cube(ColorFloat color)
     {
-        _mesh = mesh;
-        _material = material;
-        transform = Transform3D.Identity;
+        Color = color;
+        Transform = Transform3D.Identity;
     }
 
     /// <summary>
-    /// Draws the cube using the provided renderer.
+    /// Draws the cube into the active render pass using the bindless root payload.
     /// </summary>
-    /// <param name="renderer">The render context.</param>
-    public void OnDraw(IRenderContext renderer)
+    /// <param name="render">The active render scope.</param>
+    /// <param name="material">The cube material.</param>
+    /// <param name="viewProjection">The row-major camera view-projection matrix.</param>
+    public void OnDraw(in RenderContext.RenderScope render, Material material, in Matrix4x4 viewProjection)
     {
-        _renderData.matrix = transform.Matrix;
-        renderer.DrawWithConstant(_mesh, _material, _renderData);
+        CubeRoot root = new()
+        {
+            ViewProjection = viewProjection,
+            Model = Transform.Matrix,
+            Color = new Vector4(Color.R, Color.G, Color.B, Color.A),
+        };
+        render.Draw(material, in root, DepthStencilState.Write, vertexCount: 36u);
     }
 }
 
