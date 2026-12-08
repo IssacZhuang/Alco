@@ -57,25 +57,26 @@ public class TestTextureConverter
         WriteRgba8Png(pngPath, 16, 16, rgba);
         WriteRgba8Png(Path.Combine(_tempDir, "odd.png"), 10, 10, new byte[10 * 10 * 4]);
 
-        Converter converter;
+        using Converter converter = new();
+        bool ran;
+        TextureConverterResult? result;
+        string? error;
         try
         {
-            converter = new Converter();
+            ran = converter.TryConvert(
+                new TextureConverterOptions(
+                    _tempDir,
+                    Format: TextureConverterFormat.Bc7,
+                    Verify: true,
+                    Srgb: true),
+                out result,
+                out error);
         }
         catch (GPUException ex) when (ex.Error == Error.Unsupported)
         {
             Assert.Ignore($"GPU backend is unsupported on this host: {ex.Message}");
             return;
         }
-        using Converter ownedConverter = converter;
-        bool ran = ownedConverter.TryConvert(
-            new TextureConverterOptions(
-                _tempDir,
-                Format: TextureConverterFormat.Bc7,
-                Verify: true,
-                Srgb: true),
-            out TextureConverterResult? result,
-            out string? error);
 
         Assert.That(ran, Is.True, error);
         Assert.That(result, Is.Not.Null);
