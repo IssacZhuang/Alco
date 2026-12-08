@@ -146,6 +146,7 @@ public unsafe class TestMeshScene3D
         """;
 
     /// <summary>Verifies MeshScene3D compute, vertex-pulling, and composed surface shaders compile and match C# layouts across all targets.</summary>
+    [Parallelizable(ParallelScope.All)]
     [TestCase(ShaderTarget.SpirvCompact)]
     [TestCase(ShaderTarget.Spirv)]
     [TestCase(ShaderTarget.MetalSource)]
@@ -158,10 +159,7 @@ public unsafe class TestMeshScene3D
             return;
         }
 
-        ShaderCompilerOptions options = new()
-        {
-            FileResolver = AlcoMesh3DShaders.CreateFileResolver(),
-        };
+        ShaderCompilerOptions options = Utility.CreateShaderOptions(AlcoMesh3DShaders.CreateFileResolver());
         using ShaderCompiler compiler = new(target, options);
 
         AlcoSprite2DShaders.BuiltInModuleOrder.ToList().ForEach(moduleName =>

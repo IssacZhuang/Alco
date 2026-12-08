@@ -163,6 +163,7 @@ public unsafe class TestSpriteScene2D
     }
 
     /// <summary>Verifies generic compute and composed SpriteScene2D surface shaders compile and match C# ABI layouts across all targets.</summary>
+    [Parallelizable(ParallelScope.All)]
     [TestCase(ShaderTarget.SpirvCompact)]
     [TestCase(ShaderTarget.Spirv)]
     [TestCase(ShaderTarget.MetalSource)]
@@ -175,10 +176,7 @@ public unsafe class TestSpriteScene2D
             return;
         }
 
-        ShaderCompilerOptions options = new()
-        {
-            FileResolver = AlcoSprite2DShaders.CreateFileResolver(),
-        };
+        ShaderCompilerOptions options = Utility.CreateShaderOptions(AlcoSprite2DShaders.CreateFileResolver());
         using ShaderCompiler compiler = new(target, options);
 
         foreach (string moduleName in AlcoSprite2DShaders.BuiltInModuleOrder)

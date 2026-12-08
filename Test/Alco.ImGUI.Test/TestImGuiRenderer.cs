@@ -115,8 +115,16 @@ public sealed class TestImGuiRenderer
     [Test]
     public void NoGpu_Lifecycle_BufferGrowth_And_FontRebuild_ReleaseAllResources()
     {
-        GPUDevice device = Gpu.CreateDevice(new DeviceDesc { Backend = GraphicsBackend.NoGPU });
-        RenderingSystem system = new(device, textureHeapByteCount: 8 * 1024 * 1024, bufferHeapByteCount: 8 * 1024 * 1024);
+        GPUDevice device = Gpu.CreateDevice(new DeviceDesc
+        {
+            Backend = GraphicsBackend.NoGPU,
+            PipelineCacheDirectory = TestFramework.TestUtility.GetPipelineCacheDirectory(),
+        });
+        RenderingSystem system = new(
+            device,
+            textureHeapByteCount: 8 * 1024 * 1024,
+            bufferHeapByteCount: 8 * 1024 * 1024,
+            shaderOptions: new ShaderCompilerOptions { CacheDirectory = TestFramework.TestUtility.GetShaderCacheDirectory() });
         using ShaderSystem shaderSystem = system.CreateShaderSystem();
         RenderContext context = new(system, frameDataByteCount: 256 * 1024);
         Material material = CreateImGuiMaterial(shaderSystem);
@@ -237,8 +245,16 @@ public sealed class TestImGuiRenderer
     [Test]
     public unsafe void NoGpu_IsInFrame_ResetsOnFailedNewFrameAndRenderIsSafeNoOp()
     {
-        GPUDevice device = Gpu.CreateDevice(new DeviceDesc { Backend = GraphicsBackend.NoGPU });
-        RenderingSystem system = new(device, textureHeapByteCount: 8 * 1024 * 1024, bufferHeapByteCount: 8 * 1024 * 1024);
+        GPUDevice device = Gpu.CreateDevice(new DeviceDesc
+        {
+            Backend = GraphicsBackend.NoGPU,
+            PipelineCacheDirectory = TestFramework.TestUtility.GetPipelineCacheDirectory(),
+        });
+        RenderingSystem system = new(
+            device,
+            textureHeapByteCount: 8 * 1024 * 1024,
+            bufferHeapByteCount: 8 * 1024 * 1024,
+            shaderOptions: new ShaderCompilerOptions { CacheDirectory = TestFramework.TestUtility.GetShaderCacheDirectory() });
         using ShaderSystem shaderSystem = system.CreateShaderSystem();
         Material material = CreateImGuiMaterial(shaderSystem);
 
@@ -306,7 +322,11 @@ public sealed class TestImGuiRenderer
         GPUDevice? device;
         try
         {
-            device = Gpu.CreateDevice(new DeviceDesc { Backend = backend });
+            device = Gpu.CreateDevice(new DeviceDesc
+            {
+                Backend = backend,
+                PipelineCacheDirectory = TestFramework.TestUtility.GetPipelineCacheDirectory(),
+            });
         }
         catch (GPUException ex) when (ex.Error == Error.Unsupported)
         {
@@ -323,7 +343,11 @@ public sealed class TestImGuiRenderer
         GPUHeap readback = default;
         try
         {
-            system = new RenderingSystem(device, textureHeapByteCount: 8 * 1024 * 1024, bufferHeapByteCount: 8 * 1024 * 1024);
+            system = new RenderingSystem(
+                device,
+                textureHeapByteCount: 8 * 1024 * 1024,
+                bufferHeapByteCount: 8 * 1024 * 1024,
+                shaderOptions: new ShaderCompilerOptions { CacheDirectory = TestFramework.TestUtility.GetShaderCacheDirectory() });
             shaderSystem = system.CreateShaderSystem();
             context = new RenderContext(system, frameDataByteCount: 256 * 1024);
             Material material = CreateImGuiMaterial(shaderSystem);

@@ -68,6 +68,7 @@ public unsafe class TestSpriteBatch2D
     }
 
     /// <summary>Verifies built-in and composed 2D sprite shaders compile and match C# ABI layouts across all targets.</summary>
+    [Parallelizable(ParallelScope.All)]
     [TestCase(ShaderTarget.SpirvCompact)]
     [TestCase(ShaderTarget.Spirv)]
     [TestCase(ShaderTarget.MetalSource)]
@@ -80,10 +81,7 @@ public unsafe class TestSpriteBatch2D
             return;
         }
 
-        ShaderCompilerOptions options = new()
-        {
-            FileResolver = AlcoSprite2DShaders.CreateFileResolver(),
-        };
+        ShaderCompilerOptions options = Utility.CreateShaderOptions(AlcoSprite2DShaders.CreateFileResolver());
         using ShaderCompiler compiler = new(target, options);
 
         compiler.LoadModuleFromSource(

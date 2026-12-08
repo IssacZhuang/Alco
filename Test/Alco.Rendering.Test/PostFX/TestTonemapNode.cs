@@ -35,6 +35,7 @@ public unsafe class TestTonemapNode
         public GPUBufferView ExposureState;
     }
 
+    [Parallelizable(ParallelScope.All)]
     [TestCase(ShaderTarget.SpirvCompact)]
     [TestCase(ShaderTarget.Spirv)]
     [TestCase(ShaderTarget.MetalSource)]
@@ -47,7 +48,7 @@ public unsafe class TestTonemapNode
             return;
         }
 
-        using ShaderCompiler compiler = new(target);
+        using ShaderCompiler compiler = new(target, Utility.CreateShaderOptions());
         compiler.LoadModuleFromSource(
             "AlcoRendering_AutoExposure",
             "AlcoRendering_AutoExposure.slang",
@@ -264,7 +265,12 @@ public unsafe class TestTonemapNode
         GPUDevice device;
         try
         {
-            device = Gpu.CreateDevice(new DeviceDesc { Backend = backend, Headless = true });
+            device = Gpu.CreateDevice(new DeviceDesc
+            {
+                Backend = backend,
+                Headless = true,
+                PipelineCacheDirectory = TestFramework.TestUtility.GetPipelineCacheDirectory(),
+            });
         }
         catch (GPUException ex) when (ex.Error == Error.Unsupported)
         {
@@ -272,7 +278,7 @@ public unsafe class TestTonemapNode
             return;
         }
 
-        RenderingSystem rendering = new(device, 32 * 1024 * 1024);
+        RenderingSystem rendering = new(device, 32 * 1024 * 1024, shaderOptions: Utility.CreateShaderOptions());
         RenderContext context = new(rendering);
         try
         {

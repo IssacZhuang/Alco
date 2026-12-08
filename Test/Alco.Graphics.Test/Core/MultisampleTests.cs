@@ -45,7 +45,7 @@ internal static unsafe class MultisampleTests
         CheckTextureRequirements(device, check);
         RunClearResolve(device, check);
         bool knownCoverageFailure = HasKnownMultisampleCoverageFailure(device);
-        using ShaderCompiler compiler = new(device);
+        using ShaderCompiler compiler = new(device, new ShaderCompilerOptions { CacheDirectory = TestFramework.TestUtility.GetShaderCacheDirectory() });
         ShaderEntryRequest[] entries =
         [
             new("vertexMain", ShaderStageKind.Vertex),

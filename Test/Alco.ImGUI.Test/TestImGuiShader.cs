@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using Alco.Graphics;
+using TestFramework;
 
 namespace Alco.ImGUI.Test;
 
@@ -22,6 +23,7 @@ public sealed class TestImGuiShader
     /// <summary>
     /// Verifies that <c>ImGUI.slang</c> compiles with valid bindless ABI and expected root/vertex layouts.
     /// </summary>
+    [Parallelizable(ParallelScope.All)]
     [TestCase(ShaderTarget.SpirvCompact)]
     [TestCase(ShaderTarget.Dxil)]
     [TestCase(ShaderTarget.Spirv)]
@@ -35,7 +37,10 @@ public sealed class TestImGuiShader
         }
 
         string source = ImGUIResourceHelper.GetEmbeddedResourceString("ImGUI.slang");
-        using ShaderCompiler compiler = new(target);
+        using ShaderCompiler compiler = new(target, new ShaderCompilerOptions
+        {
+            CacheDirectory = TestUtility.GetShaderCacheDirectory(),
+        });
         CompiledShader compiled = compiler.CompileSource("ImGUI", "ImGUI.slang", source, ShaderPipelineKind.Graphics);
 
         Assert.That(compiled.Stages, Has.Count.EqualTo(2));

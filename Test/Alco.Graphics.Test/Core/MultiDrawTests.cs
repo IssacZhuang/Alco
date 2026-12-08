@@ -68,7 +68,7 @@ public sealed unsafe class MultiDrawTests
     public void ValidateShader_DrawOrdinal(ShaderTarget target)
     {
         if (!ShaderCompiler.IsTargetSupported(target)) Assert.Ignore($"{target} is unavailable on this platform.");
-        using ShaderCompiler compiler = new(target);
+        using ShaderCompiler compiler = new(target, new ShaderCompilerOptions { CacheDirectory = TestFramework.TestUtility.GetShaderCacheDirectory() });
         CompiledShader shader = Compile(compiler);
         ReadOnlySpan<byte> vertex = shader.GetStage(ShaderStageKind.Vertex).Code.Span;
         Assert.That(vertex.IsEmpty, Is.False);
@@ -102,7 +102,11 @@ public sealed unsafe class MultiDrawTests
         GPUDevice device;
         try
         {
-            device = Gpu.CreateDevice(new DeviceDesc { Backend = backend });
+            device = Gpu.CreateDevice(new DeviceDesc
+            {
+                Backend = backend,
+                PipelineCacheDirectory = TestFramework.TestUtility.GetPipelineCacheDirectory(),
+            });
         }
         catch (GPUException ex) when (ex.Error == Error.Unsupported)
         {
@@ -137,7 +141,7 @@ public sealed unsafe class MultiDrawTests
         const int regionWidth = 3 * tileWidth;
         const int width = 8 * regionWidth;
         const int height = 8;
-        using ShaderCompiler compiler = new(device);
+        using ShaderCompiler compiler = new(device, new ShaderCompilerOptions { CacheDirectory = TestFramework.TestUtility.GetShaderCacheDirectory() });
         CompiledShader shader = Compile(compiler);
         CompiledShader rewriteShader = compiler.CompileSource("rewrite_draw_args", "rewrite_draw_args.slang", RewriteSource, ShaderPipelineKind.Compute);
         GPUPipeline? pipeline = null;

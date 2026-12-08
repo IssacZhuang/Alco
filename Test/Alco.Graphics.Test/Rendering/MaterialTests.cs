@@ -147,8 +147,9 @@ internal static class MaterialTests
         RenderContext? context = null;
         try
         {
-            system = new RenderingSystem(device, 16 * 1024 * 1024);
-            using (ShaderCompiler compiler = new(device))
+            ShaderCompilerOptions shaderOptions = new() { CacheDirectory = TestFramework.TestUtility.GetShaderCacheDirectory() };
+            system = new RenderingSystem(device, 16 * 1024 * 1024, shaderOptions: shaderOptions);
+            using (ShaderCompiler compiler = new(device, shaderOptions))
             {
                 ShaderModule materialModule = compiler.LoadModuleFromSource("material", "material.slang", MaterialShaderSource);
                 shader = new Shader(system, materialModule, name: "material_test");
@@ -390,7 +391,7 @@ internal static class MaterialTests
         TimelinePoint completion = default;
         try
         {
-            using (ShaderCompiler compiler = new(device))
+            using (ShaderCompiler compiler = new(device, new ShaderCompilerOptions { CacheDirectory = TestFramework.TestUtility.GetShaderCacheDirectory() }))
             {
                 ShaderModule rasterModule = compiler.LoadModuleFromSource(module, module + ".slang", ScopedShaderSource);
                 graphics = new Shader(system, rasterModule, ShaderKind.Graphics);
@@ -1941,6 +1942,7 @@ internal static class MaterialTests
             using (ShaderCompiler compiler = new(device, new ShaderCompilerOptions
             {
                 FileResolver = path => path.Replace('\\', '/').EndsWith("material.slang", StringComparison.Ordinal) ? MaterialShaderSource : null,
+                CacheDirectory = TestFramework.TestUtility.GetShaderCacheDirectory(),
             }))
             {
                 (uint TextureSlot, WeakReference Buffer, GPURange BufferRange) retained = CreateRetainedMaterial(system, compiler);
@@ -2035,6 +2037,7 @@ internal static class MaterialTests
             using (ShaderCompiler compiler = new(device, new ShaderCompilerOptions
             {
                 FileResolver = path => path.Replace('\\', '/').EndsWith("material.slang", StringComparison.Ordinal) ? MaterialShaderSource : null,
+                CacheDirectory = TestFramework.TestUtility.GetShaderCacheDirectory(),
             }))
             {
                 shader = new Shader(system, compiler, "material", name: "recorded_buffers");
@@ -3210,8 +3213,9 @@ internal static class MaterialTests
         ErrorCallback? previousCallback = Gpu.ErrorCallback;
         try
         {
-            system = new RenderingSystem(device, 8 * 1024 * 1024);
-            using (ShaderCompiler compiler = new(device))
+            ShaderCompilerOptions shaderOptions = new() { CacheDirectory = TestFramework.TestUtility.GetShaderCacheDirectory() };
+            system = new RenderingSystem(device, 8 * 1024 * 1024, shaderOptions: shaderOptions);
+            using (ShaderCompiler compiler = new(device, shaderOptions))
             {
                 ShaderModule module = compiler.LoadModuleFromSource("auto_pso_mat", "auto_pso_mat.slang", MaterialShaderSource);
                 shader = new Shader(system, module, name: "auto_pso_mat");
@@ -3503,9 +3507,9 @@ internal static class MaterialTests
                 shutdownSystem?.Dispose();
             }
 
-            RenderingSystem? standaloneSystem = new(device, 2 * 1024 * 1024);
+            RenderingSystem? standaloneSystem = new(device, 2 * 1024 * 1024, shaderOptions: shaderOptions);
             Shader? standaloneShader = null;
-            using (ShaderCompiler standaloneCompiler = new(device))
+            using (ShaderCompiler standaloneCompiler = new(device, shaderOptions))
             {
                 try
                 {

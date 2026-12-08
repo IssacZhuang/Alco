@@ -13,6 +13,33 @@ public static class TestUtility
 
 
 
+    /// <summary>Gets the shared on-disk Slang shader cache directory for tests.</summary>
+    /// <param name="scope">Optional scope subdirectory name; <see langword="null"/> uses the shared cache root.</param>
+    /// <returns>The full path to the shader cache directory.</returns>
+    public static string GetShaderCacheDirectory(string? scope = null) =>
+        EnsureCacheSubdirectory("ShaderCache", scope);
+
+    /// <summary>Gets the shared on-disk GPU pipeline cache directory for tests.</summary>
+    /// <param name="scope">Optional scope subdirectory name; <see langword="null"/> uses the shared cache root.</param>
+    /// <returns>The full path to the pipeline cache directory.</returns>
+    public static string GetPipelineCacheDirectory(string? scope = null) =>
+        EnsureCacheSubdirectory("PipelineCache", scope);
+
+    private static string EnsureCacheSubdirectory(string kind, string? scope)
+    {
+        string? root = Environment.GetEnvironmentVariable("ALCO_TEST_CACHE_DIR");
+        string baseDir = string.IsNullOrWhiteSpace(root)
+            ? Path.Combine(Path.GetTempPath(), "AlcoTests")
+            : Path.GetFullPath(root);
+
+        string target = string.IsNullOrWhiteSpace(scope)
+            ? Path.Combine(baseDir, kind)
+            : Path.Combine(baseDir, kind, scope);
+
+        Directory.CreateDirectory(target);
+        return target;
+    }
+
     //size in bytes, to B, KB, MB, GB
     /// <summary>Formats a byte count as a human-readable size.</summary>
     public static string FormatSize(long size)

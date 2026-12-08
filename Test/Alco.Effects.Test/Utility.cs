@@ -2,6 +2,7 @@ using Alco.Graphics;
 using Alco.Graphics.LowLevel;
 using Alco.Rendering;
 using NUnit.Framework;
+using TestFramework;
 
 namespace Alco.Effects.Test;
 
@@ -26,7 +27,12 @@ internal sealed unsafe class EffectsTestHost : IDisposable
         bool includeEffectsBuiltIns = true,
         IReadOnlyList<string>? extraShaderDirectories = null)
     {
-        Device = Gpu.CreateDevice(new DeviceDesc { Backend = backend, Headless = true });
+        Device = Gpu.CreateDevice(new DeviceDesc
+        {
+            Backend = backend,
+            Headless = true,
+            PipelineCacheDirectory = TestUtility.GetPipelineCacheDirectory(),
+        });
         ShaderCompilerOptions options = CreateCompilerOptions(extraShaderDirectories);
         RenderingSystem = new RenderingSystem(
             Device,
@@ -54,6 +60,7 @@ internal sealed unsafe class EffectsTestHost : IDisposable
         {
             SearchPaths = searchDirs,
             FileResolver = fileResolver,
+            CacheDirectory = TestUtility.GetShaderCacheDirectory(),
         };
     }
 

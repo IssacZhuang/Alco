@@ -2,6 +2,7 @@ using System.Numerics;
 using Alco.Graphics;
 using Alco.Graphics.LowLevel;
 using Alco.Rendering;
+using TestFramework;
 
 namespace Alco.GUI.Test;
 
@@ -13,8 +14,17 @@ internal sealed unsafe class UITestHost : IDisposable
 
     public UITestHost(GraphicsBackend backend = GraphicsBackend.NoGPU)
     {
-        Device = Gpu.CreateDevice(new DeviceDesc { Backend = backend, Headless = true });
-        RenderingSystem = new RenderingSystem(Device, textureHeapByteCount: 16 * 1024 * 1024, bufferHeapByteCount: 16 * 1024 * 1024);
+        Device = Gpu.CreateDevice(new DeviceDesc
+        {
+            Backend = backend,
+            Headless = true,
+            PipelineCacheDirectory = TestUtility.GetPipelineCacheDirectory(),
+        });
+        RenderingSystem = new RenderingSystem(
+            Device,
+            textureHeapByteCount: 16 * 1024 * 1024,
+            bufferHeapByteCount: 16 * 1024 * 1024,
+            shaderOptions: new ShaderCompilerOptions { CacheDirectory = TestUtility.GetShaderCacheDirectory() });
         Context = new RenderContext(RenderingSystem);
     }
 

@@ -386,13 +386,13 @@ public sealed class TestWorld3DPhase2
 
         public SceneHarness(GraphicsBackend backend, int textureHeapMb = 64)
         {
-            _device = Gpu.CreateDevice(new DeviceDesc { Backend = backend, Headless = true });
+            _device = World3DTestHost.CreateDevice(backend);
             RenderingSystem? system = null;
             RenderContext? context = null;
             try
             {
                 ulong texHeap = backend == GraphicsBackend.NoGPU ? 2ul * 1024 * 1024 : (ulong)textureHeapMb * 1024 * 1024;
-                System = system = new RenderingSystem(_device, textureHeapByteCount: texHeap,
+                System = system = World3DTestHost.CreateRenderingSystem(_device, textureHeapByteCount: texHeap,
                     bufferHeapByteCount: 8 * 1024 * 1024, uploadStagingByteCount: 256 * 1024);
                 Context = context = new RenderContext(System, frameDataByteCount: 2 * 1024 * 1024);
                 Scene = new World3DScene(System);

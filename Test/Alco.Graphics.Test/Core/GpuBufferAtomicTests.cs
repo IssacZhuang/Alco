@@ -216,7 +216,13 @@ public sealed class GpuBufferAtomicTests
     {
         try
         {
-            return Gpu.CreateDevice(new DeviceDesc { Backend = backend, Headless = true, TimestampQueryCount = 0 });
+            return Gpu.CreateDevice(new DeviceDesc
+            {
+                Backend = backend,
+                Headless = true,
+                TimestampQueryCount = 0,
+                PipelineCacheDirectory = TestFramework.TestUtility.GetPipelineCacheDirectory(),
+            });
         }
         catch (GPUException exception) when (exception.Error == Error.Unsupported)
         {
@@ -227,7 +233,11 @@ public sealed class GpuBufferAtomicTests
 
     private static CompiledShader CompileAtomics(ShaderTarget target)
     {
-        using ShaderCompiler compiler = new(target, new ShaderCompilerOptions { SearchPaths = [] });
+        using ShaderCompiler compiler = new(target, new ShaderCompilerOptions
+        {
+            SearchPaths = [],
+            CacheDirectory = TestFramework.TestUtility.GetShaderCacheDirectory(),
+        });
         return compiler.CompileSource(ModuleName, ModuleName + ".slang", AtomicSource, ShaderPipelineKind.Compute);
     }
 

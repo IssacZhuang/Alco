@@ -20,11 +20,11 @@ public sealed class TestTracerPhase1
     [Category("NoGPU")]
     public void PipelineSelection_NoGpu_DefaultsToRaster_AndRejectsExplicitTracer()
     {
-        GPUDevice device = Gpu.CreateDevice(new DeviceDesc { Backend = GraphicsBackend.NoGPU, Headless = true });
+        GPUDevice device = World3DTestHost.CreateDevice(GraphicsBackend.NoGPU);
         RenderingSystem? system = null;
         try
         {
-            system = new RenderingSystem(device, textureHeapByteCount: 2 * 1024 * 1024,
+            system = World3DTestHost.CreateRenderingSystem(device, textureHeapByteCount: 2 * 1024 * 1024,
                 bufferHeapByteCount: 2 * 1024 * 1024, uploadStagingByteCount: 512 * 1024);
 
             using (World3DScene defaultScene = new(system))
@@ -56,21 +56,12 @@ public sealed class TestTracerPhase1
     [Category("VulkanCompact")]
     public void PipelineSelection_VulkanCompact_FallsBackAndRejectsExplicitTracer()
     {
-        GPUDevice device;
-        try
-        {
-            device = Gpu.CreateDevice(new DeviceDesc { Backend = GraphicsBackend.VulkanCompact, Headless = true });
-        }
-        catch (GPUException ex)
-        {
-            Assert.Ignore($"VulkanCompact unavailable: {ex.Message}");
-            return;
-        }
+        GPUDevice device = World3DTestHost.CreateDevice(GraphicsBackend.VulkanCompact);
 
         RenderingSystem? system = null;
         try
         {
-            system = new RenderingSystem(device, textureHeapByteCount: 16 * 1024 * 1024,
+            system = World3DTestHost.CreateRenderingSystem(device, textureHeapByteCount: 16 * 1024 * 1024,
                 bufferHeapByteCount: 16 * 1024 * 1024, uploadStagingByteCount: 512 * 1024);
             if (system.ActiveBackend != GraphicsBackend.VulkanCompact)
                 Assert.Ignore($"VulkanCompact fell back to {system.ActiveBackend}.");
@@ -101,7 +92,7 @@ public sealed class TestTracerPhase1
     [Category("AlcoGpu")]
     public void PipelineSelection_AutoSelectsTracer_WhenInlineRayQuerySupported(GraphicsBackend backend)
     {
-        using TracerHarness h = CreateRayQueryHarnessOrIgnore(backend, World3DLightingPipelineKind.Auto);
+        using TracerHarness h = World3DTestHost.CreateRayQueryHarnessOrIgnore(backend, World3DLightingPipelineKind.Auto);
         Assert.That(h.Scene.ActiveLightingPipeline, Is.EqualTo(World3DLightingPipelineKind.Tracer));
     }
 
@@ -112,7 +103,7 @@ public sealed class TestTracerPhase1
     [Category("AlcoGpu")]
     public void TracerBvh_LodSwitching_AndHysteresis_FollowDistance(GraphicsBackend backend)
     {
-        using TracerHarness h = CreateRayQueryHarnessOrIgnore(backend);
+        using TracerHarness h = World3DTestHost.CreateRayQueryHarnessOrIgnore(backend);
         World3DScene scene = h.Scene;
         scene.Tracer.Bvh.EnableCompaction = false;
         scene.Tracer.Bvh.LodHysteresisFraction = 0.2f;
@@ -161,7 +152,7 @@ public sealed class TestTracerPhase1
     [Category("AlcoGpu")]
     public void TracerBvh_AsyncBlasCompaction_CompletesWithShadowParity(GraphicsBackend backend)
     {
-        using TracerHarness h = CreateRayQueryHarnessOrIgnore(backend);
+        using TracerHarness h = World3DTestHost.CreateRayQueryHarnessOrIgnore(backend);
         World3DScene scene = h.Scene;
         scene.Occlusion.Enabled = false;
         scene.VolumetricClouds.Enabled = false;
@@ -234,7 +225,7 @@ public sealed class TestTracerPhase1
     [Category("AlcoGpu")]
     public void TracerBvh_DynamicRefit_DiscardFrameRollback_AndCleanup_HaveZeroLeaks(GraphicsBackend backend)
     {
-        using TracerHarness h = CreateRayQueryHarnessOrIgnore(backend);
+        using TracerHarness h = World3DTestHost.CreateRayQueryHarnessOrIgnore(backend);
         World3DScene scene = h.Scene;
         scene.Occlusion.Enabled = false;
         scene.VolumetricClouds.Enabled = false;
@@ -303,7 +294,7 @@ public sealed class TestTracerPhase1
     [Category("AlcoGpu")]
     public void RuntimePipelineSwitch_RasterToTracerAndBack_PreservesAssetsAndHasZeroLeaks(GraphicsBackend backend)
     {
-        using TracerHarness h = CreateRayQueryHarnessOrIgnore(backend, World3DLightingPipelineKind.Raster);
+        using TracerHarness h = World3DTestHost.CreateRayQueryHarnessOrIgnore(backend, World3DLightingPipelineKind.Raster);
         World3DScene scene = h.Scene;
         Assert.That(scene.ActiveLightingPipeline, Is.EqualTo(World3DLightingPipelineKind.Raster));
 
@@ -503,88 +494,4 @@ public sealed class TestTracerPhase1
         16, 17, 18, 16, 18, 19,
         20, 21, 22, 20, 22, 23,
     ];
-
-    private static TracerHarness CreateRayQueryHarnessOrIgnore(
-        GraphicsBackend backend,
-        World3DLightingPipelineKind pipelineKind = World3DLightingPipelineKind.Tracer)
-    {
-        GPUDevice device;
-        try
-        {
-            device = Gpu.CreateDevice(new DeviceDesc { Backend = backend, Headless = true });
-        }
-        catch (GPUException ex)
-        {
-            Assert.Ignore($"{backend} unavailable: {ex.Message}");
-            throw;
-        }
-
-        RenderingSystem? system = null;
-        RenderContext? context = null;
-        World3DScene? scene = null;
-        try
-        {
-            system = new RenderingSystem(device, textureHeapByteCount: 128ul * 1024 * 1024,
-                bufferHeapByteCount: 64ul * 1024 * 1024, uploadStagingByteCount: 2 * 1024 * 1024);
-            GraphicsBackend actualBackend = system.ActiveBackend;
-            if (actualBackend != backend)
-            {
-                system.Dispose();
-                device.Destroy();
-                Assert.Ignore($"{backend} unavailable; fell back to {actualBackend}.");
-            }
-            if (!system.Caps.InlineRayQuery)
-            {
-                system.Dispose();
-                device.Destroy();
-                Assert.Ignore($"{backend} does not support Caps.InlineRayQuery.");
-            }
-            context = new RenderContext(system, frameDataByteCount: 2 * 1024 * 1024);
-            scene = new World3DScene(system, pipelineKind);
-            return new TracerHarness(device, system, context, scene);
-        }
-        catch
-        {
-            scene?.Dispose();
-            context?.Dispose();
-            system?.Dispose();
-            device.Destroy();
-            throw;
-        }
-    }
-
-    private sealed class TracerHarness(GPUDevice device, RenderingSystem system, RenderContext context, World3DScene scene) : IDisposable
-    {
-        private readonly GPUDevice _device = device;
-
-        public RenderingSystem System { get; } = system;
-        public RenderContext Context { get; } = context;
-        public World3DScene Scene { get; } = scene;
-
-        public Texture CreateOutput(int width, int height) => System.CreateTexture(new TextureDesc
-        {
-            Extent = new Extent3D((uint)width, (uint)height, 1),
-            Format = Format.Rgba8Srgb,
-            Usage = TextureUsage.ColorAttachment | TextureUsage.TransferSource,
-        });
-
-        public World3DView SubmitFrame(Texture output, World3DCamera camera)
-        {
-            Context.BeginFrame();
-            RenderGraphTarget target = RenderGraphTarget.FromTexture(output);
-            Assert.That(Scene.TryRecordFrame(Context, camera, new Extent2D(output.Extent.X, output.Extent.Y),
-                out World3DView view, target, RGUsage.TransferRead, renderWorld: true, deltaTime: 1f / 30f), Is.True);
-            Context.SubmitWithCompletion().Wait();
-            return view;
-        }
-
-        public void Dispose()
-        {
-            Context.DiscardFrame();
-            Scene.Dispose();
-            Context.Dispose();
-            System.Dispose();
-            _device.Destroy();
-        }
-    }
 }

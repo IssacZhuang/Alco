@@ -1,5 +1,6 @@
 using Alco.Graphics;
 using Alco.Graphics.LowLevel;
+using TestFramework;
 
 namespace Alco.Rendering.Test;
 
@@ -8,10 +9,18 @@ internal sealed class RenderingTestHost : IDisposable
     public GPUDevice Device { get; }
     public RenderingSystem RenderingSystem { get; }
 
-    public RenderingTestHost(GraphicsBackend backend = GraphicsBackend.NoGPU)
+    public RenderingTestHost(GraphicsBackend backend = GraphicsBackend.NoGPU, ulong textureHeapByteCount = 16 * 1024 * 1024)
     {
-        Device = Gpu.CreateDevice(new DeviceDesc { Backend = backend, Headless = true });
-        RenderingSystem = new RenderingSystem(Device, textureHeapByteCount: 16 * 1024 * 1024);
+        Device = Gpu.CreateDevice(new DeviceDesc
+        {
+            Backend = backend,
+            Headless = true,
+            PipelineCacheDirectory = TestUtility.GetPipelineCacheDirectory(),
+        });
+        RenderingSystem = new RenderingSystem(
+            Device,
+            textureHeapByteCount: textureHeapByteCount,
+            shaderOptions: Utility.CreateShaderOptions());
     }
 
     public void Dispose()
@@ -24,8 +33,16 @@ internal sealed class RenderingTestHost : IDisposable
 
 internal static class Utility
 {
-    internal static RenderingTestHost CreateRenderingSystem(GraphicsBackend backend = GraphicsBackend.NoGPU)
+    internal static RenderingTestHost CreateRenderingSystem(
+        GraphicsBackend backend = GraphicsBackend.NoGPU,
+        ulong textureHeapByteCount = 16 * 1024 * 1024)
     {
-        return new RenderingTestHost(backend);
+        return new RenderingTestHost(backend, textureHeapByteCount);
     }
+
+    internal static ShaderCompilerOptions CreateShaderOptions(ShaderFileResolver? fileResolver = null) => new()
+    {
+        FileResolver = fileResolver,
+        CacheDirectory = TestUtility.GetShaderCacheDirectory(),
+    };
 }

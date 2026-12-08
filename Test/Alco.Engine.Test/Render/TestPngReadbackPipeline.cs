@@ -5,6 +5,7 @@ using Alco.Graphics;
 using Alco.Graphics.LowLevel;
 using Alco.Rendering;
 using NUnit.Framework;
+using TestFramework;
 
 namespace Alco.Engine.Test;
 
@@ -41,8 +42,17 @@ public class TestPngReadbackPipeline
     private static unsafe byte[] ReadBackThroughPipeline(byte[] source, PngEncodeMode mode)
     {
         const uint size = TestImageSize;
-        GPUDevice device = Gpu.CreateDevice(new DeviceDesc { Backend = GraphicsBackend.Auto, Headless = true });
-        RenderingSystem rendering = new(device, textureHeapByteCount: 4 * 1024 * 1024, bufferHeapByteCount: 1 * 1024 * 1024);
+        GPUDevice device = Gpu.CreateDevice(new DeviceDesc
+        {
+            Backend = GraphicsBackend.Auto,
+            Headless = true,
+            PipelineCacheDirectory = TestUtility.GetPipelineCacheDirectory(),
+        });
+        RenderingSystem rendering = new(
+            device,
+            textureHeapByteCount: 4 * 1024 * 1024,
+            bufferHeapByteCount: 1 * 1024 * 1024,
+            shaderOptions: new ShaderCompilerOptions { CacheDirectory = TestUtility.GetShaderCacheDirectory() });
         RenderContext uploadContext = new(rendering);
         Texture texture = rendering.CreateTexture(new TextureDesc
         {

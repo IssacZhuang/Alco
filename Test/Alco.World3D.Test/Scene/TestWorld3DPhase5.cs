@@ -25,8 +25,8 @@ public sealed class TestWorld3DPhase5
     public void NoGpuExternalTextureOwnershipAndLeaseSafety()
     {
         using Phase5Harness harness = new(GraphicsBackend.NoGPU, assetsRoot: null);
-        GPUDevice foreignDevice = Gpu.CreateDevice(new DeviceDesc { Backend = GraphicsBackend.NoGPU, Headless = true });
-        RenderingSystem foreignSystem = new(foreignDevice, textureHeapByteCount: 64 * 1024,
+        GPUDevice foreignDevice = World3DTestHost.CreateDevice(GraphicsBackend.NoGPU);
+        RenderingSystem foreignSystem = World3DTestHost.CreateRenderingSystem(foreignDevice, textureHeapByteCount: 64 * 1024,
             bufferHeapByteCount: 64 * 1024, uploadStagingByteCount: 16 * 1024);
         try
         {
@@ -580,7 +580,7 @@ public sealed class TestWorld3DPhase5
 
         public Phase5Harness(GraphicsBackend backend, string? assetsRoot, string? secondaryRoot = null)
         {
-            _device = CreateDevice(backend);
+            _device = World3DTestHost.CreateDevice(backend);
             RenderingSystem? system = null;
             RenderContext? context = null;
             ImageUploadQueue? uploadQueue = null;
@@ -598,11 +598,11 @@ public sealed class TestWorld3DPhase5
                     () => assets.AllAssetNames,
                     () => assets.Version);
 
-                System = system = new RenderingSystem(_device,
+                System = system = World3DTestHost.CreateRenderingSystem(_device,
                     textureHeapByteCount: 16 * 1024 * 1024,
                     bufferHeapByteCount: 16 * 1024 * 1024,
                     uploadStagingByteCount: 2 * 1024 * 1024,
-                    shaderOptions: new ShaderCompilerOptions { FileResolver = resolver, PathExists = exists });
+                    shaderOptions: World3DTestHost.CreateShaderOptions(fileResolver: resolver, pathExists: exists));
                 Context = context = new RenderContext(system);
                 _uploadQueue = uploadQueue = new ImageUploadQueue(system);
 
@@ -679,19 +679,6 @@ public sealed class TestWorld3DPhase5
             _assetHost.Dispose();
             System.Dispose();
             _device.Destroy();
-        }
-
-        private static GPUDevice CreateDevice(GraphicsBackend backend)
-        {
-            try
-            {
-                return Gpu.CreateDevice(new DeviceDesc { Backend = backend, Headless = true });
-            }
-            catch (GPUException ex) when (backend == GraphicsBackend.VulkanCompact && ex.Error == Error.Unsupported)
-            {
-                Assert.Ignore($"VulkanCompact is unsupported on this host: {ex.Message}");
-                throw;
-            }
         }
     }
 }

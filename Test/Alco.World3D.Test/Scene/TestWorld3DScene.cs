@@ -9,6 +9,7 @@ namespace Alco.World3D.Test;
 
 /// <summary>Exercises the persistent World3D scene through headless recording and submission.</summary>
 [TestFixture]
+[Parallelizable(ParallelScope.Children)]
 public sealed class TestWorld3DScene
 {
     private static readonly Extent2D s_viewport = new(64, 64);
@@ -555,20 +556,9 @@ public sealed class TestWorld3DScene
         Assert.That(after.AsSpan(payloadStart + payloadBytes).ToArray(), Is.EqualTo(new byte[] { 0, 0, 0, 255 }), "Offscreen clear");
     }
 
-    private static SceneHarness CreateNoGpuScene() => new(Gpu.CreateDevice(new DeviceDesc { Backend = GraphicsBackend.NoGPU, Headless = true }));
+    private static SceneHarness CreateNoGpuScene() => new(World3DTestHost.CreateDevice(GraphicsBackend.NoGPU));
 
-    private static GPUDevice CreateVulkanCompactDevice()
-    {
-        try
-        {
-            return Gpu.CreateDevice(new DeviceDesc { Backend = GraphicsBackend.VulkanCompact, Headless = true });
-        }
-        catch (GPUException ex) when (ex.Error == Error.Unsupported)
-        {
-            Assert.Ignore($"VulkanCompact is unsupported on this host: {ex.Message}");
-            throw;
-        }
-    }
+    private static GPUDevice CreateVulkanCompactDevice() => World3DTestHost.CreateDevice(GraphicsBackend.VulkanCompact);
 
     private static WorldSectorHandle AttachSector(World3DScene scene)
     {
@@ -676,7 +666,7 @@ public sealed class TestWorld3DScene
             RenderContext? context = null;
             try
             {
-                System = system = new RenderingSystem(device, textureHeapByteCount: 2 * 1024 * 1024,
+                System = system = World3DTestHost.CreateRenderingSystem(device, textureHeapByteCount: 2 * 1024 * 1024,
                     bufferHeapByteCount: 2 * 1024 * 1024, uploadStagingByteCount: 64 * 1024);
                 Context = context = new RenderContext(System);
                 Scene = new World3DScene(System);

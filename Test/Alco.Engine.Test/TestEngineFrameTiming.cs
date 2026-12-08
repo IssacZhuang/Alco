@@ -2,6 +2,7 @@ using System.Diagnostics;
 using Alco.Graphics;
 using Alco.Graphics.LowLevel;
 using NUnit.Framework;
+using TestFramework;
 
 namespace Alco.Engine.Test;
 
@@ -16,8 +17,17 @@ public class TestEngineFrameTiming
     [Test]
     public void PresenterSubmissionMarksAttachedRenderGraphBeforeResize()
     {
-        GPUDevice device = Gpu.CreateDevice(new DeviceDesc { Backend = GraphicsBackend.NoGPU, Headless = true });
-        RenderingSystem rendering = new(device, textureHeapByteCount: 1024 * 1024, bufferHeapByteCount: 1024 * 1024);
+        GPUDevice device = Gpu.CreateDevice(new DeviceDesc
+        {
+            Backend = GraphicsBackend.NoGPU,
+            Headless = true,
+            PipelineCacheDirectory = TestUtility.GetPipelineCacheDirectory(),
+        });
+        RenderingSystem rendering = new(
+            device,
+            textureHeapByteCount: 1024 * 1024,
+            bufferHeapByteCount: 1024 * 1024,
+            shaderOptions: new ShaderCompilerOptions { CacheDirectory = TestUtility.GetShaderCacheDirectory() });
         RenderContext context = new(rendering);
         RenderGraph graph = new(rendering, new Extent2D(64, 64));
         try
@@ -50,8 +60,17 @@ public class TestEngineFrameTiming
     [Test]
     public void PresenterEndFrameDiscardsContextsAndAttachedGraphsOnBeforePresentFailure()
     {
-        GPUDevice device = Gpu.CreateDevice(new DeviceDesc { Backend = GraphicsBackend.NoGPU, Headless = true });
-        RenderingSystem rendering = new(device, textureHeapByteCount: 1024 * 1024, bufferHeapByteCount: 1024 * 1024);
+        GPUDevice device = Gpu.CreateDevice(new DeviceDesc
+        {
+            Backend = GraphicsBackend.NoGPU,
+            Headless = true,
+            PipelineCacheDirectory = TestUtility.GetPipelineCacheDirectory(),
+        });
+        RenderingSystem rendering = new(
+            device,
+            textureHeapByteCount: 1024 * 1024,
+            bufferHeapByteCount: 1024 * 1024,
+            shaderOptions: new ShaderCompilerOptions { CacheDirectory = TestUtility.GetShaderCacheDirectory() });
         RenderContext context = new(rendering);
         RenderGraph graph = new(rendering, new Extent2D(64, 64));
         try

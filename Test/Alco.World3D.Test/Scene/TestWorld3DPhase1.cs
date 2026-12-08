@@ -620,12 +620,12 @@ public sealed class TestWorld3DPhase1
         /// <summary>Creates a headless rendering system and scene.</summary>
         public SceneHarness(GraphicsBackend backend)
         {
-            _device = CreateDevice(backend);
+            _device = World3DTestHost.CreateDevice(backend);
             RenderingSystem? system = null;
             RenderContext? context = null;
             try
             {
-                System = system = new RenderingSystem(_device, textureHeapByteCount: 2 * 1024 * 1024,
+                System = system = World3DTestHost.CreateRenderingSystem(_device, textureHeapByteCount: 2 * 1024 * 1024,
                     bufferHeapByteCount: 2 * 1024 * 1024, uploadStagingByteCount: 64 * 1024);
                 Context = context = new RenderContext(System);
                 Scene = new World3DScene(System);
@@ -689,22 +689,6 @@ public sealed class TestWorld3DPhase1
             Context.Dispose();
             System.Dispose();
             _device.Destroy();
-        }
-
-        private static GPUDevice CreateDevice(GraphicsBackend backend)
-        {
-            if (backend == GraphicsBackend.Metal && !OperatingSystem.IsMacOS())
-                Assert.Ignore("Metal backend requires macOS.");
-
-            try
-            {
-                return Gpu.CreateDevice(new DeviceDesc { Backend = backend, Headless = true });
-            }
-            catch (GPUException ex) when (ex.Error == Error.Unsupported && backend != GraphicsBackend.NoGPU)
-            {
-                Assert.Ignore($"{backend} is unsupported on this host: {ex.Message}");
-                throw;
-            }
         }
     }
 }

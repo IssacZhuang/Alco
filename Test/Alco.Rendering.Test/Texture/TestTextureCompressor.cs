@@ -85,6 +85,7 @@ public unsafe class TestTextureCompressor
         Format.Bc7Srgb,
     ];
 
+    [Parallelizable(ParallelScope.All)]
     [TestCase(ShaderTarget.SpirvCompact)]
     [TestCase(ShaderTarget.Spirv)]
     [TestCase(ShaderTarget.MetalSource)]
@@ -97,7 +98,7 @@ public unsafe class TestTextureCompressor
             return;
         }
 
-        using ShaderCompiler compiler = new(target);
+        using ShaderCompiler compiler = new(target, Utility.CreateShaderOptions());
         RegisterLib(compiler, "AlcoRendering_TextureCompression");
         RegisterLib(compiler, "AlcoRendering_TextureCompressionLegacy");
         RegisterLib(compiler, "AlcoRendering_TextureCompressionBc7");

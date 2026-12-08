@@ -291,7 +291,11 @@ public sealed class GraphicsCoreTests
         GPUDevice? device;
         try
         {
-            device = Gpu.CreateDevice(new DeviceDesc { Backend = backend });
+            device = Gpu.CreateDevice(new DeviceDesc
+            {
+                Backend = backend,
+                PipelineCacheDirectory = TestFramework.TestUtility.GetPipelineCacheDirectory(),
+            });
         }
         catch (GPUException ex) when (ex.Error == Error.Unsupported)
         {

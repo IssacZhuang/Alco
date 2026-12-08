@@ -81,7 +81,10 @@ internal static unsafe class SharedSamplerTests
             "shared sampler cases retain the shader's 16-byte UV/helper/reference stride");
         try
         {
-            using ShaderCompiler compiler = new(ShaderTarget.MetalSource);
+            using ShaderCompiler compiler = new(ShaderTarget.MetalSource, new ShaderCompilerOptions
+            {
+                CacheDirectory = TestFramework.TestUtility.GetShaderCacheDirectory(),
+            });
             CompiledShader compiled = compiler.CompileSource(ModuleName, ModuleName + ".slang", ShaderSource, ShaderPipelineKind.Graphics);
             ReadOnlySpan<string> entryPoints = ["vertexMain", "pixelMain"];
             for (int index = 0; index < entryPoints.Length; ++index)
@@ -117,10 +120,11 @@ internal static unsafe class SharedSamplerTests
         WeakReference[] bank = [];
         try
         {
-            system = new RenderingSystem(device, 4 * 1024 * 1024, bufferHeapByteCount: 1024 * 1024);
+            ShaderCompilerOptions shaderOptions = new() { CacheDirectory = TestFramework.TestUtility.GetShaderCacheDirectory() };
+            system = new RenderingSystem(device, 4 * 1024 * 1024, bufferHeapByteCount: 1024 * 1024, shaderOptions: shaderOptions);
             bank = InspectBank(system, check);
             context = new RenderContext(system, 256);
-            using (ShaderCompiler compiler = new(device))
+            using (ShaderCompiler compiler = new(device, shaderOptions))
             {
                 ShaderModule module = compiler.LoadModuleFromSource(ModuleName, ModuleName + ".slang", ShaderSource);
                 shader = new Shader(system, module);

@@ -16,8 +16,16 @@ public sealed class TestImGuiTextureId
     [Test]
     public void GetTextureId_ResolvesSampledSlotAndFallsBackToWhiteSlotZero()
     {
-        GPUDevice device = Gpu.CreateDevice(new DeviceDesc { Backend = GraphicsBackend.NoGPU });
-        RenderingSystem system = new(device, textureHeapByteCount: 1024 * 1024, bufferHeapByteCount: 1024 * 1024);
+        GPUDevice device = Gpu.CreateDevice(new DeviceDesc
+        {
+            Backend = GraphicsBackend.NoGPU,
+            PipelineCacheDirectory = TestFramework.TestUtility.GetPipelineCacheDirectory(),
+        });
+        RenderingSystem system = new(
+            device,
+            textureHeapByteCount: 1024 * 1024,
+            bufferHeapByteCount: 1024 * 1024,
+            shaderOptions: new ShaderCompilerOptions { CacheDirectory = TestFramework.TestUtility.GetShaderCacheDirectory() });
         Texture? sampled = null;
         Texture? attachmentOnly = null;
         Texture? utilityTex = null;

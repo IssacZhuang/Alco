@@ -11,6 +11,7 @@ namespace Alco.World3D.Test;
 /// </summary>
 [Category("NoGPU")]
 [TestFixture]
+[Parallelizable(ParallelScope.Children)]
 public sealed class ValidateShader
 {
     private const int ExpectedEmbeddedShaderCount = 77;
@@ -157,7 +158,7 @@ public sealed class ValidateShader
         if (!ShaderCompiler.IsTargetSupported(target))
             Assert.Ignore($"The bundled shader compiler cannot emit {target} on this host.");
 
-        using ShaderCompiler compiler = new(target, new ShaderCompilerOptions { SearchPaths = [] });
+        using ShaderCompiler compiler = new(target, World3DTestHost.CreateShaderOptions(searchPaths: []));
         MotionVectorUtility.RegisterShaderModule(compiler);
         RegisterAllWorld3DModules(compiler);
 

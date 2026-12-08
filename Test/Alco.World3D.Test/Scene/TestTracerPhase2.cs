@@ -15,7 +15,7 @@ public sealed class TestTracerPhase2
     [TestCase(GraphicsBackend.Dx12)]
     public void TracerGi_RadianceCache_LruEviction_AndInvalidate(GraphicsBackend backend)
     {
-        using TracerHarness h = CreateRayQueryHarnessOrIgnore(backend);
+        using TracerHarness h = World3DTestHost.CreateRayQueryHarnessOrIgnore(backend);
         World3DScene scene = h.Scene;
         ConfigureBaselineScene(scene);
         scene.Lighting = scene.Lighting with { SunIntensity = 15f, AmbientFloor = 0f };
@@ -70,7 +70,7 @@ public sealed class TestTracerPhase2
     [TestCase(GraphicsBackend.Dx12)]
     public void TracerGi_500KmAnchorCrossing_AndCleanup_ZeroLeaks(GraphicsBackend backend)
     {
-        using TracerHarness h = CreateRayQueryHarnessOrIgnore(backend);
+        using TracerHarness h = World3DTestHost.CreateRayQueryHarnessOrIgnore(backend);
         World3DScene scene = h.Scene;
         ConfigureBaselineScene(scene);
         scene.Lighting = scene.Lighting with
@@ -237,87 +237,5 @@ public sealed class TestTracerPhase2
             }
         }
         return count > 0 ? sum / count : 0.0;
-    }
-
-    private static TracerHarness CreateRayQueryHarnessOrIgnore(GraphicsBackend backend)
-    {
-        GPUDevice device;
-        try
-        {
-            device = Gpu.CreateDevice(new DeviceDesc { Backend = backend, Headless = true });
-        }
-        catch (GPUException ex)
-        {
-            Assert.Ignore($"{backend} unavailable: {ex.Message}");
-            throw;
-        }
-
-        RenderingSystem? system = null;
-        RenderContext? context = null;
-        World3DScene? scene = null;
-        try
-        {
-            system = new RenderingSystem(device, textureHeapByteCount: 128ul * 1024 * 1024,
-                bufferHeapByteCount: 64ul * 1024 * 1024, uploadStagingByteCount: 2 * 1024 * 1024);
-            GraphicsBackend actualBackend = system.ActiveBackend;
-            if (actualBackend != backend)
-            {
-                system.Dispose();
-                device.Destroy();
-                Assert.Ignore($"{backend} unavailable; fell back to {actualBackend}.");
-            }
-            if (!system.Caps.InlineRayQuery)
-            {
-                system.Dispose();
-                device.Destroy();
-                Assert.Ignore($"{backend} does not support Caps.InlineRayQuery.");
-            }
-            context = new RenderContext(system, frameDataByteCount: 2 * 1024 * 1024);
-            scene = new World3DScene(system, World3DLightingPipelineKind.Tracer);
-            return new TracerHarness(device, system, context, scene);
-        }
-        catch
-        {
-            scene?.Dispose();
-            context?.Dispose();
-            system?.Dispose();
-            device.Destroy();
-            throw;
-        }
-    }
-
-    private sealed class TracerHarness(GPUDevice device, RenderingSystem system, RenderContext context, World3DScene scene) : IDisposable
-    {
-        private readonly GPUDevice _device = device;
-
-        public RenderingSystem System { get; } = system;
-        public RenderContext Context { get; } = context;
-        public World3DScene Scene { get; } = scene;
-
-        public Texture CreateOutput(int width, int height) => System.CreateTexture(new TextureDesc
-        {
-            Extent = new Extent3D((uint)width, (uint)height, 1),
-            Format = Format.Rgba8Srgb,
-            Usage = TextureUsage.ColorAttachment | TextureUsage.TransferSource,
-        });
-
-        public World3DView SubmitFrame(Texture output, World3DCamera camera)
-        {
-            Context.BeginFrame();
-            RenderGraphTarget target = RenderGraphTarget.FromTexture(output);
-            Assert.That(Scene.TryRecordFrame(Context, camera, new Extent2D(output.Extent.X, output.Extent.Y),
-                out World3DView view, target, RGUsage.TransferRead, renderWorld: true, deltaTime: 1f / 30f), Is.True);
-            Context.SubmitWithCompletion().Wait();
-            return view;
-        }
-
-        public void Dispose()
-        {
-            Context.DiscardFrame();
-            Scene.Dispose();
-            Context.Dispose();
-            System.Dispose();
-            _device.Destroy();
-        }
     }
 }

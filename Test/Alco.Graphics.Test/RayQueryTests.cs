@@ -230,7 +230,12 @@ public sealed unsafe class RayQueryTests
         GPUDevice device;
         try
         {
-            device = Gpu.CreateDevice(new DeviceDesc { Backend = backend, Headless = true });
+            device = Gpu.CreateDevice(new DeviceDesc
+            {
+                Backend = backend,
+                Headless = true,
+                PipelineCacheDirectory = TestFramework.TestUtility.GetPipelineCacheDirectory(),
+            });
         }
         catch (GPUException ex) when (ex.Error == Error.Unsupported)
         {
@@ -250,7 +255,11 @@ public sealed unsafe class RayQueryTests
             Assert.Ignore($"{backend} device '{device.Caps.DeviceName}' does not expose InlineRayQuery.");
         }
 
-        RenderingSystem system = new(device, textureHeapByteCount: 2 * 1024 * 1024, bufferHeapByteCount: 2 * 1024 * 1024);
+        RenderingSystem system = new(
+            device,
+            textureHeapByteCount: 2 * 1024 * 1024,
+            bufferHeapByteCount: 2 * 1024 * 1024,
+            shaderOptions: new ShaderCompilerOptions { CacheDirectory = TestFramework.TestUtility.GetShaderCacheDirectory() });
         RenderContext context = new(system);
         return (device, system, context);
     }

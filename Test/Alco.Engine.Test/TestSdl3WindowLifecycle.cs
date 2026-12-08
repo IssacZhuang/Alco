@@ -4,6 +4,7 @@ using Alco.Graphics;
 using Alco.Graphics.LowLevel;
 using NUnit.Framework;
 using SDL3;
+using TestFramework;
 
 using static SDL3.SDL3;
 
@@ -38,9 +39,18 @@ public sealed class TestSdl3WindowLifecycle
         try
         {
             Assert.That((bool)SDL_Init(SDL_InitFlags.Video), Is.True, SDL_GetError());
-            device = Gpu.CreateDevice(new DeviceDesc { Backend = backend, Headless = false });
+            device = Gpu.CreateDevice(new DeviceDesc
+            {
+                Backend = backend,
+                Headless = false,
+                PipelineCacheDirectory = TestUtility.GetPipelineCacheDirectory(),
+            });
             Gpu.SetErrorCallback((message, _) => errors.Add(message));
-            rendering = new RenderingSystem(device, textureHeapByteCount: 4 * 1024 * 1024, bufferHeapByteCount: 1 * 1024 * 1024);
+            rendering = new RenderingSystem(
+                device,
+                textureHeapByteCount: 4 * 1024 * 1024,
+                bufferHeapByteCount: 1 * 1024 * 1024,
+                shaderOptions: new ShaderCompilerOptions { CacheDirectory = TestUtility.GetShaderCacheDirectory() });
             platform = new Sdl3Platform();
 
             var first = (Sdl3Window)platform.CreateView(device, new ViewSetting(128, 96, "SDL close regression") { VSync = true });

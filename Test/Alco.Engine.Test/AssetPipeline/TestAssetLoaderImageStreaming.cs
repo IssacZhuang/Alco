@@ -119,8 +119,17 @@ public class TestAssetLoaderImageStreaming
     [SetUp]
     public void SetUp()
     {
-        _device = Gpu.CreateDevice(new DeviceDesc { Backend = GraphicsBackend.NoGPU, Headless = true });
-        _renderingSystem = new RenderingSystem(_device, textureHeapByteCount: 4 * 1024 * 1024, bufferHeapByteCount: 1 * 1024 * 1024);
+        _device = Gpu.CreateDevice(new DeviceDesc
+        {
+            Backend = GraphicsBackend.NoGPU,
+            Headless = true,
+            PipelineCacheDirectory = TestFramework.TestUtility.GetPipelineCacheDirectory(),
+        });
+        _renderingSystem = new RenderingSystem(
+            _device,
+            textureHeapByteCount: 4 * 1024 * 1024,
+            bufferHeapByteCount: 1 * 1024 * 1024,
+            shaderOptions: new ShaderCompilerOptions { CacheDirectory = TestFramework.TestUtility.GetShaderCacheDirectory() });
         _imageUploadQueue = new ImageUploadQueue(_renderingSystem);
 
         _lifeCycle = new LifeCycleProvider();

@@ -16,10 +16,10 @@ public sealed class TestWorld3DAutoExposure
     [Test]
     public void NoGpu_DefaultSettings_And_DebugViewDisable()
     {
-        GPUDevice device = Gpu.CreateDevice(new DeviceDesc { Backend = GraphicsBackend.NoGPU, Headless = true });
+        GPUDevice device = World3DTestHost.CreateDevice(GraphicsBackend.NoGPU);
         try
         {
-            using RenderingSystem system = new(device, textureHeapByteCount: 2 * 1024 * 1024, bufferHeapByteCount: 2 * 1024 * 1024, uploadStagingByteCount: 64 * 1024);
+            using RenderingSystem system = World3DTestHost.CreateRenderingSystem(device, textureHeapByteCount: 2 * 1024 * 1024, bufferHeapByteCount: 2 * 1024 * 1024, uploadStagingByteCount: 64 * 1024);
             using RenderContext context = new(system);
             using World3DScene scene = new(system);
             using Texture output = system.CreateTexture(new TextureDesc
