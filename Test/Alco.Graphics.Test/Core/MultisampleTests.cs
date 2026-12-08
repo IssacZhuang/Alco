@@ -44,7 +44,7 @@ internal static unsafe class MultisampleTests
         Console.WriteLine("Multisample resolve, wireframe, and debug markers:");
         CheckTextureRequirements(device, check);
         RunClearResolve(device, check);
-        bool knownCoverageFailure = HasKnownMultisampleCoverageFailure(device);
+        bool knownCoverageFailure = TryGetKnownMultisampleCoverageDriver(device, out uint driverMajor, out uint driverMinor);
         using ShaderCompiler compiler = new(device, new ShaderCompilerOptions { CacheDirectory = TestFramework.TestUtility.GetShaderCacheDirectory() });
         ShaderEntryRequest[] entries =
         [
@@ -137,7 +137,7 @@ internal static unsafe class MultisampleTests
                 completion.Wait();
                 bool contents = VerifyResolve((byte*)readback.Range.Cpu, width, height, out int partial);
                 check(contents, $"{(path == 0 ? "graphics" : "mesh")} 4x multisample resolve");
-                CheckPartialCoverage(check, partial, knownCoverageFailure, path == 0 ? "graphics" : "mesh");
+                CheckPartialCoverage(check, partial, knownCoverageFailure, driverMajor, driverMinor, path == 0 ? "graphics" : "mesh");
             }
 
             pool.Reset();
@@ -336,25 +336,31 @@ internal static unsafe class MultisampleTests
         }
     }
 
-    private static void CheckPartialCoverage(Action<bool, string> check, int partial, bool knownFailure, string path)
+    private static void CheckPartialCoverage(Action<bool, string> check, int partial, bool knownFailure, uint driverMajor, uint driverMinor, string path)
     {
         if (partial < 2 && knownFailure && Environment.GetEnvironmentVariable("ALCO_GRAPHICS_TEST_MSAA_COVERAGE") != "1")
         {
-            Console.WriteLine("  [SKIP] partial resolve coverage is not observed with NVIDIA Vulkan 617.42 on RTX 4070 Ti; " +
+            Console.WriteLine($"  [SKIP] partial resolve coverage is not observed with NVIDIA Vulkan {driverMajor}.{driverMinor} on RTX 4070 Ti; " +
                 "set ALCO_GRAPHICS_TEST_MSAA_COVERAGE=1 to assert");
             return;
         }
         check(partial >= 2, $"{path} resolve produces partial edge coverage ({partial} pixels)");
     }
 
-    private static bool HasKnownMultisampleCoverageFailure(GPUDevice device)
+    private static bool TryGetKnownMultisampleCoverageDriver(GPUDevice device, out uint major, out uint minor)
     {
+        major = 0;
+        minor = 0;
         if (!OperatingSystem.IsWindows() || device.GetType().FullName != "Alco.Graphics.LowLevel.VulkanDevice" ||
             device.Caps.DeviceName != "NVIDIA GeForce RTX 4070 Ti")
             return false;
         Vulkan.VkPhysicalDeviceProperties properties = (Vulkan.VkPhysicalDeviceProperties)device.GetType()
             .GetField("PhysicalProperties", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(device)!;
-        return properties.vendorID == 0x10de && (properties.driverVersion >> 22) == 617 && ((properties.driverVersion >> 14) & 0xff) == 42;
+        if (properties.vendorID != 0x10de)
+            return false;
+        major = properties.driverVersion >> 22;
+        minor = (properties.driverVersion >> 14) & 0xff;
+        return (major, minor) is (617, 42) or (621, 40);
     }
 
     private static bool VerifyResolve(byte* pixels, int width, int height, out int partial)

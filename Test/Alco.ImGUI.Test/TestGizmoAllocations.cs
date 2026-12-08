@@ -32,7 +32,7 @@ public class TestGizmoAllocations
         Assert.That(allocated, Is.EqualTo(0), "per-frame core path must not allocate");
     }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining | System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
     private static long MeasureTranslateDrag(GizmoContext ctx, Vector2 grab, in Matrix4x4 view, in Matrix4x4 projection, ref Matrix4x4 model)
     {
         const GizmoOperation op = GizmoOperation.Translate;
@@ -87,7 +87,7 @@ public class TestGizmoAllocations
         Assert.That(allocated, Is.EqualTo(0), "per-frame core path must not allocate");
     }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining | System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
     private static long MeasureBoundsDrag(GizmoContext ctx, Vector2 grab, in Matrix4x4 view, in Matrix4x4 projection, ref BoundingBox3D bounds)
     {
         long allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
@@ -98,7 +98,7 @@ public class TestGizmoAllocations
         return GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
     }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining | System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
     private static long MeasureRotateDrag(GizmoContext ctx, Vector2 grab, in Matrix4x4 view, in Matrix4x4 projection, ref Matrix4x4 model)
     {
         const GizmoOperation op = GizmoOperation.Rotate;

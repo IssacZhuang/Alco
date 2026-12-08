@@ -238,13 +238,14 @@ public sealed partial class World3DScene
             _recordedVoxelDynamicActive = dynCap > 0 && dynLevels > 0;
             _recordedVoxelDynamicLevels = dynLevels;
 
+            EnsureRasterGiVolumeAndPoolResources(res, staticCap, dynCap, dynLevels);
+
             bool forceReset = _voxelGiForceReset || _voxelNeedsInit;
             _voxelClipmap.Plan(camera.Eye, primaryView.OriginAnchorCell, res, RasterGi.BaseVoxelSize, forceReset, out _recordedVoxelPlan);
             bool allCascadesReset = _recordedVoxelPlan.ResetCascadeMask == (1 << World3DVoxelClipmap.CascadeCount) - 1;
 
             _sharedGi.PrepareFrame(context, viewport, BuildSharedGiConfig(allCascadesReset), deltaTime);
             EnsureRasterGiShaders();
-            EnsureRasterGiVolumeAndPoolResources(res, staticCap, dynCap, dynLevels);
             if (_sharedGi.HasWorkDiagnostics)
                 _rasterGiWorkVoxelFallbackMaterial ??= SharedGiController.CreateCollectWorkMaterial<RasterGiVoxelFallbackRoot>(_rasterGiVoxelFallbackMaterial!.Shader, collectWork: true);
 

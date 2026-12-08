@@ -2972,14 +2972,20 @@ internal static unsafe class RegressionTests
         }
     }
 
-    private static bool HasSamplerHeapRecordingDriverIssue(GPUDevice device)
+    private static bool TryGetKnownNvidiaVulkanDriver(GPUDevice device, out uint major, out uint minor)
     {
+        major = 0;
+        minor = 0;
         if (!OperatingSystem.IsWindows() || device.GetType().FullName != "Alco.Graphics.LowLevel.VulkanDevice" ||
             device.Caps.DeviceName != "NVIDIA GeForce RTX 4070 Ti")
             return false;
         Vulkan.VkPhysicalDeviceProperties properties = (Vulkan.VkPhysicalDeviceProperties)device.GetType()
             .GetField("PhysicalProperties", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(device)!;
-        return properties.vendorID == 0x10de && (properties.driverVersion >> 22) == 617 && ((properties.driverVersion >> 14) & 0xff) == 42;
+        if (properties.vendorID != 0x10de)
+            return false;
+        major = properties.driverVersion >> 22;
+        minor = (properties.driverVersion >> 14) & 0xff;
+        return (major, minor) is (617, 42) or (621, 40);
     }
 
     private static void RunBufferViews(GPUDevice device, Action<bool, string> check)
@@ -3156,11 +3162,12 @@ internal static unsafe class RegressionTests
                         "destroying a heap after GPU completion reuses its private buffer-table slot for new backing storage");
                 }
             }
-            // NVIDIA 617.42 (RTX 4070 Ti) driver issue: repeated unsubmitted sampler-heap bindings can cause DeviceLost after heap memory is freed.
+            // NVIDIA 617.42 / 621.40 (RTX 4070 Ti) driver issue: repeated unsubmitted sampler-heap bindings can cause DeviceLost after heap memory is freed.
             // The Copy Engine can write to the freed reserved-range page even after command-buffer reset, pool destruction, and WaitIdle.
             // This also reproduces without shaders or application submissions; validation can mask it.
-            if (Environment.GetEnvironmentVariable("ALCO_GRAPHICS_TEST_SAMPLER_HEAP_STRESS") != "1" && HasSamplerHeapRecordingDriverIssue(device))
-                Console.WriteLine("  [SKIP] sampler-heap recording allocation stress: NVIDIA 617.42 on RTX 4070 Ti; " +
+            if (Environment.GetEnvironmentVariable("ALCO_GRAPHICS_TEST_SAMPLER_HEAP_STRESS") != "1" &&
+                TryGetKnownNvidiaVulkanDriver(device, out uint driverMajor, out uint driverMinor))
+                Console.WriteLine($"  [SKIP] sampler-heap recording allocation stress: NVIDIA {driverMajor}.{driverMinor} on RTX 4070 Ti; " +
                     "set ALCO_GRAPHICS_TEST_SAMPLER_HEAP_STRESS=1 to run");
             else
             {
