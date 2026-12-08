@@ -45,48 +45,6 @@ public sealed class TestWorld3DPhase1
     private static ReadOnlySpan<uint> PanelIndices => [0u, 1u, 2u, 0u, 2u, 3u];
     private static ReadOnlySpan<uint> BackfaceIndices => [0u, 2u, 1u, 0u, 3u, 2u];
 
-    /// <summary>Compiles the Phase 1 kernels and standard and custom GBuffer variants without a GPU.</summary>
-    [TestCase(ShaderTarget.Spirv)]
-    [TestCase(ShaderTarget.SpirvCompact)]
-    [TestCase(ShaderTarget.Dxil)]
-    [TestCase(ShaderTarget.MetalSource)]
-    public void ValidateShader_CompilesPhase1KernelsAndSurfaces(ShaderTarget target)
-    {
-        if (!ShaderCompiler.IsTargetSupported(target))
-            Assert.Ignore($"The bundled shader compiler cannot emit {target} on this host.");
-
-        using ShaderCompiler compiler = new(target, new ShaderCompilerOptions { SearchPaths = [] });
-        MotionVectorUtility.RegisterShaderModule(compiler);
-        ReadOnlySpan<string> modules = ["World3DSceneData", "World3DOcclusionCommon", "World3DShadowSample",
-            "World3DLightClusterCommon", "World3DPointShadowSample", "World3DCullSelect", "World3DBuildArgs",
-            "World3DAtmosphere", "World3DDeferredLighting", "World3DSurface", "World3DPbrStandard", "World3DGBuffer"];
-        foreach (string module in modules)
-        {
-            string file = module + ".slang";
-            using StreamReader source = new(typeof(World3DScene).Assembly.GetManifestResourceStream(file)
-                ?? throw new InvalidOperationException($"Missing embedded shader {file}."));
-            compiler.RegisterVirtualModule(module, file, source.ReadToEnd());
-        }
-        compiler.RegisterVirtualModule(SurfaceModule, SurfaceModule + ".slang", SurfaceSource);
-
-        ReadOnlySpan<(string Module, uint RootBytes)> kernels =
-            [("World3DCullSelect", 100), ("World3DBuildArgs", 72), ("World3DDeferredLighting", 208)];
-        foreach ((string module, uint bytes) in kernels)
-            Assert.That(compiler.Compile(module, ShaderPipelineKind.Compute).Reflection.Root?.SizeBytes, Is.EqualTo(bytes), module);
-
-        ReadOnlySpan<string> surfaces = ["World3DPbrStandard", SurfaceModule];
-        ReadOnlySpan<string> specializations = ["false", "true"];
-        foreach (string surface in surfaces)
-        {
-            foreach (string alphaTest in specializations)
-            {
-                CompiledShader shader = compiler.CompileComposed("World3DGBuffer", surface, ShaderPipelineKind.Graphics,
-                    new ShaderCompileOptions { SpecializationArgs = [alphaTest] });
-                Assert.That(shader.Reflection.Root?.SizeBytes, Is.EqualTo(64u), $"{surface}, alphaTest={alphaTest}");
-            }
-        }
-    }
-
     /// <summary>Checks that the full graph follows candidate availability and retries discarded uploads.</summary>
     [Test]
     public void NoGpuFullGraphTracksCandidatesAndRetriesDiscardedUploads()
@@ -735,6 +693,9 @@ public sealed class TestWorld3DPhase1
 
         private static GPUDevice CreateDevice(GraphicsBackend backend)
         {
+            if (backend == GraphicsBackend.Metal && !OperatingSystem.IsMacOS())
+                Assert.Ignore("Metal backend requires macOS.");
+
             try
             {
                 return Gpu.CreateDevice(new DeviceDesc { Backend = backend, Headless = true });

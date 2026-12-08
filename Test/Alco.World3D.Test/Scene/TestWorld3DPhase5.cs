@@ -25,69 +25,78 @@ public sealed class TestWorld3DPhase5
     public void NoGpuExternalTextureOwnershipAndLeaseSafety()
     {
         using Phase5Harness harness = new(GraphicsBackend.NoGPU, assetsRoot: null);
-        using Phase5Harness foreignHarness = new(GraphicsBackend.NoGPU, assetsRoot: null);
-
-        World3DScene scene = harness.Scene;
-        using Texture external = harness.System.CreateTexture(new TextureDesc
+        GPUDevice foreignDevice = Gpu.CreateDevice(new DeviceDesc { Backend = GraphicsBackend.NoGPU, Headless = true });
+        RenderingSystem foreignSystem = new(foreignDevice, textureHeapByteCount: 64 * 1024,
+            bufferHeapByteCount: 64 * 1024, uploadStagingByteCount: 16 * 1024);
+        try
         {
-            Extent = new Extent3D(1, 1, 1),
-            Format = Format.Rgba8Unorm,
-            Usage = TextureUsage.Sampled | TextureUsage.TransferDestination,
-        });
-        using Texture foreign = foreignHarness.System.CreateTexture(new TextureDesc
-        {
-            Extent = new Extent3D(1, 1, 1),
-            Format = Format.Rgba8Unorm,
-            Usage = TextureUsage.Sampled | TextureUsage.TransferDestination,
-        });
-        using Texture depthTex = harness.System.CreateTexture(new TextureDesc
-        {
-            Extent = new Extent3D(4, 4, 1),
-            Format = Format.D32Float,
-            Usage = TextureUsage.DepthStencilAttachment | TextureUsage.Sampled,
-        });
-        Texture disposedTex = harness.System.CreateTexture(new TextureDesc
-        {
-            Extent = new Extent3D(1, 1, 1),
-            Format = Format.Rgba8Unorm,
-            Usage = TextureUsage.Sampled | TextureUsage.TransferDestination,
-        });
-        disposedTex.Dispose();
+            World3DScene scene = harness.Scene;
+            using Texture external = harness.System.CreateTexture(new TextureDesc
+            {
+                Extent = new Extent3D(1, 1, 1),
+                Format = Format.Rgba8Unorm,
+                Usage = TextureUsage.Sampled | TextureUsage.TransferDestination,
+            });
+            using Texture foreign = foreignSystem.CreateTexture(new TextureDesc
+            {
+                Extent = new Extent3D(1, 1, 1),
+                Format = Format.Rgba8Unorm,
+                Usage = TextureUsage.Sampled | TextureUsage.TransferDestination,
+            });
+            using Texture depthTex = harness.System.CreateTexture(new TextureDesc
+            {
+                Extent = new Extent3D(4, 4, 1),
+                Format = Format.D32Float,
+                Usage = TextureUsage.DepthStencilAttachment | TextureUsage.Sampled,
+            });
+            Texture disposedTex = harness.System.CreateTexture(new TextureDesc
+            {
+                Extent = new Extent3D(1, 1, 1),
+                Format = Format.Rgba8Unorm,
+                Usage = TextureUsage.Sampled | TextureUsage.TransferDestination,
+            });
+            disposedTex.Dispose();
 
-        Assert.Multiple(() =>
+            Assert.Multiple(() =>
+            {
+                Assert.That(harness.System.OwnsTexture(external), Is.True);
+                Assert.That(harness.System.OwnsTexture(foreign), Is.False);
+                Assert.That(harness.System.OwnsTexture(disposedTex), Is.False);
+                Assert.That(scene.TryRegisterExternalTexture(foreign, out _), Is.False);
+                Assert.That(scene.TryRegisterExternalTexture(depthTex, out _), Is.False);
+                Assert.That(scene.TryRegisterExternalTexture(disposedTex, out _), Is.False);
+            });
+
+            Assert.That(scene.TryRegisterExternalTexture(external, out WorldTextureHandle extHandle), Is.True);
+            Assert.That(scene.TryCreateTexture(new TextureDesc(), [255, 255, 255, 255], out WorldTextureHandle ownedHandle), Is.True);
+            Assert.That(scene.TryRegisterMaterial(new World3DMaterialDesc { BaseColorTexture = extHandle }, out WorldMaterialHandle matHandle), Is.True);
+
+            World3DSceneResourceStats midStats = scene.GetResourceStats();
+            Assert.Multiple(() =>
+            {
+                Assert.That(midStats.LiveTextures, Is.EqualTo(2));
+                Assert.That(midStats.OwnedTextures, Is.EqualTo(1));
+                Assert.That(midStats.ExternalTextures, Is.EqualTo(1));
+                Assert.That(scene.TryRemoveTexture(extHandle), Is.False, "Leased external texture cannot be removed.");
+            });
+
+            Assert.That(scene.TryRemoveMaterial(matHandle), Is.True);
+            // Submit a frame so the retired material releases its texture reference.
+            harness.SubmitFrame();
+            Assert.That(scene.TryRemoveTexture(extHandle), Is.True);
+            Assert.That(external.IsDisposed, Is.False, "World3DScene must never dispose caller-owned external textures.");
+
+            // Re-register to verify scene disposal leaves external textures untouched.
+            Assert.That(scene.TryRegisterExternalTexture(external, out _), Is.True);
+            harness.Scene.Dispose();
+            Assert.That(external.IsDisposed, Is.False, "World3DScene.Dispose must not dispose external textures.");
+            _ = ownedHandle;
+        }
+        finally
         {
-            Assert.That(harness.System.OwnsTexture(external), Is.True);
-            Assert.That(harness.System.OwnsTexture(foreign), Is.False);
-            Assert.That(harness.System.OwnsTexture(disposedTex), Is.False);
-            Assert.That(scene.TryRegisterExternalTexture(foreign, out _), Is.False);
-            Assert.That(scene.TryRegisterExternalTexture(depthTex, out _), Is.False);
-            Assert.That(scene.TryRegisterExternalTexture(disposedTex, out _), Is.False);
-        });
-
-        Assert.That(scene.TryRegisterExternalTexture(external, out WorldTextureHandle extHandle), Is.True);
-        Assert.That(scene.TryCreateTexture(new TextureDesc(), [255, 255, 255, 255], out WorldTextureHandle ownedHandle), Is.True);
-        Assert.That(scene.TryRegisterMaterial(new World3DMaterialDesc { BaseColorTexture = extHandle }, out WorldMaterialHandle matHandle), Is.True);
-
-        World3DSceneResourceStats midStats = scene.GetResourceStats();
-        Assert.Multiple(() =>
-        {
-            Assert.That(midStats.LiveTextures, Is.EqualTo(2));
-            Assert.That(midStats.OwnedTextures, Is.EqualTo(1));
-            Assert.That(midStats.ExternalTextures, Is.EqualTo(1));
-            Assert.That(scene.TryRemoveTexture(extHandle), Is.False, "Leased external texture cannot be removed.");
-        });
-
-        Assert.That(scene.TryRemoveMaterial(matHandle), Is.True);
-        // Submit a frame so the retired material releases its texture reference.
-        harness.SubmitFrame();
-        Assert.That(scene.TryRemoveTexture(extHandle), Is.True);
-        Assert.That(external.IsDisposed, Is.False, "World3DScene must never dispose caller-owned external textures.");
-
-        // Re-register to verify scene disposal leaves external textures untouched.
-        Assert.That(scene.TryRegisterExternalTexture(external, out _), Is.True);
-        harness.Scene.Dispose();
-        Assert.That(external.IsDisposed, Is.False, "World3DScene.Dispose must not dispose external textures.");
-        _ = ownedHandle;
+            foreignSystem.Dispose();
+            foreignDevice.Destroy();
+        }
     }
 
     /// <summary>

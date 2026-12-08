@@ -54,7 +54,7 @@ public sealed class TestPackage
         {
             var buf = new byte[data.Length];
             reader.ReadByEntry(entry!, buf);
-            Assert.That(buf, Is.EqualTo(data));
+            Assert.That(buf.AsSpan().SequenceEqual(data), Is.True);
         });
     }
 

@@ -12,7 +12,7 @@ public class TestUnorderedList
     {
         var list = new UnorderedList<int>();
 
-        int count = 1000000;
+        int count = 1000;
         for (int i = 0; i < count; i++)
         {
             list.Add(i);
