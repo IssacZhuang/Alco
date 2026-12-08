@@ -16,8 +16,11 @@ public sealed class EditorRegistry
         Documents = new DocumentRegistry(context);
         Menus = new MenuRegistry();
         Panels = new PanelRegistry();
+        Windows = new WindowRegistry();
+        Modes = new EditorModeRegistry();
         AssetTemplates = new AssetTemplateRegistry();
         MetaTypes = new MetaTypeRegistry();
+        AgentTools = new AgentToolRegistry();
     }
 
     /// <summary>The shared editor services (project, engine).</summary>
@@ -32,7 +35,13 @@ public sealed class EditorRegistry
     /// <summary>The main-menu-bar entries.</summary>
     public MenuRegistry Menus { get; }
 
-    /// <summary>The toggleable floating panels.</summary>
+    /// <summary>The dockable windows hosted by the tabbed workspace.</summary>
+    public WindowRegistry Windows { get; }
+
+    /// <summary>The top-level workspace modes shown as entry cards on the editor home screen.</summary>
+    public EditorModeRegistry Modes { get; }
+
+    /// <summary>The legacy floating panels, drawn outside the workspace.</summary>
     public PanelRegistry Panels { get; }
 
     /// <summary>The templates offered by the asset browser's "new asset" menu.</summary>
@@ -40,4 +49,7 @@ public sealed class EditorRegistry
 
     /// <summary>The meta sidecar types the hot reloader swallows.</summary>
     public MetaTypeRegistry MetaTypes { get; }
+
+    /// <summary>Always-on module-level agent tool instances exposed through the editor API.</summary>
+    public AgentToolRegistry AgentTools { get; }
 }

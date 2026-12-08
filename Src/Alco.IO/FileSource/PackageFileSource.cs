@@ -90,21 +90,26 @@ public sealed class PackageFileSource<TMeta> : AutoDisposable, IFileSource where
 
     private readonly PackageReader<TMeta> _reader;
 
+    /// <summary>Gets the name of this file source.</summary>
     public string Name { get; }
 
+    /// <summary>Gets the resolution priority; higher-priority sources override lower-priority ones.</summary>
     public int Priority => 0;
 
+    /// <summary>Gets all file names exposed by this source.</summary>
     public IEnumerable<string> AllFileNames => _reader.AllFileNames;
 
     /// <summary>
     /// Opens a package file from disk.
     /// </summary>
-    public PackageFileSource(string packagePath)
+    /// <param name="packagePath">Package file path</param>
+    /// <param name="encryptionKey">Master key for encrypted packages; ignored for plaintext packages</param>
+    public PackageFileSource(string packagePath, byte[]? encryptionKey = null)
     {
         Name = packagePath;
         try
         {
-            _reader = PackageReader<TMeta>.OpenFile(packagePath);
+            _reader = PackageReader<TMeta>.OpenFile(packagePath, encryptionKey);
         }
         catch (Exception ex)
         {
@@ -115,7 +120,10 @@ public sealed class PackageFileSource<TMeta> : AutoDisposable, IFileSource where
     /// <summary>
     /// Opens a package from a stream by buffering it into memory.
     /// </summary>
-    public PackageFileSource(Stream stream, string name = "unnamed_package_stream")
+    /// <param name="stream">Seekable read stream positioned at the package start</param>
+    /// <param name="name">Label used in diagnostics</param>
+    /// <param name="encryptionKey">Master key for encrypted packages; ignored for plaintext packages</param>
+    public PackageFileSource(Stream stream, string name = "unnamed_package_stream", byte[]? encryptionKey = null)
     {
         Name = name;
         try
@@ -123,7 +131,7 @@ public sealed class PackageFileSource<TMeta> : AutoDisposable, IFileSource where
             using var ms = new MemoryStream();
             stream.CopyTo(ms);
             byte[] bytes = ms.ToArray();
-            _reader = PackageReader<TMeta>.OpenMemory(bytes);
+            _reader = PackageReader<TMeta>.OpenMemory(bytes, encryptionKey);
         }
         catch (Exception ex)
         {
@@ -131,6 +139,11 @@ public sealed class PackageFileSource<TMeta> : AutoDisposable, IFileSource where
         }
     }
 
+    /// <summary>Tries to load a file's data from the package.</summary>
+    /// <param name="path">The package-relative file path.</param>
+    /// <param name="data">The loaded data when successful.</param>
+    /// <param name="failureReason">The reason for failure, when unsuccessful.</param>
+    /// <returns><see langword="true"/> when the data was loaded; otherwise, <see langword="false"/>.</returns>
     public bool TryGetData(string path, [NotNullWhen(true)] out SafeMemoryHandle data, [NotNullWhen(false)] out string? failureReason)
     {
         if (IsDisposed)
@@ -164,6 +177,11 @@ public sealed class PackageFileSource<TMeta> : AutoDisposable, IFileSource where
         }
     }
 
+    /// <summary>Tries to open a seekable read stream for a file in the package.</summary>
+    /// <param name="path">The package-relative file path.</param>
+    /// <param name="stream">The opened stream when successful; the caller owns it.</param>
+    /// <param name="failureReason">The reason for failure, when unsuccessful.</param>
+    /// <returns><see langword="true"/> when the stream was opened; otherwise, <see langword="false"/>.</returns>
     public bool TryGetStream(string path, [NotNullWhen(true)] out Stream? stream, [NotNullWhen(false)] out string? failureReason)
     {
         if (IsDisposed)

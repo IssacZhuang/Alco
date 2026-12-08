@@ -6,12 +6,8 @@ using Alco.AgentControlProtocol;
 namespace Alco.Editor;
 
 /// <summary>
-/// The editor's base agent tools, always available while the agent API runs:
-/// document open/close/save, project switching, asset listing and layout control.
-/// Frame screenshots and script execution come from the agent control host's built-in
-/// tools. Asset-type-specific tools are
-/// contributed by the open documents themselves (<see cref="AssetDocument.CreateAgentTools"/>).
-/// Tools run on the engine main thread unless marked otherwise.
+/// The editor's always-available agent tools for document open/close/save, project switching, asset listing and layout control.
+/// Asset-type-specific tools are contributed by the open documents themselves; tools run on the engine main thread unless marked otherwise.
 /// </summary>
 [AgentTools]
 public sealed class EditorBaseTools
@@ -28,6 +24,7 @@ public sealed class EditorBaseTools
         _editor = editor;
     }
 
+    /// <summary>Opens an asset document or activates its existing tab.</summary>
     [AgentFunction]
     [Description("Opens an asset as an editor document tab (or focuses it when already open). Unknown extensions open in a read-only info view. Referenced assets open read-only.")]
     public string OpenAsset(
@@ -49,6 +46,7 @@ public sealed class EditorBaseTools
             : $"opened {document.AssetPath} ({document.GetType().Name}{(document.IsReadOnly ? ", read-only" : string.Empty)})";
     }
 
+    /// <summary>Closes an asset document and discards its unsaved changes.</summary>
     [AgentFunction]
     [Description("Closes the editor document tab of an open asset. Unsaved changes are discarded.")]
     public string CloseAsset(
@@ -59,6 +57,7 @@ public sealed class EditorBaseTools
             : $"error: no open document for {path}";
     }
 
+    /// <summary>Saves an open asset when it belongs to the editable project.</summary>
     [AgentFunction]
     [Description("Saves the editor document of an open asset. Documents of referenced (read-only) assets cannot be saved.")]
     public string SaveAsset(
@@ -79,6 +78,7 @@ public sealed class EditorBaseTools
             : $"error: failed to save {path}";
     }
 
+    /// <summary>Lists matching assets and their ownership, excluding metadata sidecars.</summary>
     [AgentFunction]
     [Description("Lists the project's assets (sidecar .meta files excluded), each tagged as owned (editable) or referenced (read-only).")]
     public string ListAssets(
@@ -122,6 +122,7 @@ public sealed class EditorBaseTools
         return builder.ToString();
     }
 
+    /// <summary>Lists open documents and their unsaved and read-only states.</summary>
     [AgentFunction]
     [Description("Lists the currently open asset documents with their dirty and read-only state.")]
     public string ListOpenDocuments()
@@ -149,14 +150,66 @@ public sealed class EditorBaseTools
         return builder.ToString();
     }
 
+    /// <summary>Restores default window visibility, placement and region proportions.</summary>
     [AgentFunction]
-    [Description("Restores the editor's default panel split (asset browser left, documents right).")]
+    [Description("Restores the default workspace: collapsible Asset Browser on the left, Asset Document in the center, Inspector on the right. Reopens default windows and resets splitter sizes.")]
     public string ResetLayout()
     {
         _editor.RequestResetLayout();
         return "layout reset scheduled";
     }
 
+    /// <summary>Lists all registered top-level workspace modes and which one is active.</summary>
+    [AgentFunction]
+    [Description("Lists all registered workspace modes (e.g. Asset Editor, Weapon Attachment Editor, Weapon Stat Editor), marking the active mode or '(home)' when on the card launcher.")]
+    public string ListEditorModes()
+    {
+        var builder = new StringBuilder();
+        Extensibility.IEditorMode? active = _editor.ActiveMode;
+        builder.Append("active: ").Append(active?.Id ?? "(home)").Append('\n');
+        IReadOnlyList<Extensibility.IEditorMode> modes = _editor.Modes;
+        for (int i = 0; i < modes.Count; i++)
+        {
+            Extensibility.IEditorMode mode = modes[i];
+            builder.Append(ReferenceEquals(mode, active) ? "* " : "  ")
+                .Append(mode.Id)
+                .Append(" — ")
+                .Append(mode.Title);
+            if (mode.HasUnsavedChanges)
+            {
+                builder.Append(" (dirty)");
+            }
+            builder.Append('\n');
+        }
+        return builder.ToString();
+    }
+
+    /// <summary>Switches to a registered workspace mode by ID.</summary>
+    [AgentFunction]
+    [Description("Opens a registered workspace mode by its ID (see ListEditorModes). Preserves in-memory state of other modes.")]
+    public string OpenEditorMode(
+        [Description("Mode ID to activate, e.g. 'alco.asset-editor'.")] string modeId)
+    {
+        if (string.IsNullOrWhiteSpace(modeId))
+        {
+            return "error: modeId is empty.";
+        }
+
+        return _editor.TryEnterMode(modeId, out string error)
+            ? $"opened mode: {modeId}"
+            : $"error: {error}";
+    }
+
+    /// <summary>Returns the editor shell to the card-based home hub.</summary>
+    [AgentFunction]
+    [Description("Returns the editor shell to the card-based home launcher without discarding unsaved changes.")]
+    public string ReturnToHome()
+    {
+        _editor.ReturnToHome();
+        return "returned to home";
+    }
+
+    /// <summary>Switches projects when loading and unsaved-document checks succeed.</summary>
     [AgentFunction]
     [Description("Opens a different Alco project in the editor, replacing the currently open one: all open asset documents are closed, the project's asset roots are remounted, and ListAssets/GetProjectInfo afterwards reflect the new project.")]
     public string OpenProject(
@@ -172,6 +225,7 @@ public sealed class EditorBaseTools
             : $"error: {error}";
     }
 
+    /// <summary>Returns the current project's identity and asset mount configuration.</summary>
     [AgentFunction]
     [Description("Describes the open Alco project: name, directories, owned asset roots and referenced asset entries.")]
     public string GetProjectInfo()

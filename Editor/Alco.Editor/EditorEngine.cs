@@ -1,9 +1,9 @@
 using Alco.Editor.Extensibility;
 using Alco.Engine;
+using Alco.Effects;
 using Alco.Graphics;
 using Alco.ImGUI;
 using Alco.IO;
-using Alco.Effects;
 using Alco.Rendering;
 
 namespace Alco.Editor;
@@ -16,7 +16,7 @@ namespace Alco.Editor;
 /// </summary>
 public sealed class EditorEngine : GameEngine
 {
-    private readonly GPUCommandBuffer _commandBuffer;
+    private readonly RenderContext? _renderContext;
     private readonly EditorSystem _editorSystem;
 
     /// <summary>
@@ -46,17 +46,12 @@ public sealed class EditorEngine : GameEngine
             AddSystem(new EditorApiHost(this, _editorSystem, apiPort));
         }
 
-        _commandBuffer = GraphicsDevice.CreateCommandBuffer();
-
-        if (AssetSystem.TryLoadRaw(BuiltInAssetsPath.Font_Default, out SafeMemoryHandle data))
+        if (setting.HasGPU)
         {
-            var span = data.AsSpan();
-            ImGUIRenderer.Instance!.AddFontForLanguage(span, FontLanguage.Basic);
-            ImGUIRenderer.Instance!.AddFontForLanguage(span, FontLanguage.Chinese);
-            ImGUIRenderer.Instance!.AddFontForLanguage(span, FontLanguage.Japanese);
-            ImGUIRenderer.Instance!.AddFontForLanguage(span, FontLanguage.Korean);
-            ImGUIRenderer.Instance!.AddFontForLanguage(span, FontLanguage.Cyrillic);
+            _renderContext = new RenderContext(RenderingSystem);
         }
+
+        EditorHostUtility.LoadDefaultImGuiFonts(AssetSystem);
     }
 
     /// <summary>
@@ -74,7 +69,7 @@ public sealed class EditorEngine : GameEngine
 
         // Particle effect assets (.afx) open in the particle effect document; the
         // loader also serves games that load effects through the editor's asset system.
-        yield return new AssetLoaderParticleEffect(AssetSystem, RenderingSystem.ShaderSystem);
+        yield return new AssetLoaderParticleEffect(AssetSystem, RenderingSystem.Shaders);
     }
 
     protected override void OnUpdate(float delta)
@@ -84,18 +79,27 @@ public sealed class EditorEngine : GameEngine
             Stop();
         }
 
-        if (MainPresenter.FrameBuffer is { } frameBuffer)
-        {
-            _commandBuffer.Begin();
-            using (_commandBuffer.BeginRender(frameBuffer, ColorFloat.Black))
-            {
-            }
-            _commandBuffer.End();
-            GraphicsDevice.Submit(_commandBuffer);
-        }
+        EditorHostUtility.ClearMainPresenterFrame(_renderContext, MainPresenter);
 
         // ImGui content goes between ImGUISystem's frame begin and render: the game
         // update phase is exactly that window (systems update first).
         _editorSystem.DoUI(delta);
+    }
+
+    /// <inheritdoc />
+    public override void Dispose()
+    {
+        if (IsDisposed)
+        {
+            return;
+        }
+
+        if (_renderContext != null)
+        {
+            GraphicsDevice.WaitIdle();
+            _renderContext.Dispose();
+        }
+
+        base.Dispose();
     }
 }

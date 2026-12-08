@@ -3,30 +3,25 @@ using Alco.IO;
 namespace Alco.Editor;
 
 /// <summary>
-/// Opens a different <see cref="AlcoProject"/> in a running editor: the new project
-/// file is loaded and validated first (a failure leaves the current project
-/// untouched), then open documents are closed, the mounted asset sources are swapped,
-/// and the new project is published through <see cref="EditorContext.SetProject"/>.
-/// The opener also performs the initial mount of the project the editor starts with,
-/// so mounting and unmounting stay symmetric in one owner.
-/// <para/>
-/// Must be used from the engine main thread: it touches documents, the asset system
-/// and editor state.
+/// Opens a different <see cref="AlcoProject"/> in a running editor: loads and validates the new file before touching the current state, then closes documents, swaps the mounted asset sources and publishes the project.
+/// It also performs the initial mount of the startup project and must be used from the engine main thread.
 /// </summary>
 public sealed class ProjectOpener
 {
     private readonly EditorContext _context;
     private readonly DocumentManager _documents;
+    private readonly Func<bool, string?>? _prepareProjectSwitch;
     private readonly List<IFileSource> _mountedSources = new();
 
     /// <summary>
     /// Creates the opener and mounts the editor's initial project onto the asset
     /// system.
     /// </summary>
-    public ProjectOpener(EditorContext context, DocumentManager documents)
+    public ProjectOpener(EditorContext context, DocumentManager documents, Func<bool, string?>? prepareProjectSwitch = null)
     {
         _context = context;
         _documents = documents;
+        _prepareProjectSwitch = prepareProjectSwitch;
         _mountedSources.AddRange(ProjectAssetMount.Mount(context.Project, context.AssetSystem));
     }
 
@@ -55,6 +50,16 @@ public sealed class ProjectOpener
         {
             error = string.Empty;
             return true;
+        }
+
+        if (_prepareProjectSwitch != null)
+        {
+            string? modeError = _prepareProjectSwitch(discardUnsaved);
+            if (!string.IsNullOrEmpty(modeError))
+            {
+                error = modeError;
+                return false;
+            }
         }
 
         if (!_documents.CloseAll(discardUnsaved))

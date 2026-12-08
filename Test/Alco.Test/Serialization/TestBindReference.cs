@@ -5,29 +5,7 @@ using System.Collections.Generic;
 
 namespace Alco.Test;
 
-/// <summary>
-/// Tests for BindReference functionality in serialization to ensure that object references
-/// are properly handled during serialization, deserialization, and post-load phases.
-/// 
-/// The reference system works in three phases:
-/// 1. Save (Serialization): Objects implementing IReferenceable are assigned unique IDs and stored normally.
-///    BindReference stores the ID of referenced objects.
-/// 2. Load (Deserialization): Objects are recreated and registered in the reference context by their IDs.
-///    BindReference does nothing during this phase.
-/// 3. PostLoad: BindReference resolves the stored IDs to actual object instances from the reference context.
-/// 
-/// Key concepts tested:
-/// - Basic reference serialization/deserialization
-/// - Null reference handling
-/// - Shared references (multiple variables pointing to the same object)
-/// - Circular references (objects referencing each other)
-/// - Nested references (objects with child references)
-/// - Error handling for invalid reference IDs
-/// - Complex scenarios with multiple types of references
-/// - References with BindSerializable serialized objects
-/// - References with BindCollectionSerializable serialized collections
-/// - Mixed serialization methods with references
-/// </summary>
+/// <summary>Tests BindReference handling of object references through serialization and post-load resolution, including null, shared, circular, nested, collection, and error cases.</summary>
 public class TestBindReference
 {
     /// <summary>
@@ -92,6 +70,7 @@ public class TestBindReference
         }
     }
 
+    /// <summary>Tests that external references resolve to array items.</summary>
     [Test]
     public void TestExternalReferencesPointToArrayItems()
     {
@@ -102,8 +81,8 @@ public class TestBindReference
         container.RefItem1 = container.Items[0];
         container.RefItem2 = container.Items[2];
 
-        ReadOnlyMemory<byte> bytes = BinaryParser.Encode(container, null, new ReferenceContext());
-        var result = BinaryParser.Decode<ExternalRefsToArrayItemsContainer>(bytes, null, new ReferenceContext());
+        ReadOnlyMemory<byte> bytes = PackedBinarySerializer.Encode(container, refCtx: new ReferenceContext());
+        var result = PackedBinarySerializer.Decode<ExternalRefsToArrayItemsContainer>(bytes, refCtx: new ReferenceContext());
 
         Assert.That(result.Items.Count, Is.EqualTo(3));
         Assert.That(result.Items[0].Name, Is.EqualTo("I0"));
@@ -116,6 +95,7 @@ public class TestBindReference
         Assert.That(ReferenceEquals(result.Items[2], result.RefItem2), Is.True);
     }
 
+    /// <summary>Tests that external references to items beyond the deserialized array length stay unresolved.</summary>
     [Test]
     public void TestExternalReferencesWithSizeMismatch()
     {
@@ -126,8 +106,8 @@ public class TestBindReference
         container.RefItem1 = container.Items[0];
         container.RefItem2 = container.Items[2];
 
-        ReadOnlyMemory<byte> bytes = BinaryParser.Encode(container, null, new ReferenceContext());
-        var result = BinaryParser.Decode<ExternalRefsToArrayItemsContainer>(bytes, static (SerializeReadNode _) => new ExternalRefsToArrayItemsContainer(2), null, new ReferenceContext());
+        ReadOnlyMemory<byte> bytes = PackedBinarySerializer.Encode(container, refCtx: new ReferenceContext());
+        var result = PackedBinarySerializer.Decode<ExternalRefsToArrayItemsContainer>(bytes, static (SerializeReadNode _) => new ExternalRefsToArrayItemsContainer(2), refCtx: new ReferenceContext());
 
         Assert.That(result.Items.Count, Is.EqualTo(2));
         Assert.That(result.Items[0].Name, Is.EqualTo("A"));
@@ -154,6 +134,7 @@ public class TestBindReference
         }
     }
 
+    /// <summary>Tests that array items holding external references resolve them after deserialization.</summary>
     [Test]
     public void TestArrayItemsHoldingExternalReferences()
     {
@@ -174,8 +155,8 @@ public class TestBindReference
         container.DirectRef = t2;
 
         // Act
-        ReadOnlyMemory<byte> bytes = BinaryParser.Encode(container, null, new ReferenceContext());
-        var result = BinaryParser.Decode<ArrayWithExternalRefsContainer>(bytes, null, new ReferenceContext());
+        ReadOnlyMemory<byte> bytes = PackedBinarySerializer.Encode(container, refCtx: new ReferenceContext());
+        var result = PackedBinarySerializer.Decode<ArrayWithExternalRefsContainer>(bytes, refCtx: new ReferenceContext());
 
         // Assert
         Assert.That(result.TargetObjects.Count, Is.EqualTo(2));
@@ -196,11 +177,7 @@ public class TestBindReference
         Assert.That(ReferenceEquals(targets[1], result.DirectRef), Is.True);
     }
 
-    /// <summary>
-    /// Container object that holds multiple references to test various scenarios.
-    /// The key insight is that objects must first be serialized normally (to register them in the reference context)
-    /// before they can be referenced by BindReference.
-    /// </summary>
+    /// <summary>Container with objects and references that must be serialized before they are referenced.</summary>
     private class ReferenceContainer : ISerializable
     {
         public string ContainerName = "";
@@ -231,11 +208,7 @@ public class TestBindReference
         }
     }
 
-    /// <summary>
-    /// Test object that creates circular references.
-    /// For circular references to work, we need to first serialize the object normally,
-    /// then handle the circular reference in a second pass.
-    /// </summary>
+    /// <summary>Container that serializes two objects forming a circular reference.</summary>
     private class CircularReferenceContainer : ISerializable
     {
         public CircularReferenceObject? ObjectA;
@@ -283,6 +256,7 @@ public class TestBindReference
         }
     }
 
+    /// <summary>Tests reference round-tripping and registration for IDs above UInt32 range.</summary>
     [Test]
     public void TestBasicReferenceSerializationAndDeserialization()
     {
@@ -300,13 +274,16 @@ public class TestBindReference
             FirstReference = referencedObject  // Reference to the same object
         };
 
-        // Act - Serialize using BinaryParser
-        ReadOnlyMemory<byte> serializedData = BinaryParser.Encode(container, null, new ReferenceContext());
+        const ulong id = 0x1_0000_002AUL;
+        var saveContext = new ReferenceContext();
+        saveContext.SetReference(id, referencedObject);
+        var loadContext = new ReferenceContext();
 
-        // Deserialize using BinaryParser
-        var deserializedContainer = BinaryParser.Decode<ReferenceContainer>(serializedData, null, new ReferenceContext());
+        ReadOnlyMemory<byte> serializedData = PackedBinarySerializer.Encode(container, refCtx: saveContext);
+        var deserializedContainer = PackedBinarySerializer.Decode<ReferenceContainer>(serializedData, refCtx: loadContext);
 
-        // Assert
+        Assert.That(loadContext.TryGetReference(id, out object? registered), Is.True);
+        Assert.That(registered, Is.SameAs(deserializedContainer.OriginalObject));
         Assert.That(deserializedContainer.ContainerName, Is.EqualTo("Test Container"));
         Assert.That(deserializedContainer.OriginalObject, Is.Not.Null);
         Assert.That(deserializedContainer.FirstReference, Is.Not.Null);
@@ -320,6 +297,7 @@ public class TestBindReference
         Assert.That(deserializedContainer.SharedReference, Is.Null);
     }
 
+    /// <summary>Tests that null references remain null after a round trip.</summary>
     [Test]
     public void TestNullReferenceHandling()
     {
@@ -334,11 +312,11 @@ public class TestBindReference
             SharedReference = null
         };
 
-        // Act - Serialize using BinaryParser
-        ReadOnlyMemory<byte> serializedData = BinaryParser.Encode(container, null, new ReferenceContext());
+        // Act - Serialize using PackedBinarySerializer
+        ReadOnlyMemory<byte> serializedData = PackedBinarySerializer.Encode(container, refCtx: new ReferenceContext());
 
-        // Deserialize using BinaryParser
-        var deserializedContainer = BinaryParser.Decode<ReferenceContainer>(serializedData, null, new ReferenceContext());
+        // Deserialize using PackedBinarySerializer
+        var deserializedContainer = PackedBinarySerializer.Decode<ReferenceContainer>(serializedData, refCtx: new ReferenceContext());
 
         // Assert - All references should remain null
         Assert.That(deserializedContainer.ContainerName, Is.EqualTo("Test Container"));
@@ -349,6 +327,7 @@ public class TestBindReference
         Assert.That(deserializedContainer.SharedReference, Is.Null);
     }
 
+    /// <summary>Tests that multiple references to one object share the deserialized instance.</summary>
     [Test]
     public void TestSharedReferencesSameObject()
     {
@@ -367,11 +346,11 @@ public class TestBindReference
             SharedReference = sharedObject // Same object instance
         };
 
-        // Act - Serialize using BinaryParser
-        ReadOnlyMemory<byte> serializedData = BinaryParser.Encode(container, null, new ReferenceContext());
+        // Act - Serialize using PackedBinarySerializer
+        ReadOnlyMemory<byte> serializedData = PackedBinarySerializer.Encode(container, refCtx: new ReferenceContext());
 
-        // Deserialize using BinaryParser
-        var deserializedContainer = BinaryParser.Decode<ReferenceContainer>(serializedData, null, new ReferenceContext());
+        // Deserialize using PackedBinarySerializer
+        var deserializedContainer = PackedBinarySerializer.Decode<ReferenceContainer>(serializedData, refCtx: new ReferenceContext());
 
         // Assert - All references should point to the same deserialized object
         Assert.That(deserializedContainer.ContainerName, Is.EqualTo("Shared Reference Test"));
@@ -389,6 +368,7 @@ public class TestBindReference
         Assert.That(deserializedContainer.OriginalObject.Value, Is.EqualTo(100));
     }
 
+    /// <summary>Tests that circular references are preserved.</summary>
     [Test]
     public void TestCircularReferences()
     {
@@ -406,11 +386,11 @@ public class TestBindReference
             ObjectB = objectB
         };
 
-        // Act - Serialize using BinaryParser
-        ReadOnlyMemory<byte> serializedData = BinaryParser.Encode(container, null, new ReferenceContext());
+        // Act - Serialize using PackedBinarySerializer
+        ReadOnlyMemory<byte> serializedData = PackedBinarySerializer.Encode(container, refCtx: new ReferenceContext());
 
-        // Deserialize using BinaryParser
-        var deserializedContainer = BinaryParser.Decode<CircularReferenceContainer>(serializedData, null, new ReferenceContext());
+        // Deserialize using PackedBinarySerializer
+        var deserializedContainer = PackedBinarySerializer.Decode<CircularReferenceContainer>(serializedData, refCtx: new ReferenceContext());
 
         // Assert - Circular references should be preserved
         Assert.That(deserializedContainer.ObjectA, Is.Not.Null);
@@ -425,6 +405,7 @@ public class TestBindReference
         Assert.That(ReferenceEquals(deserializedContainer.ObjectB, deserializedContainer.ObjectA.Partner), Is.True);
     }
 
+    /// <summary>Tests that nested child references are preserved.</summary>
     [Test]
     public void TestNestedReferences()
     {
@@ -450,11 +431,11 @@ public class TestBindReference
             FirstReference = parentObject
         };
 
-        // Act - Serialize using BinaryParser
-        ReadOnlyMemory<byte> serializedData = BinaryParser.Encode(container, null, new ReferenceContext());
+        // Act - Serialize using PackedBinarySerializer
+        ReadOnlyMemory<byte> serializedData = PackedBinarySerializer.Encode(container, refCtx: new ReferenceContext());
 
-        // Deserialize using BinaryParser
-        var deserializedContainer = BinaryParser.Decode<ReferenceContainer>(serializedData, null, new ReferenceContext());
+        // Deserialize using PackedBinarySerializer
+        var deserializedContainer = PackedBinarySerializer.Decode<ReferenceContainer>(serializedData, refCtx: new ReferenceContext());
 
         // Assert - Nested references should be preserved
         Assert.That(deserializedContainer.ContainerName, Is.EqualTo("Nested Reference Test"));
@@ -474,42 +455,53 @@ public class TestBindReference
         Assert.That(ReferenceEquals(deserializedContainer.SecondObject, deserializedContainer.FirstReference.ChildReference), Is.True);
     }
 
+    /// <summary>Tests that invalid reference IDs are reported and leave the references null.</summary>
     [Test]
     public void TestReferenceErrorHandling()
     {
-        // Arrange - Create a manually corrupted reference scenario
+        const ulong firstId = 0x1_0000_03E7UL;
+        const ulong secondId = 0x2_0000_0378UL;
+        const ulong sharedId = ulong.MaxValue;
+        byte[] bytes = PackedBinarySerializer.Encode(new UnresolvedReferences(firstId, secondId, sharedId));
         var errorCollector = new ErrorCollector();
-        var referenceContext = new ReferenceContext();
-        
-        // Create a binary table with invalid reference IDs
-        var table = new BinaryTable();
-        table.Add("containerName", "Error Test");
-        table.Add("firstReference", (uint)999); // Invalid reference ID
-        table.Add("secondReference", (uint)888); // Another invalid reference ID
-        table.Add("sharedReference", (uint)777); // Yet another invalid reference ID
-        
-        // Act - Try to deserialize with the corrupted data
-        var container = new ReferenceContainer();
-        var readNode = new BinarySerializeReadNode(referenceContext, table, errorCollector.OnError);
-        container.OnSerialize(readNode, SerializeMode.Load);
-        
-        // Post-load phase where references are resolved
-        var postLoadNode = new BinaryPostLoadSerializeNode(referenceContext, table, errorCollector.OnError);
-        container.OnSerialize(postLoadNode, SerializeMode.PostLoad);
+        var context = new ReferenceContext();
+        Assert.That(PackedBinaryReadNode.TryOpen(bytes, out PackedBinaryReadNode? readNode, context, errorCollector.OnError), Is.True);
 
-        // Assert - Errors should be collected for each invalid reference
-        Assert.That(errorCollector.Errors.Count, Is.EqualTo(3));
-        Assert.That(errorCollector.Errors[0], Does.Contain("Failed to resolve reference 'firstReference': 999"));
-        Assert.That(errorCollector.Errors[1], Does.Contain("Failed to resolve reference 'secondReference': 888"));
-        Assert.That(errorCollector.Errors[2], Does.Contain("Failed to resolve reference 'sharedReference': 777"));
-        
-        // All references should remain null
+        var node = readNode!;
+        Assert.That(node.GetValue<ulong>("firstReference"), Is.EqualTo(firstId));
+        var container = new ReferenceContainer();
+        container.OnSerialize(node, SerializeMode.Load);
+        Assert.That(errorCollector.Errors, Is.Empty);
+        container.OnSerialize(node.CreatePostLoadNode(), SerializeMode.PostLoad);
+
+        Assert.That(errorCollector.Errors, Has.Count.EqualTo(3));
+        Assert.That(errorCollector.Errors[0], Does.Contain($"reference 'firstReference': {firstId}"));
+        Assert.That(errorCollector.Errors[1], Does.Contain($"reference 'secondReference': {secondId}"));
+        Assert.That(errorCollector.Errors[2], Does.Contain($"reference 'sharedReference': {sharedId}"));
         Assert.That(container.FirstReference, Is.Null);
         Assert.That(container.SecondReference, Is.Null);
         Assert.That(container.SharedReference, Is.Null);
-        Assert.That(container.ContainerName, Is.EqualTo("Error Test")); // Other fields should still work
+        Assert.That(container.ContainerName, Is.EqualTo("Error Test"));
     }
 
+    private sealed class UnresolvedReferences(ulong firstId, ulong secondId, ulong sharedId) : ISerializable
+    {
+        /// <inheritdoc/>
+        public void OnSerialize(SerializeNode node, SerializeMode mode)
+        {
+            if (node is not SerializeWriteNode writer)
+            {
+                return;
+            }
+
+            writer.SetString("containerName", "Error Test");
+            writer.SetValue("firstReference", firstId);
+            writer.SetValue("secondReference", secondId);
+            writer.SetValue("sharedReference", sharedId);
+        }
+    }
+
+    /// <summary>Tests a complex scenario with multiple shared and nested references.</summary>
     [Test]
     public void TestComplexReferenceScenario()
     {
@@ -545,11 +537,11 @@ public class TestBindReference
         complexContainer.Derived1Reference = derivedObject1;
         complexContainer.Derived2Reference = derivedObject2;
 
-        // Act - Serialize using BinaryParser
-        ReadOnlyMemory<byte> serializedData = BinaryParser.Encode(complexContainer, null, new ReferenceContext());
+        // Act - Serialize using PackedBinarySerializer
+        ReadOnlyMemory<byte> serializedData = PackedBinarySerializer.Encode(complexContainer, refCtx: new ReferenceContext());
 
-        // Deserialize using BinaryParser
-        var deserializedContainer = BinaryParser.Decode<ComplexReferenceContainer>(serializedData, null, new ReferenceContext());
+        // Deserialize using PackedBinarySerializer
+        var deserializedContainer = PackedBinarySerializer.Decode<ComplexReferenceContainer>(serializedData, refCtx: new ReferenceContext());
 
         // Assert - All references should be correctly preserved and shared
         Assert.That(deserializedContainer.ContainerName, Is.EqualTo("Complex Reference Test"));
@@ -617,6 +609,7 @@ public class TestBindReference
         }
     }
 
+    /// <summary>Tests that objects serialized with BindSerializable can be referenced.</summary>
     [Test]
     public void TestBindSerializableWithReferences()
     {
@@ -634,11 +627,11 @@ public class TestBindReference
             ObjectReference = referencedObject  // Reference to the same object
         };
 
-        // Act - Serialize using BinaryParser
-        ReadOnlyMemory<byte> serializedData = BinaryParser.Encode(container, null, new ReferenceContext());
+        // Act - Serialize using PackedBinarySerializer
+        ReadOnlyMemory<byte> serializedData = PackedBinarySerializer.Encode(container, refCtx: new ReferenceContext());
 
-        // Deserialize using BinaryParser
-        var deserializedContainer = BinaryParser.Decode<BindSerializableContainer>(serializedData, null, new ReferenceContext());
+        // Deserialize using PackedBinarySerializer
+        var deserializedContainer = PackedBinarySerializer.Decode<BindSerializableContainer>(serializedData, refCtx: new ReferenceContext());
 
         // Assert - Reference should point to the same object instance
         Assert.That(deserializedContainer.ContainerName, Is.EqualTo("BindSerializable Test"));
@@ -651,6 +644,7 @@ public class TestBindReference
         Assert.That(ReferenceEquals(deserializedContainer.SerializedObject, deserializedContainer.ObjectReference), Is.True);
     }
 
+    /// <summary>Tests that collection objects serialized with BindCollectionSerializable can be referenced.</summary>
     [Test]
     public void TestBindCollectionSerializableWithReferences()
     {
@@ -668,11 +662,11 @@ public class TestBindReference
             ThirdObjectRef = object3    // Reference to third object in collection
         };
 
-        // Act - Serialize using BinaryParser
-        ReadOnlyMemory<byte> serializedData = BinaryParser.Encode(container, null, new ReferenceContext());
+        // Act - Serialize using PackedBinarySerializer
+        ReadOnlyMemory<byte> serializedData = PackedBinarySerializer.Encode(container, refCtx: new ReferenceContext());
 
-        // Deserialize using BinaryParser
-        var deserializedContainer = BinaryParser.Decode<CollectionSerializableContainer>(serializedData, null, new ReferenceContext());
+        // Deserialize using PackedBinarySerializer
+        var deserializedContainer = PackedBinarySerializer.Decode<CollectionSerializableContainer>(serializedData, refCtx: new ReferenceContext());
 
         // Assert - References should point to the same object instances in the collection
         Assert.That(deserializedContainer.ContainerName, Is.EqualTo("Collection Serializable Test"));
@@ -694,6 +688,7 @@ public class TestBindReference
         Assert.That(ReferenceEquals(collectionArray[2], deserializedContainer.ThirdObjectRef), Is.True);
     }
 
+    /// <summary>Tests reference resolution across mixed serialization methods.</summary>
     [Test]
     public void TestMixedSerializationMethodsWithReferences()
     {
@@ -715,11 +710,11 @@ public class TestBindReference
             Collection2Ref = collectionObject2
         };
 
-        // Act - Serialize using BinaryParser
-        ReadOnlyMemory<byte> serializedData = BinaryParser.Encode(container, null, new ReferenceContext());
+        // Act - Serialize using PackedBinarySerializer
+        ReadOnlyMemory<byte> serializedData = PackedBinarySerializer.Encode(container, refCtx: new ReferenceContext());
 
-        // Deserialize using BinaryParser
-        var deserializedContainer = BinaryParser.Decode<MixedSerializationContainer>(serializedData, null, new ReferenceContext());
+        // Deserialize using PackedBinarySerializer
+        var deserializedContainer = PackedBinarySerializer.Decode<MixedSerializationContainer>(serializedData, refCtx: new ReferenceContext());
 
         // Assert - All references should point to their respective objects
         Assert.That(deserializedContainer.ContainerName, Is.EqualTo("Mixed Serialization Test"));
@@ -852,6 +847,7 @@ public class TestBindReference
         }
     }
 
+    /// <summary>Tests that collection objects referencing external and intra-collection objects resolve correctly.</summary>
     [Test]
     public void TestCollectionObjectsWithReferences()
     {
@@ -900,11 +896,11 @@ public class TestBindReference
             DirectCollectionRef = collectionObject2  // Direct reference to one of the collection objects
         };
 
-        // Act - Serialize using BinaryParser
-        ReadOnlyMemory<byte> serializedData = BinaryParser.Encode(container, null, new ReferenceContext());
+        // Act - Serialize using PackedBinarySerializer
+        ReadOnlyMemory<byte> serializedData = PackedBinarySerializer.Encode(container, refCtx: new ReferenceContext());
 
-        // Deserialize using BinaryParser  
-        var deserializedContainer = BinaryParser.Decode<CollectionObjectsWithReferencesContainer>(serializedData, null, new ReferenceContext());
+        // Deserialize using PackedBinarySerializer
+        var deserializedContainer = PackedBinarySerializer.Decode<CollectionObjectsWithReferencesContainer>(serializedData, refCtx: new ReferenceContext());
 
         // Assert - All references should be correctly preserved
         Assert.That(deserializedContainer.ContainerName, Is.EqualTo("Collection Objects With References Test"));

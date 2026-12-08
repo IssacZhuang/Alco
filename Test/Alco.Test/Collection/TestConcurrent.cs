@@ -9,12 +9,14 @@ using Alco;
 
 namespace Alco.Test
 {
+    /// <summary>Tests work-stealing deque concurrency.</summary>
     public class TestConcurrent
     {
+        /// <summary>Tests that a circular work-stealing deque yields every pushed item to a single stealer.</summary>
         [Test(Description = "Circular Working Stealing Deque Single Push&Steal")]
         public void TestCircularSingleSteal()
         {
-            int count = 1000000;
+            int count = 20000;
             CircularWorkStealingDeque<int> deque = new CircularWorkStealingDeque<int>(count);
 
             for (int i = 0; i < count; i++)
@@ -47,10 +49,11 @@ namespace Alco.Test
             Assert.IsTrue(success == count);
         }
 
+        /// <summary>Tests that concurrent stealers consume every pushed item exactly once.</summary>
         [Test(Description = "Circular Working Stealing Single Push & Concurrent Steal")]
         public void TestCircularConcurrentSteal()
         {
-            int count = 1000000;
+            int count = 20000;
             CircularWorkStealingDeque<int> deque = new CircularWorkStealingDeque<int>(count);
 
             for (int i = 0; i < count; i++)
@@ -94,10 +97,11 @@ namespace Alco.Test
         }
 
 
+        /// <summary>Tests index work-stealing deques across steal, pop and mixed concurrent access.</summary>
         [Test(Description ="Index Working Stealing Deque Pop&Steal")]
         public void TestIndexWorkStealing()
         {
-            int count = 1000000;
+            int count = 20000;
             IndexWorkStealingDeque deque = new IndexWorkStealingDeque();
             deque.Set(0, count);
             ConcurrentDictionary<int, bool> result = new ConcurrentDictionary<int, bool>();

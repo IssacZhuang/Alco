@@ -1,18 +1,18 @@
-
-using System.Numerics;
-using Alco.Rendering;
+using Alco.Graphics;
 
 namespace Alco.GUI;
 
+/// <summary>
+/// A UI node that uses its texture as a stencil mask for its subtree.
+/// </summary>
 public class UIMask : UINode, IUIMask
 {
     /// <summary>
-    /// The texture of the sprite. The white quad will be rendered if it is null.
+    /// The mask GPU texture; a white quad is used when it is null.
     /// </summary>
-    /// <value></value>
-    public Texture2D? Texture { get; set; } = null;
+    public Texture? Texture { get; set; } = null;
 
-    Texture2D? IUIMask.MaskTexture => Texture;
+    Texture? IUIMask.MaskTexture => Texture;
 
     Transform2D IUIMask.MaskTransform => RenderTransform;
 

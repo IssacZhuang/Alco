@@ -1,4 +1,6 @@
+using System.Collections.Concurrent;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Alco.Graphics;
 using Alco.Rendering;
@@ -6,68 +8,24 @@ using Alco.Rendering;
 namespace Alco.Effects;
 
 /// <summary>
-/// Renders any number of 3D trail ribbons GPU-resident — the 3D counterpart of
-/// <see cref="GpuTrailSystem2D"/>: the CPU appends one point record per emission
-/// into the trail's ring slice of the shared point buffer, and the vertex stage
-/// handles validity, aging and the camera-facing quad expansion (module
-/// AlcoRendering_Trails3D). CPU work covers newly emitted points and bounded
-/// trail-slot scans for lifecycle, uploads and material batching; live points
-/// require no per-frame CPU simulation.
-/// <br/>Camera-facing expansion: a point bakes the head's travel direction as its
-/// tangent (not a ribbon normal like the 2D system); the vertex stage derives the
-/// across-ribbon axis per vertex from the tangent and the view direction off the
-/// <see cref="CameraPosition"/> record, so the ribbon stays a camera-facing strip
-/// free to wander through 3D space.
-/// <br/>Materials: the trail's <see cref="TrailEffect3D.Material"/> asset composes
-/// with the trail pass template (<see cref="RenderModule"/>, GpuTrail3D) through a
-/// <see cref="MaterialCompiler"/> the system owns — the asset's surface module
-/// (implementing ITrailSurface, module AlcoRendering_TrailSurface) shapes the
-/// look, the system compiles, caches per (asset, blend, depth), applies the pass
-/// state (premultiplied blend, depth-read, cull-none) and binds the shared buffers
-/// (the camera block and the trailPoints/trailParams/trailGlobals resources the
-/// template declares) — the same template-plus-surface design as the particle
-/// system's group materials. A null material selects the engine's default surface.
-/// <br/>Capacity model: one shared point buffer (sliced per trail in powers of two,
-/// clamped to 32..1024 points) plus one parameter record per trail slot, both fixed
-/// at construction — <see cref="TryCreateInstance"/> returns false when either is
-/// exhausted instead of growing, so the worst-case GPU cost is bounded by the budget.
-/// <br/>Draw batching: per frame (in <see cref="Render"/>) the live visible trails
-/// are bucketed by material, one <see cref="IndexedIndirectData"/> record per trail
-/// (firstInstance = trail slot, vertexOffset = sliceOffset * 4) is written
-/// contiguously per material, and every material draws with a single
-/// <see cref="RenderPassScope.MultiDrawIndexedIndirect(in Mesh, in GraphicsMaterial, GraphicsBuffer, uint, uint, in int)"/>
-/// — draw calls scale with the material count, not the trail count. Dead trails
-/// drop out of the plan entirely; dead segments collapse in the vertex stage.
-/// <br/>Threading: main-thread contract — creation, emission, <see cref="Update"/>
-/// and <see cref="Render"/> are all driven by the owning game on the main thread,
-/// like <see cref="DynamicMeshRenderer"/>.
+/// Renders camera-facing 3D trail ribbons GPU-resident using segment instancing and vertex pulling over <see cref="Alco.Graphics"/>.
+/// Instance lifecycle, point emission, and clock updates are thread-safe while GPU staging transfers and rendering execute lock-free on the hot path.
 /// </summary>
 public sealed class GpuTrailSystem3D : AutoDisposable
 {
     /// <summary>The module name of the built-in 3D trail render pass template.</summary>
     public const string RenderModule = "GpuTrail3D";
 
-    /// <summary>
-    /// The module name of the default 3D trail surface (the color gradient with a soft
-    /// across-ribbon edge), composed with the render pass template for trails whose
-    /// material names no surface module of its own.
-    /// </summary>
+    /// <summary>The module name of the default 3D trail surface.</summary>
     public const string DefaultSurface = "TrailSurfaceDefault";
 
     /// <summary>One trail point record (GPU twin of TrailPoint3D in AlcoRendering_Trails3D, 32 bytes).</summary>
     [StructLayout(LayoutKind.Sequential, Pack = 4)]
     internal struct TrailPoint3D
     {
-        /// <summary>The world position.</summary>
         public Vector3 Position;
-
-        /// <summary>The renderer clock value at emission (seconds).</summary>
         public float EmitTime;
-
-        /// <summary>The head's unit travel direction at the point.</summary>
         public Vector3 Tangent;
-
-        /// <summary>The arc length in world units.</summary>
         public float U;
     }
 
@@ -75,56 +33,41 @@ public sealed class GpuTrailSystem3D : AutoDisposable
     [StructLayout(LayoutKind.Sequential, Pack = 4)]
     internal struct TrailParams3D
     {
-        /// <summary>x: life (s), y: width0, z: width1, w: opacity.</summary>
         public Vector4 Envelope;
-
-        /// <summary>The ribbon color of a freshly emitted point.</summary>
         public Vector4 Color0;
-
-        /// <summary>The ribbon color of a fully aged point.</summary>
         public Vector4 Color1;
-
-        /// <summary>The material-defined custom data of <see cref="TrailEffect3D.UserData"/>.</summary>
         public Vector4 UserData;
-
-        /// <summary>The slice's absolute first point slot in the shared buffer.</summary>
         public uint SliceOffset;
-
-        /// <summary>The slice's capacity in points (power of two).</summary>
         public uint Capacity;
-
-        /// <summary>The ring write cursor (the next slice-local slot to write).</summary>
         public uint Cursor;
-
-        /// <summary>The total written point count, monotonic (the live window is min(Written, Capacity)).</summary>
         public uint Written;
-
-        /// <summary>x: random seed, y: fadeIn (life fraction), z: fadeOut (life fraction).</summary>
         public Vector4 Misc;
     }
 
-    /// <summary>
-    /// The renderer's per-frame globals (the trailGlobals uniform block): the trail
-    /// clock plus the world position of the camera the trails render for — the
-    /// camera-facing expansion derives a view direction per ribbon point from it.
-    /// </summary>
-    [StructLayout(LayoutKind.Sequential, Pack = 4)]
-    internal struct TrailGlobals3D
+    /// <summary>One segment instance record (GPU twin of TrailSegment in AlcoRendering_Trails2D, 8 bytes).</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct TrailSegment
     {
-        /// <summary>The world position of the rendering camera (leads so the clock packs into its tail padding).</summary>
-        public Vector3 CameraPosition;
+        public uint TrailSlot;
+        public uint Segment;
+    }
 
-        /// <summary>The renderer clock in seconds; point age is time - emitTime.</summary>
+    [StructLayout(LayoutKind.Sequential, Pack = 4)]
+    private struct TrailPassData3D
+    {
+        public Matrix4x4 ViewProjection;
+        public GPUBufferView TrailPoints;
+        public GPUBufferView TrailParams;
+        public GPUBufferView Segments;
+        public Vector3 CameraPosition;
         public float Time;
     }
 
-    /// <summary>The per-slot CPU state of one trail: lifecycle, ring bookkeeping and the emission cursor.</summary>
     private struct TrailState
     {
         public TrailEffectInstance3D? Instance;
-        public GraphicsMaterial? Material;
-
-        /// <summary>Slot generation: bumped on recycle so a stale instance object turns inert.</summary>
+        public CachedMaterial? CachedMat;
+        public DepthStencilState? DepthOverride;
         public uint Generation;
 
         public uint SliceOffset;
@@ -136,8 +79,6 @@ public sealed class GpuTrailSystem3D : AutoDisposable
         public Vector3 LastDirection;
         public float Spacing;
         public float Life;
-
-        /// <summary>The clock value of the newest point (the fade-out deadline once emission stopped).</summary>
         public float LastPointTime;
 
         public bool Emitting;
@@ -146,101 +87,112 @@ public sealed class GpuTrailSystem3D : AutoDisposable
         public bool PointsDirty;
         public uint PointDirtyMin;
         public uint PointDirtyMax;
+
+        public bool InFlightPointsDirty;
+        public uint InFlightPointDirtyMin;
+        public uint InFlightPointDirtyMax;
     }
 
-    /// <summary>One material-homogeneous run of the per-frame draw plan.</summary>
-    private readonly record struct DrawBatch(GraphicsMaterial Material, uint First, uint Count);
-
-    /// <summary>A contiguous free range in the shared point buffer.</summary>
+    private sealed record CachedMaterial(Material Material, RootField<TrailPassData3D> PassField);
+    private readonly record struct DrawBatch(Material Material, RootField<TrailPassData3D> PassField, DepthStencilState DepthStencil, uint FirstSegment, uint SegmentCount);
     private readonly record struct PointRange(uint Offset, uint Count);
+    private readonly record struct StagedCopy(ulong SrcOffset, Alco.Graphics.Buffer Dst, ulong DstOffset, ulong Bytes);
 
-    // The graphics state structs expose object-based equality. Compare their
-    // values directly so cache hits do not box them on the creation path.
-    private sealed class MaterialKeyComparer : IEqualityComparer<(MaterialAsset Asset, BlendState Blend, DepthStencilState Depth)>
+    private sealed class MaterialKeyComparer : IEqualityComparer<(MaterialAsset Asset, BlendState Blend)>
     {
-        /// <inheritdoc />
-        public bool Equals(
-            (MaterialAsset Asset, BlendState Blend, DepthStencilState Depth) x,
-            (MaterialAsset Asset, BlendState Blend, DepthStencilState Depth) y)
-        {
-            return ReferenceEquals(x.Asset, y.Asset) && x.Blend == y.Blend && x.Depth == y.Depth
-                && x.Depth.StencilReadMask == y.Depth.StencilReadMask
-                && x.Depth.StencilWriteMask == y.Depth.StencilWriteMask;
-        }
+        public bool Equals((MaterialAsset Asset, BlendState Blend) x, (MaterialAsset Asset, BlendState Blend) y)
+            => ReferenceEquals(x.Asset, y.Asset) && x.Blend == y.Blend;
 
-        /// <inheritdoc />
-        public int GetHashCode((MaterialAsset Asset, BlendState Blend, DepthStencilState Depth) key)
-        {
-            return HashCode.Combine(key.Asset, key.Blend, key.Depth);
-        }
+        public int GetHashCode((MaterialAsset Asset, BlendState Blend) key)
+            => HashCode.Combine(RuntimeHelpers.GetHashCode(key.Asset), key.Blend);
     }
 
-    /// <summary>The smallest trail slice, in points.</summary>
-    private const uint MinSlicePoints = 32;
+    private sealed class BatchKeyComparer : IEqualityComparer<(Material Material, DepthStencilState Depth)>
+    {
+        public bool Equals((Material Material, DepthStencilState Depth) x, (Material Material, DepthStencilState Depth) y)
+            => ReferenceEquals(x.Material, y.Material) && x.Depth == y.Depth;
 
-    /// <summary>The largest trail slice, in points (sizes the static index pattern).</summary>
+        public int GetHashCode((Material Material, DepthStencilState Depth) key)
+            => HashCode.Combine(RuntimeHelpers.GetHashCode(key.Material), key.Depth);
+    }
+
+    private const uint MinSlicePoints = 32;
     private const uint MaxSlicePoints = 1024;
 
-    /// <summary>The indirect record stride in bytes (see <see cref="IndexedIndirectData"/>).</summary>
-    private const uint DrawArgsStride = 20;
-
     private readonly RenderingSystem _rendering;
-    private readonly MaterialCompiler _materialCompiler;
-    private readonly ShaderLibrary _renderTemplate;
-    private readonly GraphicsArrayBuffer<TrailPoint3D> _points;
-    private readonly GraphicsArrayBuffer<TrailParams3D> _params;
-    private readonly GraphicsValueBuffer<TrailGlobals3D> _globals;
-    private readonly GraphicsBuffer _drawArgs;
-    private readonly IndexedIndirectData[] _drawArgsData;
-    private readonly PrimitiveMesh _indexMesh;
+    private readonly ShaderSystem _shaders;
+    private readonly string _renderTemplateModule;
+    private readonly Alco.Graphics.Buffer _gpuPoints;
+    private readonly Alco.Graphics.Buffer _gpuParams;
+    private readonly TrailPoint3D[] _cpuPoints;
+    private readonly TrailParams3D[] _cpuParams;
+    private readonly TransientBufferPool _stagingPool;
+    private readonly TransientBufferPool _segmentPool;
     private readonly TrailState[] _states;
     private readonly Stack<int> _freeSlots;
-    // Sorted by offset; adjacent ranges merge on release. There can be at most
-    // one more free range than live trails, so the list never needs to grow.
     private readonly List<PointRange> _freeSlices;
-    // The compiled materials of the (asset, blend, depth) pairs the trails named so
-    // far: one compile per pair, shared by every trail of the pair.
-    private readonly Dictionary<(MaterialAsset Asset, BlendState Blend, DepthStencilState Depth), GraphicsMaterial> _materials = new(new MaterialKeyComparer());
+    private readonly ConcurrentDictionary<(MaterialAsset Asset, BlendState Blend), CachedMaterial> _materials = new(new MaterialKeyComparer());
     private readonly MaterialAsset _defaultAsset = new() { Name = "trails3d-default" };
-    private GraphicsValueBuffer<Matrix4x4>? _camera;
-    private Vector3 _cameraPosition;
-    // The per-frame draw plan (rebuilt in Render): trails bucketed by material in
-    // first-seen order, flattened into the draw-args records plus one batch per material.
-    private readonly Dictionary<GraphicsMaterial, List<int>> _drawBuckets = [];
-    private readonly List<GraphicsMaterial> _drawMaterials = [];
+    private readonly Lock _stateLock = new();
+
+    private readonly Dictionary<(Material Material, DepthStencilState Depth), List<int>> _drawBuckets = new(new BatchKeyComparer());
+    private readonly List<(Material Material, DepthStencilState Depth)> _drawBucketKeys = [];
     private readonly List<DrawBatch> _drawBatches = [];
+    private readonly List<TrailSegment> _segments = [];
+    private readonly List<int> _inFlightPointSlots = [];
+    private readonly List<StagedCopy> _stagedCopies = [];
+    private Alco.Graphics.Buffer? _activeSegmentBuffer;
+    private RenderContext? _preparedContext;
+    private ulong _preparedFrameId;
+    private ulong _preparedDiscardVersion;
+    private DepthStencilState _depthStencilState = DepthStencilState.ReadReverseZ;
+    private bool _defaultDepthWrite = DepthStencilState.ReadReverseZ.DepthWrite;
     private float _time;
+    private float _renderTime;
     private uint _paramsDirtyMin = uint.MaxValue;
     private uint _paramsDirtyMax;
+    private uint _inFlightParamsDirtyMin = uint.MaxValue;
+    private uint _inFlightParamsDirtyMax;
+    private bool _hasUnconfirmedUpload;
+    private int _depthWriteOverrideCount;
+    private int _defaultDepthTrailCount;
 
-    /// <summary>
-    /// Creates the system with its fixed budgets and the trail pass template. Both
-    /// buffers are preallocated and never grow, so the steady state performs no
-    /// per-frame GC allocations and the worst-case GPU cost is bounded by the budgets.
-    /// </summary>
-    /// <param name="rendering">The rendering system.</param>
-    /// <param name="pointCapacity">The shared point buffer size in points (all trails combined).</param>
-    /// <param name="trailSlots">The maximum number of simultaneously-live trails.</param>
-    /// <param name="renderTemplate">
-    /// The pass-template library trail surfaces compose with; null uses the built-in
-    /// <see cref="RenderModule"/>. A custom template must keep the built-in pass's
-    /// vertex stage and resource contract.
-    /// </param>
-    public GpuTrailSystem3D(RenderingSystem rendering, int pointCapacity = 65536, int trailSlots = 1024, ShaderLibrary? renderTemplate = null)
+    /// <summary>Creates a 3D trail system using <paramref name="rendering"/>'s default <see cref="RenderingSystem.Shaders"/>.</summary>
+    public GpuTrailSystem3D(
+        RenderingSystem rendering,
+        int pointCapacity = 65536,
+        int trailSlots = 1024,
+        string? renderTemplate = null)
+        : this(rendering, (rendering ?? throw new ArgumentNullException(nameof(rendering))).Shaders, pointCapacity, trailSlots, renderTemplate)
+    {
+    }
+
+    /// <summary>Creates a 3D trail system using an explicit <see cref="ShaderSystem"/> for custom surfaces.</summary>
+    public unsafe GpuTrailSystem3D(
+        RenderingSystem rendering,
+        ShaderSystem shaders,
+        int pointCapacity = 65536,
+        int trailSlots = 1024,
+        string? renderTemplate = null)
     {
         ArgumentNullException.ThrowIfNull(rendering);
+        ArgumentNullException.ThrowIfNull(shaders);
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(pointCapacity, 0);
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(trailSlots, 0);
 
         _rendering = rendering;
-        ShaderSystem shaderSystem = rendering.ShaderSystem;
-        _materialCompiler = new MaterialCompiler(rendering, shaderSystem.GetLibrary(DefaultSurface));
-        _renderTemplate = renderTemplate ?? shaderSystem.GetLibrary(RenderModule);
-        _points = rendering.CreateGraphicsArrayBuffer<TrailPoint3D>(pointCapacity, "trails3d_points");
-        _params = rendering.CreateGraphicsArrayBuffer<TrailParams3D>(trailSlots, "trails3d_params");
-        _globals = rendering.CreateGraphicsValueBuffer(new TrailGlobals3D(), "trails3d_globals");
-        _drawArgs = rendering.CreateGraphicsBuffer((uint)(trailSlots * DrawArgsStride), "trails3d_draw_args");
-        _drawArgsData = new IndexedIndirectData[trailSlots];
+        _shaders = shaders;
+        _renderTemplateModule = string.IsNullOrWhiteSpace(renderTemplate) ? RenderModule : renderTemplate.Trim();
+
+        AlcoEffectsShaders.EnsureBuiltInModulesLoaded(shaders);
+
+        _cpuPoints = new TrailPoint3D[pointCapacity];
+        _cpuParams = new TrailParams3D[trailSlots];
+        _gpuPoints = rendering.CreateBuffer((ulong)pointCapacity * (ulong)sizeof(TrailPoint3D));
+        _gpuParams = rendering.CreateBuffer((ulong)trailSlots * (ulong)sizeof(TrailParams3D));
+        _stagingPool = new TransientBufferPool(rendering);
+        _segmentPool = new TransientBufferPool(rendering);
+
         _states = new TrailState[trailSlots];
         _freeSlots = new Stack<int>(trailSlots);
         _freeSlices = new List<PointRange>(Math.Min(trailSlots, pointCapacity / (int)MinSlicePoints) + 1)
@@ -248,80 +200,78 @@ public sealed class GpuTrailSystem3D : AutoDisposable
             new(0, (uint)pointCapacity),
         };
         for (int i = trailSlots - 1; i >= 0; i--)
-        {
             _freeSlots.Push(i);
-        }
-
-        // The static index pattern every trail draws with: quad-strip segments of 4
-        // vertices and 6 indices, segment k covering vertices 4k..4k+3. A trail's
-        // vertexOffset identifies its slice; the shader maps logical segment k
-        // to consecutive ring points starting at the oldest written point.
-        var indices = new uint[(MaxSlicePoints - 1) * 6];
-        for (uint k = 0; k < MaxSlicePoints - 1; k++)
-        {
-            uint v = k * 4;
-            uint i = k * 6;
-            indices[i] = v;
-            indices[i + 1] = v + 1;
-            indices[i + 2] = v + 2;
-            indices[i + 3] = v + 1;
-            indices[i + 4] = v + 3;
-            indices[i + 5] = v + 2;
-        }
-        // The vertex stage fetches by builtin ids only, so the vertex buffer is a
-        // never-read placeholder the mesh contract requires.
-        _indexMesh = rendering.CreatePrimitiveMesh<uint>([0u], indices, "trails3d_index_mesh");
     }
 
-    /// <summary>
-    /// The 3D camera the trails render with; bound to every compiled material.
-    /// Accepts any view-projection matrix buffer (a <see cref="CameraPerspectiveBuffer"/>,
-    /// or the shared <see cref="RenderingSystem.MainCameraViewProjectionBuffer"/> to
-    /// track whatever camera is currently rendering). The compile path's factory
-    /// already binds the main camera buffer, so this only needs setting to override
-    /// it — materials compiled afterwards bind it at creation. The camera-facing
-    /// expansion additionally needs the camera's world position — see
-    /// <see cref="CameraPosition"/>.
-    /// </summary>
-    public GraphicsValueBuffer<Matrix4x4>? Camera
+    /// <summary>Default depth state applied to trails without an explicit <see cref="TrailEffect3D.Depth"/> override.</summary>
+    public DepthStencilState DepthStencilState
     {
-        get => _camera;
+        get
+        {
+            using Lock.Scope _ = _stateLock.EnterScope();
+            return _depthStencilState;
+        }
         set
         {
-            _camera = value;
-            if (value != null)
-            {
-                foreach (GraphicsMaterial material in _materials.Values)
-                {
-                    material.SetBuffer(ShaderResourceId.Camera, value);
-                }
-            }
+            using Lock.Scope _ = _stateLock.EnterScope();
+            _depthStencilState = value;
+            Volatile.Write(ref _defaultDepthWrite, value.DepthWrite);
         }
     }
 
-    /// <summary>
-    /// The world position of the camera the trails render for: the vertex stage
-    /// derives each ribbon point's view direction from it to face the strip to the
-    /// camera. Written into the trail globals at <see cref="Render"/>, so it tracks
-    /// the camera when assigned per frame; the default (the world origin) leaves
-    /// ribbons near the origin with a degenerate view direction.
-    /// </summary>
-    public Vector3 CameraPosition
+    internal int PlannedBatchCount => _drawBatches.Count;
+    internal int PlannedSegmentCount => _segments.Count;
+    internal bool HasDepthWritingEffects =>
+        Volatile.Read(ref _depthWriteOverrideCount) > 0
+        || (Volatile.Read(ref _defaultDepthTrailCount) > 0 && Volatile.Read(ref _defaultDepthWrite));
+    internal ReadOnlySpan<TrailPoint3D> PointsSpan => _cpuPoints;
+    internal ReadOnlySpan<TrailParams3D> ParamsSpan => _cpuParams;
+    internal ReadOnlySpan<TrailSegment> SegmentsSpan => CollectionsMarshal.AsSpan(_segments);
+
+    /// <summary>Removes cached compiled materials that are no longer referenced by any live trail instance.</summary>
+    public void TrimUnusedCaches()
     {
-        get => _cameraPosition;
-        set => _cameraPosition = value;
+        ObjectDisposedException.ThrowIf(IsDisposed, this);
+        if (_materials.IsEmpty)
+            return;
+
+        HashSet<Material> inUse = [];
+        using (_stateLock.EnterScope())
+        {
+            if (IsDisposed)
+                return;
+            for (int i = 0; i < _states.Length; i++)
+            {
+                if (_states[i].Instance != null && _states[i].CachedMat != null)
+                    inUse.Add(_states[i].CachedMat!.Material);
+            }
+        }
+
+        List<(MaterialAsset Asset, BlendState Blend)>? deadKeys = null;
+        foreach (KeyValuePair<(MaterialAsset Asset, BlendState Blend), CachedMaterial> kv in _materials)
+        {
+            if (!inUse.Contains(kv.Value.Material))
+            {
+                deadKeys ??= [];
+                deadKeys.Add(kv.Key);
+            }
+        }
+
+        if (deadKeys != null)
+        {
+            for (int i = 0; i < deadKeys.Count; i++)
+                _materials.TryRemove(deadKeys[i], out _);
+        }
     }
 
-    /// <summary>
-    /// Creates a trail that starts emitting immediately, anchored at
-    /// <paramref name="position"/> (the first <see cref="TrailEffectInstance3D.ExtendTo"/>
-    /// walks from the anchor, so emission covers the anchor even when the head has
-    /// already moved). Threading: main thread.
-    /// </summary>
-    /// <param name="effect">The trail description (snapshotted at creation).</param>
-    /// <param name="position">The world position of the trail head at creation.</param>
-    /// <param name="instance">The new instance, when creation succeeded.</param>
-    /// <returns>False when the trail-slot or point budget is exhausted; the caller decides the eviction policy.</returns>
+    internal void SetSeed(int slot, float seed)
+    {
+        using Lock.Scope _ = _stateLock.EnterScope();
+        _cpuParams[slot].Misc.X = seed;
+        MarkParamsDirty(slot);
+    }
+
+    /// <summary>Creates a trail that starts emitting immediately, anchored at <paramref name="position"/>.</summary>
     public bool TryCreateInstance(TrailEffect3D effect, Vector3 position, out TrailEffectInstance3D instance)
     {
         instance = null!;
@@ -330,18 +280,18 @@ public sealed class GpuTrailSystem3D : AutoDisposable
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(effect.Life, 0f);
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(effect.Spacing, 0f);
 
-        // Compile before allocating: a material that fails to compose must not leak
-        // the slot or slice (the compile throws with no allocation to roll back).
-        GraphicsMaterial material = GetOrCreateMaterial(effect);
+        CachedMaterial cachedMat = GetOrCreateMaterial(effect);
 
+        using Lock.Scope _ = _stateLock.EnterScope();
+        ObjectDisposedException.ThrowIf(IsDisposed, this);
         if (_freeSlots.Count == 0 || !TryAllocateSlice(effect.ExpectedPoints, out uint sliceOffset, out uint sliceCapacity))
-        {
             return false;
-        }
-        int slot = _freeSlots.Pop();
 
+        int slot = _freeSlots.Pop();
         ref TrailState state = ref _states[slot];
-        state.Material = material;
+        state.CachedMat = cachedMat;
+        state.DepthOverride = effect.Depth;
+        TrackDepthTrailAdded(effect.Depth);
         state.SliceOffset = sliceOffset;
         state.Capacity = sliceCapacity;
         state.Cursor = 0;
@@ -355,8 +305,9 @@ public sealed class GpuTrailSystem3D : AutoDisposable
         state.Emitting = true;
         state.Visible = true;
         state.PointsDirty = false;
+        state.InFlightPointsDirty = false;
 
-        _params[slot] = new TrailParams3D
+        _cpuParams[slot] = new TrailParams3D
         {
             Envelope = new Vector4(effect.Life, effect.Width0, effect.Width1, effect.Opacity),
             Color0 = effect.Color0.value,
@@ -376,112 +327,294 @@ public sealed class GpuTrailSystem3D : AutoDisposable
         return true;
     }
 
-    /// <summary>
-    /// Advances the renderer clock and recycles the trails whose points have all
-    /// outlived their age budget after emission stopped. Point uploads and the draw
-    /// plan are not flushed here but in <see cref="Render"/>, so emissions between
-    /// the two (the game's update phase) land in the same frame.
-    /// </summary>
-    /// <param name="delta">The elapsed time in seconds since the last update.</param>
+    /// <summary>Advances the renderer clock and recycles trails whose points have all expired.</summary>
     public void Update(float delta)
     {
+        using Lock.Scope _ = _stateLock.EnterScope();
         ObjectDisposedException.ThrowIf(IsDisposed, this);
         _time += delta;
         for (int slot = 0; slot < _states.Length; slot++)
         {
             ref TrailState state = ref _states[slot];
             if (state.Instance == null || state.Emitting || _time - state.LastPointTime <= state.Life)
-            {
                 continue;
-            }
             RecycleSlot(slot, ref state);
         }
     }
 
     /// <summary>
-    /// Writes the per-frame globals (the trail clock and <see cref="CameraPosition"/>),
-    /// flushes the dirty point/parameter ranges, rebuilds the draw plan and records
-    /// the batched indirect draws into the current pass: one multi-draw per material.
-    /// Call from the scene content of the scene pass — the same entry shape as
-    /// <see cref="GpuTrailSystem2D.Render"/> — not available while recording a
-    /// render bundle (multi-draw indirect).
+    /// Uploads dirty point/parameter ranges and segment instances onto <paramref name="context"/> outside any render pass.
+    /// Must be called each frame before <see cref="Render(RenderContext, RenderContext.RenderScope, ICamera)"/>.
     /// </summary>
-    /// <param name="pass">The render pass scope of the scene pass.</param>
-    public void Render(RenderPassScope pass)
+    public unsafe void PrepareRender(RenderContext context)
     {
-        ArgumentNullException.ThrowIfNull(pass);
+        ArgumentNullException.ThrowIfNull(context);
         ObjectDisposedException.ThrowIf(IsDisposed, this);
 
-        _globals.UpdateBuffer(new TrailGlobals3D { Time = _time, CameraPosition = _cameraPosition });
-        FlushUploads();
-        BuildDrawPlan();
-        if (_drawBatches.Count == 0)
+        Alco.Graphics.Buffer? staging = null;
+        _stagedCopies.Clear();
+
+        using (_stateLock.EnterScope())
+        {
+            ObjectDisposedException.ThrowIf(IsDisposed, this);
+            ReconcileFrame(context);
+
+            bool hasDirtyParams = _paramsDirtyMax >= _paramsDirtyMin;
+            ulong paramElemSize = (ulong)sizeof(TrailParams3D);
+            ulong pointElemSize = (ulong)sizeof(TrailPoint3D);
+            ulong totalStagingBytes = 0;
+
+            if (hasDirtyParams)
+            {
+                uint pCount = _paramsDirtyMax - _paramsDirtyMin + 1;
+                totalStagingBytes += (ulong)pCount * paramElemSize;
+            }
+
+            for (int slot = 0; slot < _states.Length; slot++)
+            {
+                ref TrailState state = ref _states[slot];
+                if (!state.PointsDirty)
+                    continue;
+                uint count = state.PointDirtyMax - state.PointDirtyMin + 1;
+                totalStagingBytes += (ulong)count * pointElemSize;
+            }
+
+            if (totalStagingBytes > 0)
+            {
+                staging = _stagingPool.Acquire(context, totalStagingBytes);
+                ulong writeOffset = 0;
+
+                if (hasDirtyParams)
+                {
+                    uint pMin = _paramsDirtyMin;
+                    uint pMax = _paramsDirtyMax;
+                    uint pCount = pMax - pMin + 1;
+                    ulong byteSize = (ulong)pCount * paramElemSize;
+                    staging.SetData(_cpuParams.AsSpan((int)pMin, (int)pCount), writeOffset);
+                    _stagedCopies.Add(new StagedCopy(writeOffset, _gpuParams, (ulong)pMin * paramElemSize, byteSize));
+                    writeOffset += byteSize;
+                    _inFlightParamsDirtyMin = Math.Min(_inFlightParamsDirtyMin, pMin);
+                    _inFlightParamsDirtyMax = Math.Max(_inFlightParamsDirtyMax, pMax);
+                    _paramsDirtyMin = uint.MaxValue;
+                    _paramsDirtyMax = 0;
+                    _hasUnconfirmedUpload = true;
+                }
+
+                for (int slot = 0; slot < _states.Length; slot++)
+                {
+                    ref TrailState state = ref _states[slot];
+                    if (!state.PointsDirty)
+                        continue;
+                    state.PointsDirty = false;
+                    uint dMin = state.PointDirtyMin;
+                    uint dMax = state.PointDirtyMax;
+                    uint first = state.SliceOffset + dMin;
+                    uint count = dMax - dMin + 1;
+                    ulong byteSize = (ulong)count * pointElemSize;
+                    staging.SetData(_cpuPoints.AsSpan((int)first, (int)count), writeOffset);
+                    _stagedCopies.Add(new StagedCopy(writeOffset, _gpuPoints, (ulong)first * pointElemSize, byteSize));
+                    writeOffset += byteSize;
+                    if (state.InFlightPointsDirty)
+                    {
+                        state.InFlightPointDirtyMin = Math.Min(state.InFlightPointDirtyMin, dMin);
+                        state.InFlightPointDirtyMax = Math.Max(state.InFlightPointDirtyMax, dMax);
+                    }
+                    else
+                    {
+                        state.InFlightPointsDirty = true;
+                        state.InFlightPointDirtyMin = dMin;
+                        state.InFlightPointDirtyMax = dMax;
+                        _inFlightPointSlots.Add(slot);
+                    }
+                    _hasUnconfirmedUpload = true;
+                }
+            }
+
+            BuildDrawPlan();
+            _renderTime = _time;
+        }
+
+        bool copied = _stagedCopies.Count > 0 && staging != null;
+        if (copied)
+        {
+            context.Barrier(Stage.Vertex, Access.ShaderRead, Stage.Transfer, Access.TransferWrite);
+            for (int i = 0; i < _stagedCopies.Count; i++)
+            {
+                StagedCopy copy = _stagedCopies[i];
+                context.CopyBuffer(
+                    staging!.Slice(copy.SrcOffset, copy.Bytes),
+                    copy.Dst.Slice(copy.DstOffset, copy.Bytes));
+            }
+            _stagedCopies.Clear();
+        }
+
+        if (_segments.Count > 0)
+        {
+            _activeSegmentBuffer = _segmentPool.Acquire(context, (ulong)_segments.Count * (ulong)sizeof(TrailSegment));
+            _activeSegmentBuffer.SetData(CollectionsMarshal.AsSpan(_segments));
+        }
+        else
+        {
+            _activeSegmentBuffer = null;
+        }
+
+        if (copied)
+        {
+            context.Barrier(Stage.Transfer, Access.TransferWrite, Stage.Vertex, Access.ShaderRead);
+        }
+
+        _preparedContext = context;
+        _preparedFrameId = context.CurrentFrameId;
+        _preparedDiscardVersion = context.DiscardVersion;
+    }
+
+    private void ReconcileFrame(RenderContext context)
+    {
+        if (!_hasUnconfirmedUpload)
+            return;
+
+        if (_preparedContext != null && _preparedContext.DiscardVersion != _preparedDiscardVersion)
+        {
+            if (_inFlightParamsDirtyMax >= _inFlightParamsDirtyMin)
+            {
+                _paramsDirtyMin = Math.Min(_paramsDirtyMin, _inFlightParamsDirtyMin);
+                _paramsDirtyMax = Math.Max(_paramsDirtyMax, _inFlightParamsDirtyMax);
+            }
+
+            for (int i = 0; i < _inFlightPointSlots.Count; i++)
+            {
+                int slot = _inFlightPointSlots[i];
+                ref TrailState state = ref _states[slot];
+                if (!state.InFlightPointsDirty)
+                    continue;
+                state.InFlightPointsDirty = false;
+                if (state.PointsDirty)
+                {
+                    state.PointDirtyMin = Math.Min(state.PointDirtyMin, state.InFlightPointDirtyMin);
+                    state.PointDirtyMax = Math.Max(state.PointDirtyMax, state.InFlightPointDirtyMax);
+                }
+                else
+                {
+                    state.PointsDirty = true;
+                    state.PointDirtyMin = state.InFlightPointDirtyMin;
+                    state.PointDirtyMax = state.InFlightPointDirtyMax;
+                }
+            }
+        }
+        else if (!ReferenceEquals(_preparedContext, context) || _preparedFrameId != context.CurrentFrameId)
+        {
+            for (int i = 0; i < _inFlightPointSlots.Count; i++)
+                _states[_inFlightPointSlots[i]].InFlightPointsDirty = false;
+        }
+        else
         {
             return;
         }
-        int drawArgCount = 0;
-        foreach (DrawBatch batch in _drawBatches)
+
+        _inFlightPointSlots.Clear();
+        _inFlightParamsDirtyMin = uint.MaxValue;
+        _inFlightParamsDirtyMax = 0;
+        _hasUnconfirmedUpload = false;
+    }
+
+    /// <summary>Records batched camera-facing segment draws extracting view-projection and eye position from <paramref name="camera"/>.</summary>
+    public void Render(RenderContext context, RenderContext.RenderScope render, ICamera camera)
+    {
+        ArgumentNullException.ThrowIfNull(camera);
+        Vector3 eyePos;
+        if (camera is CameraPerspective perspective)
         {
-            drawArgCount += (int)batch.Count;
+            eyePos = perspective.Transform.Position;
         }
-        _drawArgs.UpdateBuffer(_drawArgsData.AsSpan(0, drawArgCount), 0);
-        foreach (DrawBatch batch in _drawBatches)
+        else
         {
-            pass.MultiDrawIndexedIndirect(_indexMesh, batch.Material, _drawArgs, batch.First * DrawArgsStride, batch.Count);
+            Matrix4x4 view = camera.ViewMatrix;
+            Matrix4x4.Invert(view, out Matrix4x4 invView);
+            eyePos = invView.Translation;
+        }
+        Render(context, render, camera.ViewProjectionMatrix, eyePos);
+    }
+
+    /// <summary>Records batched camera-facing segment draws using explicit view-projection and camera position.</summary>
+    public unsafe void Render(RenderContext context, RenderContext.RenderScope render, in Matrix4x4 viewProjection, Vector3 cameraPosition)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ObjectDisposedException.ThrowIf(IsDisposed, this);
+
+        if (_drawBatches.Count == 0)
+            return;
+
+        if (!ReferenceEquals(_preparedContext, context)
+            || _preparedFrameId != context.CurrentFrameId
+            || _preparedDiscardVersion != context.DiscardVersion
+            || _activeSegmentBuffer == null)
+        {
+            throw new InvalidOperationException("GpuTrailSystem3D.PrepareRender(context) must be called outside any pass before Render() each frame.");
+        }
+
+        GPUBufferView pointsView = _gpuPoints.View;
+        GPUBufferView paramsView = _gpuParams.View;
+        GPUBufferView segmentsBaseView = _activeSegmentBuffer.View;
+
+        for (int i = 0; i < _drawBatches.Count; i++)
+        {
+            DrawBatch batch = _drawBatches[i];
+            var passData = new TrailPassData3D
+            {
+                ViewProjection = viewProjection,
+                TrailPoints = pointsView,
+                TrailParams = paramsView,
+                Segments = segmentsBaseView.OffsetBy(batch.FirstSegment * (uint)sizeof(TrailSegment)),
+                CameraPosition = cameraPosition,
+                Time = _renderTime,
+            };
+
+            render.Draw(batch.Material, batch.PassField, in passData, batch.DepthStencil, vertexCount: 6u, instanceCount: batch.SegmentCount);
         }
     }
 
-    /// <summary>Whether the trail of the given slot identity still emits.</summary>
     internal bool GetEmitting(int slot, uint generation)
     {
+        using Lock.Scope _ = _stateLock.EnterScope();
         return !IsDisposed && IsValid(slot, generation) && _states[slot].Emitting;
     }
 
-    /// <summary>Whether the trail of the given slot identity still emits or has live points.</summary>
     internal bool GetAlive(int slot, uint generation)
     {
+        using Lock.Scope _ = _stateLock.EnterScope();
         if (IsDisposed || !IsValid(slot, generation))
-        {
             return false;
-        }
         ref TrailState state = ref _states[slot];
         return state.Emitting || _time - state.LastPointTime <= state.Life;
     }
 
-    /// <summary>Whether the trail of the given slot identity draws.</summary>
     internal bool GetVisible(int slot, uint generation)
     {
+        using Lock.Scope _ = _stateLock.EnterScope();
         return !IsDisposed && IsValid(slot, generation) && _states[slot].Visible;
     }
 
-    /// <summary>Shows or hides the trail of the given slot identity (a culling hook).</summary>
     internal void SetVisible(int slot, uint generation, bool visible)
     {
-        if (IsDisposed || !IsValid(slot, generation))
-        {
-            return;
-        }
-        _states[slot].Visible = visible;
+        using Lock.Scope _ = _stateLock.EnterScope();
+        if (!IsDisposed && IsValid(slot, generation))
+            _states[slot].Visible = visible;
     }
 
-    /// <summary>The <see cref="TrailEffectInstance3D.ExtendTo"/> implementation (slot identity already resolved).</summary>
     internal void ExtendTo(int slot, uint generation, Vector3 position)
     {
+        using Lock.Scope _ = _stateLock.EnterScope();
         if (IsDisposed || !IsValid(slot, generation))
-        {
             return;
-        }
         ref TrailState state = ref _states[slot];
         if (!state.Emitting)
-        {
             return;
-        }
+
         Vector3 segment = position - state.LastEmitPosition;
         float length = segment.Length();
         if (length < state.Spacing)
-        {
             return;
-        }
+
         Vector3 direction = segment / length;
         state.LastDirection = direction;
         Vector3 cursor = state.LastEmitPosition;
@@ -491,19 +624,17 @@ public sealed class GpuTrailSystem3D : AutoDisposable
             cursor += direction * state.Spacing;
             remaining -= state.Spacing;
             state.Distance += state.Spacing;
-            WritePoint(ref state, slot, cursor, direction, state.Distance);
+            WritePoint(ref state, cursor, direction, state.Distance);
         }
         state.LastEmitPosition = cursor;
         SyncParams(slot, ref state);
     }
 
-    /// <summary>The <see cref="TrailEffectInstance3D.Finish"/> implementation: the final segment lands only when it is ahead of the emitted path.</summary>
     internal void Finish(int slot, uint generation, Vector3 position)
     {
+        using Lock.Scope _ = _stateLock.EnterScope();
         if (IsDisposed || !IsValid(slot, generation))
-        {
             return;
-        }
         ref TrailState state = ref _states[slot];
         Vector3 segment = position - state.LastEmitPosition;
         float length = segment.Length();
@@ -519,12 +650,12 @@ public sealed class GpuTrailSystem3D : AutoDisposable
                     cursor += direction * state.Spacing;
                     remaining -= state.Spacing;
                     state.Distance += state.Spacing;
-                    WritePoint(ref state, slot, cursor, direction, state.Distance);
+                    WritePoint(ref state, cursor, direction, state.Distance);
                 }
                 if (remaining > 0.001f)
                 {
                     state.Distance += remaining;
-                    WritePoint(ref state, slot, position, direction, state.Distance);
+                    WritePoint(ref state, position, direction, state.Distance);
                 }
                 state.LastEmitPosition = position;
                 state.LastDirection = direction;
@@ -534,97 +665,107 @@ public sealed class GpuTrailSystem3D : AutoDisposable
         StopCore(ref state);
     }
 
-    /// <summary>The <see cref="TrailEffectInstance3D.Stop"/> implementation.</summary>
     internal void Stop(int slot, uint generation)
     {
-        if (IsDisposed || !IsValid(slot, generation))
-        {
-            return;
-        }
-        StopCore(ref _states[slot]);
+        using Lock.Scope _ = _stateLock.EnterScope();
+        if (!IsDisposed && IsValid(slot, generation))
+            StopCore(ref _states[slot]);
     }
 
-    /// <summary>
-    /// The immediate-teardown path of <see cref="TrailEffectInstance3D.Dispose"/>: the slot
-    /// and slice return to the pool now instead of after the fade-out.
-    /// </summary>
     internal void ReleaseTrail(int slot, uint generation)
     {
-        if (IsDisposed || !IsValid(slot, generation))
-        {
-            return;
-        }
-        RecycleSlot(slot, ref _states[slot]);
+        using Lock.Scope _ = _stateLock.EnterScope();
+        if (!IsDisposed && IsValid(slot, generation))
+            RecycleSlot(slot, ref _states[slot]);
     }
 
     /// <inheritdoc />
     protected override void Dispose(bool disposing)
     {
-        if (disposing)
+        if (!disposing)
+            return;
+
+        using Lock.Scope _ = _stateLock.EnterScope();
+        _gpuPoints.Dispose();
+        _gpuParams.Dispose();
+        _stagingPool.Dispose();
+        _segmentPool.Dispose();
+        for (int slot = 0; slot < _states.Length; slot++)
         {
-            _points.Dispose();
-            _params.Dispose();
-            _globals.Dispose();
-            _drawArgs.Dispose();
-            _indexMesh.Dispose();
-            foreach (GraphicsMaterial material in _materials.Values)
-            {
-                material.Dispose();
-            }
-            _materialCompiler.Dispose();
-            // Live instances turn inert: their generation check fails against the
-            // cleared states, and every renderer entry short-circuits on IsDisposed.
-            for (int slot = 0; slot < _states.Length; slot++)
-            {
-                _states[slot].Instance = null;
-                _states[slot].Material = null;
-            }
+            _states[slot].Instance = null;
+            _states[slot].CachedMat = null;
+        }
+        Volatile.Write(ref _depthWriteOverrideCount, 0);
+        Volatile.Write(ref _defaultDepthTrailCount, 0);
+        _materials.Clear();
+        _inFlightPointSlots.Clear();
+        _stagedCopies.Clear();
+        _drawBatches.Clear();
+        _segments.Clear();
+        _activeSegmentBuffer = null;
+    }
+
+    private void TrackDepthTrailAdded(DepthStencilState? depthOverride)
+    {
+        if (depthOverride is { } explicitDepth)
+        {
+            if (explicitDepth.DepthWrite)
+                Volatile.Write(ref _depthWriteOverrideCount, _depthWriteOverrideCount + 1);
+        }
+        else
+        {
+            Volatile.Write(ref _defaultDepthTrailCount, _defaultDepthTrailCount + 1);
+        }
+    }
+
+    private void TrackDepthTrailRemoved(DepthStencilState? depthOverride)
+    {
+        if (depthOverride is { } explicitDepth)
+        {
+            if (explicitDepth.DepthWrite)
+                Volatile.Write(ref _depthWriteOverrideCount, _depthWriteOverrideCount - 1);
+        }
+        else
+        {
+            Volatile.Write(ref _defaultDepthTrailCount, _defaultDepthTrailCount - 1);
         }
     }
 
     private bool IsValid(int slot, uint generation)
-    {
-        return _states[slot].Instance != null && _states[slot].Generation == generation;
-    }
+        => _states[slot].Instance != null && _states[slot].Generation == generation;
 
-    // The effect's render material: one compile per (asset, blend, depth) pair —
-    // the asset's surface composes with the trail pass template, the pair's state
-    // overrides (or the pass defaults) apply, and the shared trail resources bind.
-    // The compiler owns the composed shader cache; this system owns the materials.
-    private GraphicsMaterial GetOrCreateMaterial(TrailEffect3D effect)
+    private unsafe CachedMaterial GetOrCreateMaterial(TrailEffect3D effect)
     {
         MaterialAsset asset = effect.Material ?? _defaultAsset;
         BlendState blend = effect.Blend ?? BlendState.PremultipliedAlpha;
-        DepthStencilState depth = effect.Depth ?? DepthStencilState.Read;
-        var key = (asset, blend, depth);
-        if (_materials.TryGetValue(key, out GraphicsMaterial? cached))
-        {
+        var key = (asset, blend);
+        if (_materials.TryGetValue(key, out CachedMaterial? cached))
             return cached;
-        }
-        GraphicsMaterial material = _materialCompiler.Compile(
-            asset,
-            _renderTemplate,
-            (materialAsset, shader) => _rendering.CreateGraphicsMaterial(shader, $"trails3d:{materialAsset.Name}"));
-        material.BlendState = blend;
-        material.DepthStencilState = depth;
-        // Ribbon triangles are not consistently wound after surface displacement
-        // (turbulence wander), so the pass never culls.
-        material.RasterizerState = RasterizerState.CullNone;
-        material.SetBuffer(ShaderResourceId.TrailPoints, _points);
-        material.SetBuffer(ShaderResourceId.TrailParams, _params);
-        material.SetBuffer(ShaderResourceId.TrailGlobals, _globals);
-        if (_camera != null)
-        {
-            material.SetBuffer(ShaderResourceId.Camera, _camera);
-        }
-        _materials[key] = material;
-        return material;
+
+        string surfaceModule = string.IsNullOrWhiteSpace(asset.Surface)
+            ? DefaultSurface
+            : asset.Surface.Trim().Replace('-', '_');
+
+        Shader shader = _shaders.Compose(_renderTemplateModule, surfaceModule, ShaderKind.Graphics, $"trails3d:{surfaceModule}");
+        Material material = ReferenceEquals(asset, _defaultAsset)
+            ? shader.CreateMaterial($"trails3d:{asset.Name}")
+            : asset.CreateMaterial(shader, $"trails3d:{asset.Name}", ParticleShaderKeys.Material + ".");
+        material.Blend = blend;
+        material.DepthStencilState = effect.Depth ?? DepthStencilState;
+        material.Rasterization = RasterizationState.CullNone;
+
+        if (!material.TryGetRootField(ParticleShaderKeys.Pass, out RootField<TrailPassData3D> passField))
+            throw new InvalidDataException(
+                $"Trail render template '{_renderTemplateModule}' does not declare expected '{ParticleShaderKeys.Pass}' block ({sizeof(TrailPassData3D)}B).");
+
+        var created = new CachedMaterial(material, passField);
+        return _materials.GetOrAdd(key, created);
     }
 
-    private void WritePoint(ref TrailState state, int slot, Vector3 position, Vector3 tangent, float u)
+    private void WritePoint(ref TrailState state, Vector3 position, Vector3 tangent, float u)
     {
         uint local = state.Cursor;
-        _points[(int)(state.SliceOffset + local)] = new TrailPoint3D
+        _cpuPoints[state.SliceOffset + local] = new TrailPoint3D
         {
             Position = position,
             EmitTime = _time,
@@ -649,10 +790,9 @@ public sealed class GpuTrailSystem3D : AutoDisposable
 
     private void SyncParams(int slot, ref TrailState state)
     {
-        TrailParams3D parameters = _params[slot];
+        ref TrailParams3D parameters = ref _cpuParams[slot];
         parameters.Cursor = state.Cursor;
         parameters.Written = state.Written;
-        _params[slot] = parameters;
         MarkParamsDirty(slot);
     }
 
@@ -662,16 +802,15 @@ public sealed class GpuTrailSystem3D : AutoDisposable
         _paramsDirtyMax = Math.Max(_paramsDirtyMax, (uint)slot);
     }
 
-    private static void StopCore(ref TrailState state)
-    {
-        state.Emitting = false;
-    }
+    private static void StopCore(ref TrailState state) => state.Emitting = false;
 
     private void RecycleSlot(int slot, ref TrailState state)
     {
+        TrackDepthTrailRemoved(state.DepthOverride);
         state.Instance = null;
-        state.Material = null;
+        state.CachedMat = null;
         state.PointsDirty = false;
+        state.InFlightPointsDirty = false;
         state.Generation++;
         FreeSlice(state.SliceOffset, state.Capacity);
         _freeSlots.Push(slot);
@@ -684,19 +823,13 @@ public sealed class GpuTrailSystem3D : AutoDisposable
         {
             PointRange range = _freeSlices[i];
             if (range.Count < rounded)
-            {
                 continue;
-            }
             offset = range.Offset;
             capacity = rounded;
             if (range.Count == rounded)
-            {
                 _freeSlices.RemoveAt(i);
-            }
             else
-            {
                 _freeSlices[i] = new PointRange(range.Offset + rounded, range.Count - rounded);
-            }
             return true;
         }
         offset = 0;
@@ -708,9 +841,7 @@ public sealed class GpuTrailSystem3D : AutoDisposable
     {
         int index = 0;
         while (index < _freeSlices.Count && _freeSlices[index].Offset < offset)
-        {
             index++;
-        }
         if (index > 0 && _freeSlices[index - 1].Offset + _freeSlices[index - 1].Count == offset)
         {
             PointRange previous = _freeSlices[--index];
@@ -726,74 +857,60 @@ public sealed class GpuTrailSystem3D : AutoDisposable
         _freeSlices.Insert(index, new PointRange(offset, capacity));
     }
 
-    private void FlushUploads()
-    {
-        if (_paramsDirtyMin <= _paramsDirtyMax)
-        {
-            _params.UpdateBufferRanged(_paramsDirtyMin, _paramsDirtyMax - _paramsDirtyMin + 1);
-            _paramsDirtyMin = uint.MaxValue;
-            _paramsDirtyMax = 0;
-        }
-        for (int slot = 0; slot < _states.Length; slot++)
-        {
-            ref TrailState state = ref _states[slot];
-            if (!state.PointsDirty)
-            {
-                continue;
-            }
-            state.PointsDirty = false;
-            _points.UpdateBufferRanged(state.SliceOffset + state.PointDirtyMin, state.PointDirtyMax - state.PointDirtyMin + 1);
-        }
-    }
-
     private void BuildDrawPlan()
     {
-        foreach (KeyValuePair<GraphicsMaterial, List<int>> bucket in _drawBuckets)
-        {
-            bucket.Value.Clear();
-        }
-        _drawMaterials.Clear();
+        foreach (List<int> bucket in _drawBuckets.Values)
+            bucket.Clear();
+        _drawBucketKeys.Clear();
         _drawBatches.Clear();
+        _segments.Clear();
+
         for (int slot = 0; slot < _states.Length; slot++)
         {
             ref TrailState state = ref _states[slot];
-            if (state.Instance == null || !state.Visible)
-            {
+            if (state.Instance == null || !state.Visible || state.CachedMat == null)
                 continue;
-            }
             uint window = Math.Min(state.Written, state.Capacity);
             if (window < 2)
-            {
                 continue;
-            }
-            if (!_drawBuckets.TryGetValue(state.Material!, out List<int>? bucket))
+
+            DepthStencilState depth = state.DepthOverride ?? _depthStencilState;
+            var key = (state.CachedMat.Material, depth);
+            if (!_drawBuckets.TryGetValue(key, out List<int>? bucket))
             {
                 bucket = [];
-                _drawBuckets[state.Material!] = bucket;
+                _drawBuckets[key] = bucket;
             }
-            // Buckets persist across frames (cleared above, never removed), so the
-            // first add into an empty bucket is this frame's first sight of the
-            // material — gating on bucket creation instead would only ever list the
-            // material on the very first plan and drop every later frame's draws.
             if (bucket.Count == 0)
-            {
-                _drawMaterials.Add(state.Material!);
-            }
+                _drawBucketKeys.Add(key);
             bucket.Add(slot);
         }
-        int drawArgCount = 0;
-        foreach (GraphicsMaterial material in _drawMaterials)
+
+        for (int k = 0; k < _drawBucketKeys.Count; k++)
         {
-            List<int> bucket = _drawBuckets[material];
-            uint first = (uint)drawArgCount;
-            foreach (int slot in bucket)
+            (Material material, DepthStencilState depthStencil) = _drawBucketKeys[k];
+            List<int> bucket = _drawBuckets[(material, depthStencil)];
+            uint firstSegment = (uint)_segments.Count;
+            RootField<TrailPassData3D> passField = _states[bucket[0]].CachedMat!.PassField;
+
+            for (int b = 0; b < bucket.Count; b++)
             {
+                int slot = bucket[b];
                 ref TrailState state = ref _states[slot];
                 uint window = Math.Min(state.Written, state.Capacity);
-                _drawArgsData[drawArgCount++] = new IndexedIndirectData(
-                    (window - 1) * 6, 1, 0, state.SliceOffset * 4, (uint)slot);
+                uint segCount = window - 1;
+                for (uint s = 0; s < segCount; s++)
+                {
+                    _segments.Add(new TrailSegment
+                    {
+                        TrailSlot = (uint)slot,
+                        Segment = s,
+                    });
+                }
             }
-            _drawBatches.Add(new DrawBatch(material, first, (uint)(drawArgCount - first)));
+
+            uint batchSegments = (uint)_segments.Count - firstSegment;
+            _drawBatches.Add(new DrawBatch(material, passField, depthStencil, firstSegment, batchSegments));
         }
     }
 }

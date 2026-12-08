@@ -1,6 +1,7 @@
 using System.Numerics;
 using Alco.Editor.Extensibility;
 using Alco.Engine;
+using Alco.Graphics;
 using Alco.ImGUI;
 using Alco.Effects;
 using Alco.Rendering;
@@ -8,18 +9,8 @@ using Alco.Rendering;
 namespace Alco.Editor;
 
 /// <summary>
-/// The live preview of the particle effect document: runs one instance of the
-/// edited effect on a private <see cref="GpuParticleSystem2D"/>/<see cref="GpuParticleSystem3D"/>
-/// inside a <see cref="PreviewViewport"/> (which owns the pipeline, camera,
-/// viewport input and the grid/axes overlay).
-/// <br/>This class adds the particle-specific parts on top of the viewport:
-/// the effect instance lifecycle (<see cref="SetEffect"/>,
-/// <see cref="LiveUpdateGroup(int, ParticleGroup2D)"/>), the transport
-/// controls (pause, stop, restart, time scale — pausing records a 0 delta,
-/// which freezes the simulation but keeps pool bookkeeping alive), the
-/// per-group emitter shape outlines read from <see cref="OverlaySource"/>,
-/// and the editor-only per-group visibility toggles
-/// (<see cref="SetGroupVisible"/>, never serialized into the asset).
+/// The live preview of the particle effect document: runs the edited effect on a private GPU particle system
+/// inside a <see cref="PreviewViewport"/>, adding effect-instance lifecycle, transport controls and editor-only shape overlays and visibility toggles.
 /// </summary>
 public sealed class ParticleEffectPreview : AutoDisposable
 {
@@ -69,13 +60,11 @@ public sealed class ParticleEffectPreview : AutoDisposable
         {
             _viewport3D = new PreviewViewport3D(context, "particle_preview", pipelineFactory);
             _system3D = environment.CreateSystem3D(rendering);
-            _system3D.Camera = _viewport3D.Camera;
         }
         else
         {
             _viewport2D = new PreviewViewport2D(context, "particle_preview", pipelineFactory: pipelineFactory);
             _system2D = environment.CreateSystem2D(rendering);
-            _system2D.Camera = _viewport2D.Camera;
         }
         _viewport = (PreviewViewport?)_viewport2D ?? _viewport3D!;
         _viewport.RecordFrame = OnSimulate;
@@ -83,8 +72,8 @@ public sealed class ParticleEffectPreview : AutoDisposable
         _viewport.ToolbarLeading = DrawTransportControls;
         _viewport.ToolbarTrailing = DrawShapesToggle;
         _viewport.OverlayExtras = DrawEmitterShapes;
-        _viewport.StatusPrefix = GetStatusPrefix;
-        _viewport.StatusSuffix = GetStatusSuffix;
+        _viewport.StatusPrefix = AppendStatusPrefix;
+        _viewport.StatusSuffix = AppendStatusSuffix;
     }
 
     /// <summary>Whether the simulation is frozen (the instance timeline still exists).</summary>
@@ -147,7 +136,7 @@ public sealed class ParticleEffectPreview : AutoDisposable
             return;
         }
         _instance2D.SetGroupEmissionRate(groupIndex, group.EmissionRate);
-        _instance2D.SetGroupParams(groupIndex, EmitterParams2D.FromAsset(group, _system2D!.QuadMesh.GetSubMesh(0).IndexCount));
+        _instance2D.SetGroupParams(groupIndex, EmitterParams2D.FromAsset(group));
     }
 
     /// <summary>The 3D counterpart of <see cref="LiveUpdateGroup(int, ParticleGroup2D)"/>.</summary>
@@ -158,7 +147,7 @@ public sealed class ParticleEffectPreview : AutoDisposable
             return;
         }
         _instance3D.SetGroupEmissionRate(groupIndex, group.EmissionRate);
-        _instance3D.SetGroupParams(groupIndex, EmitterParams3D.FromAsset(group, _system3D!.QuadMesh.GetSubMesh(0).IndexCount));
+        _instance3D.SetGroupParams(groupIndex, EmitterParams3D.FromAsset(group));
     }
 
     /// <summary>Whether a group is visible in the preview (true when there is no live instance).</summary>
@@ -258,17 +247,24 @@ public sealed class ParticleEffectPreview : AutoDisposable
     }
 
     /// <summary>The leading diagnostics: simulation time and group count.</summary>
-    private string GetStatusPrefix()
+    private void AppendStatusPrefix(FixedString256 status)
     {
         int groups = _instance2D?.GroupCount ?? _instance3D?.GroupCount ?? 0;
         float time = _instance2D?.Time ?? _instance3D?.Time ?? 0f;
-        return $"t={time:0.00}s | {groups} group(s)";
+        status.Append("t=");
+        status.Append(time, 2);
+        status.Append("s | ");
+        status.Append(groups);
+        status.Append(" group(s)");
     }
 
     /// <summary>The trailing diagnostics: the paused marker.</summary>
-    private string GetStatusSuffix()
+    private void AppendStatusSuffix(FixedString256 status)
     {
-        return _paused ? " | paused" : string.Empty;
+        if (_paused)
+        {
+            status.Append(" | paused");
+        }
     }
 
     /// <summary>The simulation step recorded ahead of the scene pass each frame.</summary>
@@ -277,24 +273,24 @@ public sealed class ParticleEffectPreview : AutoDisposable
         float delta = _paused ? 0f : context.DeltaTime * _timeScale;
         if (_is3D)
         {
-            _system3D!.RecordSimulation(context.RenderContext.CommandBuffer, delta);
+            _system3D!.RecordSimulation(context.RenderContext, delta);
         }
         else
         {
-            _system2D!.RecordSimulation(context.RenderContext.CommandBuffer, delta);
+            _system2D!.RecordSimulation(context.RenderContext, delta);
         }
     }
 
     /// <summary>Draws the particle systems into the viewport's scene pass.</summary>
-    private void RenderSceneContent(RenderPassScope pass)
+    private void RenderSceneContent(RenderContext renderContext, RenderContext.RenderScope pass)
     {
         if (_is3D)
         {
-            _system3D!.Render(pass);
+            _system3D!.Render(renderContext, pass, _viewport3D!.Camera);
         }
         else
         {
-            _system2D!.Render(pass);
+            _system2D!.Render(renderContext, pass, _viewport2D!.Camera);
         }
     }
 
@@ -344,7 +340,7 @@ public sealed class ParticleEffectPreview : AutoDisposable
                 break;
             case ParticleShape2DType.Circle:
                 Vector2 center = PreviewViewport.WorldToScreen(Vector3.Zero, viewProjection, imageMin, imageSize);
-                float pixelsPerUnit = imageSize.X / _viewport2D!.Camera.ViewSize.X;
+                float pixelsPerUnit = imageSize.X / _viewport2D!.Camera.Size.X;
                 float radius = Math.Max(shape.Radius * pixelsPerUnit, 0f);
                 drawList.AddCircle(center, radius, color, PreviewViewport.CircleSegments(radius), 1.5f);
                 if (shape.InnerRadius > 0.001f)

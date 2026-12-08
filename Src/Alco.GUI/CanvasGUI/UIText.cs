@@ -1,5 +1,6 @@
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Text;
 using Alco.Graphics;
 using Alco.Rendering;
 
@@ -10,6 +11,7 @@ namespace Alco.GUI;
 /// </summary>
 public class UIText : UISelectable
 {
+    /// <summary>The minimum temporary buffer size for span-formatted text.</summary>
     public const int MinSpanFormattableSize = 32;
     protected struct Line
     {
@@ -41,6 +43,9 @@ public class UIText : UISelectable
     /// <value></value>
     public Font? Font { get; set; }
 
+    /// <summary>Optional custom <c>AlcoGUI_Pass</c> surface material shading glyphs instead of the default text shader.</summary>
+    public Material? Material { get; set; }
+
     /// <summary>
     /// The font size for rendering text.
     /// </summary>
@@ -65,14 +70,7 @@ public class UIText : UISelectable
     public float LineSpacing { get; set; } = 1f;
 
     /// <summary>
-    /// Controls which axis auto-adjusts to match the text content size.
-    /// <list type="bullet">
-    ///   <item><see cref="FitContentMode.None"/>: no auto-sizing (default).</item>
-    ///   <item><see cref="FitContentMode.Width"/>: Size.X tracks the pixel width of the widest line.
-    ///         Ignored when <see cref="OverflowHorizontal"/> is NextLine.</item>
-    ///   <item><see cref="FitContentMode.Height"/>: Size.Y tracks the content height.
-    ///         Works best with OverflowHorizontal.NextLine for multi-line wrapping.</item>
-    /// </list>
+    /// Controls which axis auto-adjusts to match the text content size; <see cref="FitContentMode.Width"/> is ignored when <see cref="OverflowHorizontal"/> is NextLine.
     /// </summary>
     public FitContentMode FitContentMode
     {
@@ -133,11 +131,7 @@ public class UIText : UISelectable
     }
 
     /// <summary>
-    /// Enables rich text parsing.
-    /// When enabled, &lt;color=#RRGGBB&gt; / &lt;color=#RRGGBBAA&gt; and &lt;/color&gt; tags are stripped from
-    /// the rendered text and the enclosed characters are tinted with the tag color multiplied by the node color.
-    /// Tags may be nested; malformed or unmatched tags are rendered as plain text.
-    /// <see cref="Text"/> and <see cref="TextSpan"/> still return the raw text including tags.
+    /// Enables rich text parsing of &lt;color&gt; tags, which tint the enclosed characters and are stripped from the rendered text; malformed tags render as plain text.
     /// </summary>
     public bool IsRichText
     {
@@ -171,7 +165,9 @@ public class UIText : UISelectable
         set => _textPivot = value;
     }
 
-    
+    /// <summary>
+    /// Controls how text that exceeds the node width is laid out.
+    /// </summary>
     public OverflowModeHorizontal OverflowHorizontal
     {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -180,6 +176,9 @@ public class UIText : UISelectable
         set => _overflowHorizontal = value;
     }
 
+    /// <summary>
+    /// Controls how text that exceeds the node height is handled.
+    /// </summary>
     public OverflowModeVertical OverflowVertical
     {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -188,6 +187,9 @@ public class UIText : UISelectable
         set => _overflowVertical = value;
     }
 
+    /// <summary>
+    /// The vertical alignment of text inside the node.
+    /// </summary>
     public TextAlign AlignVertical
     {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -197,6 +199,9 @@ public class UIText : UISelectable
 
     }
 
+    /// <summary>
+    /// The horizontal alignment of text inside the node.
+    /// </summary>
     public TextAlign AlignHorizontal
     {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -205,9 +210,9 @@ public class UIText : UISelectable
         set => _textPivot.X = value;
     }
 
+    /// <summary>Creates a non-interactable text node.</summary>
     public UIText()
     {
-        //default false, override by InputBox
         IsInteractable = false;
     }
 
@@ -215,35 +220,24 @@ public class UIText : UISelectable
     {
         base.OnUpdate(canvas, delta);
         if (Font == null)
-        {
             return;
-        }
 
         if (_isTmpStrWriteDirty)
-        {
             SetText(_tmpStr);
-        }
 
         if (_isLineBreakDirty)
-        {
             TryRefreshTextLineBreak();
-        }
 
         Span<char> renderText = RenderTextSpan;
         if (renderText.Length == 0)
-        {
             return;
-        }
 
-
-        //use local transform
         Transform2D transform = Transform2D.Identity;
         transform.Position = Size * TextPivot;
         transform.Scale = new Vector2(FontSize);
-        float lineHeight = LineSpacing* FontSize;
+        float lineHeight = LineSpacing * FontSize;
         float offsetY = (_lines.Count - 1) * lineHeight * (0.5f - TextPivot.Y);
         transform.Position.Y += offsetY;
-
 
         for (int i = 0; i < _lines.Count; i++)
         {
@@ -252,6 +246,10 @@ public class UIText : UISelectable
         }
     }
 
+    /// <summary>
+    /// Copies a string into the text buffer and marks its layout dirty.
+    /// </summary>
+    /// <param name="str">The text to display.</param>
     public unsafe void SetText(string str)
     {
         fixed (char* p = str)
@@ -260,6 +258,10 @@ public class UIText : UISelectable
         }
     }
 
+    /// <summary>
+    /// Copies a character span into the text buffer and marks its layout dirty.
+    /// </summary>
+    /// <param name="str">The text to display.</param>
     public unsafe void SetText(ReadOnlySpan<char> str)
     {
         fixed (char* p = str)
@@ -268,6 +270,11 @@ public class UIText : UISelectable
         }
     }
 
+    /// <summary>
+    /// Copies characters from a pointer into the text buffer and marks its layout dirty.
+    /// </summary>
+    /// <param name="str">The pointer to the characters to display.</param>
+    /// <param name="length">The number of characters to copy.</param>
     public unsafe void SetText(char* str, int length)
     {
         _isTmpStrReadDirty = true;
@@ -292,10 +299,10 @@ public class UIText : UISelectable
     {
         if (_isRichText && _richSlices!.Count > 0)
         {
-            canvas.DrawChars(Font!, chars, math.transform(WorldTransform, textLineTransform).Matrix, TextPivot, RenderColor, GetLineSlices(line), 1f);
+            canvas.DrawChars(Font!, chars, math.transform(WorldTransform, textLineTransform).Matrix, TextPivot, RenderColor, GetLineSlices(line), 1f, Material);
             return;
         }
-        canvas.DrawChars(Font!, chars, math.transform(WorldTransform, textLineTransform).Matrix, TextPivot, RenderColor, 1f);
+        canvas.DrawChars(Font!, chars, math.transform(WorldTransform, textLineTransform).Matrix, TextPivot, RenderColor, 1f, Material);
     }
 
     /// <summary>
@@ -452,15 +459,17 @@ public class UIText : UISelectable
         int lastBreakIndex = -1;
         float lastBreakWidth = 0;
 
-        for (int i = 0; i < text.Length; i++)
+        for (int i = 0; i < text.Length;)
         {
-            char c = text[i];
-            GlyphInfo glyph = Font!.GetGlyph(c);
-            float charWidth = glyph.Advance;
-
-            if (c == '\n' || c == '\r')
+            if (Rune.DecodeFromUtf16(text[i..], out Rune rune, out int consumed) != System.Buffers.OperationStatus.Done)
             {
-                currentLineCount++;
+                rune = Rune.ReplacementChar;
+                consumed = Math.Max(1, consumed);
+            }
+
+            if (rune.Value is '\n' or '\r')
+            {
+                currentLineCount += consumed;
                 _lines.Add(new Line
                 {
                     start = currentLineStart,
@@ -468,13 +477,15 @@ public class UIText : UISelectable
                     width = currentLineWidth
                 });
 
-                currentLineStart = i + 1;
+                i += consumed;
+                currentLineStart = i;
                 currentLineCount = 0;
                 currentLineWidth = 0;
                 lastBreakIndex = -1;
                 continue;
             }
 
+            float charWidth = Font!.GetAdvance(rune);
             if (_overflowHorizontal == OverflowModeHorizontal.NextLine && (currentLineWidth + charWidth) * _fontSize > Size.X)
             {
                 if (lastBreakIndex != -1 && lastBreakIndex >= currentLineStart)
@@ -482,11 +493,11 @@ public class UIText : UISelectable
                     _lines.Add(new Line
                     {
                         start = currentLineStart,
-                        count = lastBreakIndex - currentLineStart + 1,
+                        count = lastBreakIndex - currentLineStart,
                         width = lastBreakWidth
                     });
 
-                    currentLineStart = lastBreakIndex + 1;
+                    currentLineStart = lastBreakIndex;
                     i = lastBreakIndex;
                     currentLineCount = 0;
                     currentLineWidth = 0;
@@ -503,7 +514,6 @@ public class UIText : UISelectable
                     });
 
                     currentLineStart = i;
-                    i--;
                     currentLineCount = 0;
                     currentLineWidth = 0;
                     lastBreakIndex = -1;
@@ -512,9 +522,10 @@ public class UIText : UISelectable
             }
 
             currentLineWidth += charWidth;
-            currentLineCount++;
+            currentLineCount += consumed;
+            i += consumed;
 
-            if (char.IsWhiteSpace(c) || c == '-' || c >= 0x2E80)
+            if (Rune.IsWhiteSpace(rune) || rune.Value == '-' || rune.Value >= 0x2E80)
             {
                 lastBreakIndex = i;
                 lastBreakWidth = currentLineWidth;

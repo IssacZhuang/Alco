@@ -1,11 +1,13 @@
 using System;
 using System.Collections.Generic;
-using System.Security.Cryptography.X509Certificates;
 
 #nullable enable
 
 namespace Alco.Test;
 
+/// <summary>
+/// Enumeration used to exercise enum serialization.
+/// </summary>
 public enum TestEnum
 {
     None,
@@ -14,6 +16,9 @@ public enum TestEnum
     Three
 }
 
+/// <summary>
+/// Tests binary serialization binding for values, collections, references, dictionaries, binary data, and nullables.
+/// </summary>
 public class TestSerialize
 {
     // Tests for BindArraySerializable
@@ -60,6 +65,9 @@ public class TestSerialize
         }
     }
 
+    /// <summary>
+    /// Tests that serializable arrays round-trip values, references, and post-load callbacks.
+    /// </summary>
     [Test]
     public void TestBindArraySerializable_BasicRoundTripAndPostLoad()
     {
@@ -70,8 +78,8 @@ public class TestSerialize
         src.Ref1 = src.Items[0];
         src.Ref2 = src.Items[2];
 
-        ReadOnlyMemory<byte> bytes = BinaryParser.Encode(src, null, new ReferenceContext());
-        ArrayContainer dst = BinaryParser.Decode<ArrayContainer>(bytes.Span, null, new ReferenceContext());
+        ReadOnlyMemory<byte> bytes = PackedBinarySerializer.Encode(src, refCtx: new ReferenceContext());
+        ArrayContainer dst = PackedBinarySerializer.Decode<ArrayContainer>(bytes, refCtx: new ReferenceContext());
 
         Assert.That(dst.Items.Count, Is.EqualTo(3));
         Assert.That(dst.Items[0].Value, Is.EqualTo(10));
@@ -84,6 +92,9 @@ public class TestSerialize
         Assert.That(ReferenceEquals(dst.Items[2], dst.Ref2), Is.True);
     }
 
+    /// <summary>
+    /// Tests that a saved array larger than the destination truncates and drops unresolved references.
+    /// </summary>
     [Test]
     public void TestBindArraySerializable_SizeMismatch_Saved3_Dest2()
     {
@@ -94,8 +105,8 @@ public class TestSerialize
         src.Ref1 = src.Items[0];
         src.Ref2 = src.Items[2];
 
-        ReadOnlyMemory<byte> bytes = BinaryParser.Encode(src, null, new ReferenceContext());
-        ArrayContainer dst = BinaryParser.Decode<ArrayContainer>(bytes.Span, static (SerializeReadNode _) => new ArrayContainer(2), null, new ReferenceContext());
+        ReadOnlyMemory<byte> bytes = PackedBinarySerializer.Encode(src, refCtx: new ReferenceContext());
+        ArrayContainer dst = PackedBinarySerializer.Decode<ArrayContainer>(bytes, static (SerializeReadNode _) => new ArrayContainer(2), refCtx: new ReferenceContext());
 
         Assert.That(dst.Items.Count, Is.EqualTo(2));
         Assert.That(dst.Items[0].Value, Is.EqualTo(1));
@@ -107,6 +118,9 @@ public class TestSerialize
         Assert.That(dst.Ref2, Is.Null);
     }
 
+    /// <summary>
+    /// Tests that a saved array smaller than the destination leaves the extra elements unloaded.
+    /// </summary>
     [Test]
     public void TestBindArraySerializable_SizeMismatch_Saved2_Dest3()
     {
@@ -116,8 +130,8 @@ public class TestSerialize
         src.Ref1 = src.Items[1];
         src.Ref2 = null;
 
-        ReadOnlyMemory<byte> bytes = BinaryParser.Encode(src, null, new ReferenceContext());
-        ArrayContainer dst = BinaryParser.Decode<ArrayContainer>(bytes.Span, static (SerializeReadNode _) => new ArrayContainer(3), null, new ReferenceContext());
+        ReadOnlyMemory<byte> bytes = PackedBinarySerializer.Encode(src, refCtx: new ReferenceContext());
+        ArrayContainer dst = PackedBinarySerializer.Decode<ArrayContainer>(bytes, static (SerializeReadNode _) => new ArrayContainer(3), refCtx: new ReferenceContext());
 
         Assert.That(dst.Items.Count, Is.EqualTo(3));
         Assert.That(dst.Items[0].Value, Is.EqualTo(100));
@@ -243,20 +257,23 @@ public class TestSerialize
         }
     }
 
+    private enum ByteEnum : byte
+    {
+        None,
+        Example = 255,
+    }
+
     private class TestObjectEnum : ISerializable
     {
         public TestEnum enumValue;
-        public List<TestEnum> enumList;
+        public ByteEnum byteEnumValue;
+        public List<TestEnum> enumList = new();
 
-        public TestObjectEnum()
-        {
-            enumValue = TestEnum.None;
-            enumList = new List<TestEnum>();
-        }
-
+        /// <inheritdoc/>
         public void OnSerialize(SerializeNode node, SerializeMode mode)
         {
             node.BindEnum("enumValue", ref enumValue);
+            node.BindEnum("byteEnumValue", ref byteEnumValue);
             node.BindCollection("enumList", enumList);
         }
     }
@@ -350,6 +367,9 @@ public class TestSerialize
         }
     }
 
+    /// <summary>
+    /// Tests round-trip serialization of values, strings, memory arrays, and optional serializable objects.
+    /// </summary>
     [Test]
     public void TestSerializeNormal()
     {
@@ -362,8 +382,8 @@ public class TestSerialize
 
         obj.bitmap = null;
 
-        ReadOnlyMemory<byte> data = BinaryParser.Encode(obj, null, new ReferenceContext());
-        TestObject1 obj2 = BinaryParser.Decode<TestObject1>(data, null, new ReferenceContext());
+        ReadOnlyMemory<byte> data = PackedBinarySerializer.Encode(obj, refCtx: new ReferenceContext());
+        TestObject1 obj2 = PackedBinarySerializer.Decode<TestObject1>(data, refCtx: new ReferenceContext());
         Assert.That(obj2.intValue, Is.EqualTo(10));
         Assert.That(obj2.str, Is.EqualTo("Hello"));
         Assert.That(obj2.intArray[0], Is.EqualTo(1));
@@ -372,8 +392,8 @@ public class TestSerialize
         Assert.That(obj2.bitmap, Is.Null);
 
         obj.bitmap = new TestBitmap(10, 10);
-        data = BinaryParser.Encode(obj, null, new ReferenceContext());
-        TestObject1 obj3 = BinaryParser.Decode<TestObject1>(data, null, new ReferenceContext());
+        data = PackedBinarySerializer.Encode(obj, refCtx: new ReferenceContext());
+        TestObject1 obj3 = PackedBinarySerializer.Decode<TestObject1>(data, refCtx: new ReferenceContext());
         Assert.That(obj3.bitmap, Is.Not.Null);
         Assert.That(obj3.bitmap.Width, Is.EqualTo(10));
         Assert.That(obj3.bitmap.Height, Is.EqualTo(10));
@@ -381,6 +401,9 @@ public class TestSerialize
 
     }
 
+    /// <summary>
+    /// Tests round-trip serialization of integer and string collections.
+    /// </summary>
     [Test]
     public void TestSerializeCollection()
     {
@@ -389,8 +412,8 @@ public class TestSerialize
         TestObject1 obj = new TestObject1();
         obj.listInt.AddRange(ints);
         obj.listStr.AddRange(strings);
-        ReadOnlyMemory<byte> data = BinaryParser.Encode(obj, null, new ReferenceContext());
-        TestObject1 obj2 = BinaryParser.Decode<TestObject1>(data, null, new ReferenceContext());
+        ReadOnlyMemory<byte> data = PackedBinarySerializer.Encode(obj, refCtx: new ReferenceContext());
+        TestObject1 obj2 = PackedBinarySerializer.Decode<TestObject1>(data, refCtx: new ReferenceContext());
         for (int i = 0; i < ints.Length; i++)
         {
             Assert.That(obj2.listInt[i], Is.EqualTo(ints[i]));
@@ -401,19 +424,25 @@ public class TestSerialize
         }
     }
 
+    /// <summary>
+    /// Tests round-trip serialization of nested class and struct objects.
+    /// </summary>
     [Test]
     public void TestSerializeDeep()
     {
         TestObjectDeep obj = new TestObjectDeep();
         obj.child.intValue = 10;
-        ReadOnlyMemory<byte> data = BinaryParser.Encode(obj, null, new ReferenceContext());
-        TestObjectDeep obj2 = BinaryParser.Decode<TestObjectDeep>(data, null, new ReferenceContext());
+        ReadOnlyMemory<byte> data = PackedBinarySerializer.Encode(obj, refCtx: new ReferenceContext());
+        TestObjectDeep obj2 = PackedBinarySerializer.Decode<TestObjectDeep>(data, refCtx: new ReferenceContext());
         Assert.IsTrue(obj2.child.intValue == 10);
         Assert.That(obj2.child.str, Is.EqualTo(""));
         Assert.That(obj2.structChild.intValue, Is.EqualTo(123));
         Assert.That(obj2.structChild.str, Is.EqualTo("123"));
     }
 
+    /// <summary>
+    /// Tests round-trip serialization of collections of serializable classes and structs.
+    /// </summary>
     [Test]
     public void TestSerializeCollectionDeep()
     {
@@ -432,8 +461,8 @@ public class TestSerialize
             obj.listStruct.Add(s);
         }
 
-        ReadOnlyMemory<byte> data = BinaryParser.Encode(obj, null, new ReferenceContext());
-        TestObjectCollectionDeep obj2 = BinaryParser.Decode<TestObjectCollectionDeep>(data, null, new ReferenceContext());
+        ReadOnlyMemory<byte> data = PackedBinarySerializer.Encode(obj, refCtx: new ReferenceContext());
+        TestObjectCollectionDeep obj2 = PackedBinarySerializer.Decode<TestObjectCollectionDeep>(data, refCtx: new ReferenceContext());
         for (int i = 0; i < ints.Length; i++)
         {
             Assert.That(obj2.list[i].intValue, Is.EqualTo(ints[i]));
@@ -443,25 +472,46 @@ public class TestSerialize
         }
     }
 
+    /// <summary>
+    /// Tests round-trip serialization of byte- and int-backed enums and enum collections.
+    /// </summary>
     [Test]
     public void TestSerializeEnum()
     {
         TestObjectEnum obj = new TestObjectEnum();
         obj.enumValue = TestEnum.Two;
+        obj.byteEnumValue = ByteEnum.Example;
         obj.enumList.Add(TestEnum.One);
         obj.enumList.Add(TestEnum.Two);
         obj.enumList.Add(TestEnum.Three);
 
-        ReadOnlyMemory<byte> data = BinaryParser.Encode(obj, null, new ReferenceContext());
-        TestObjectEnum obj2 = BinaryParser.Decode<TestObjectEnum>(data, null, new ReferenceContext());
+        ReadOnlyMemory<byte> data = PackedBinarySerializer.Encode(obj, refCtx: new ReferenceContext());
+        TestObjectEnum obj2 = PackedBinarySerializer.Decode<TestObjectEnum>(data, refCtx: new ReferenceContext());
 
         Assert.That(obj2.enumValue, Is.EqualTo(TestEnum.Two));
+        Assert.That(obj2.byteEnumValue, Is.EqualTo(ByteEnum.Example));
         Assert.That(obj2.enumList.Count, Is.EqualTo(3));
         Assert.That(obj2.enumList[0], Is.EqualTo(TestEnum.One));
         Assert.That(obj2.enumList[1], Is.EqualTo(TestEnum.Two));
         Assert.That(obj2.enumList[2], Is.EqualTo(TestEnum.Three));
     }
 
+    /// <summary>Tests that reading a missing enum or one of a different width returns the requested default.</summary>
+    [Test]
+    public void TestGetEnum_MissingOrDifferentWidthUsesDefault()
+    {
+        ReadOnlyMemory<byte> data = PackedBinarySerializer.Encode(new TestObjectEnum { enumValue = TestEnum.Two });
+        Assert.That(PackedBinaryReadNode.TryOpen(data, out PackedBinaryReadNode? readNode), Is.True);
+        var node = readNode!;
+
+        Assert.That(node.GetEnum("enumValue", TestEnum.None), Is.EqualTo(TestEnum.Two));
+        Assert.That(node.GetEnum("enumValue", ByteEnum.Example), Is.EqualTo(ByteEnum.Example));
+        Assert.That(node.GetEnum("missing", TestEnum.One), Is.EqualTo(TestEnum.One));
+    }
+
+    /// <summary>
+    /// Tests round-trip serialization of dictionaries with int, string, and binary values.
+    /// </summary>
     [Test]
     public void TestSerializeDictionary()
     {
@@ -482,8 +532,8 @@ public class TestSerialize
         obj.dictByteArray["data2"] = new byte[] { 10, 20, 30 }.AsMemory();
         obj.dictByteArray["data3"] = new byte[] { 255, 0, 128 }.AsMemory();
 
-        ReadOnlyMemory<byte> data = BinaryParser.Encode(obj, null, new ReferenceContext());
-        TestObjectDictionary obj2 = BinaryParser.Decode<TestObjectDictionary>(data, null, new ReferenceContext());
+        ReadOnlyMemory<byte> data = PackedBinarySerializer.Encode(obj, refCtx: new ReferenceContext());
+        TestObjectDictionary obj2 = PackedBinarySerializer.Decode<TestObjectDictionary>(data, refCtx: new ReferenceContext());
 
         // Verify integer dictionary
         Assert.That(obj2.dictInt.Count, Is.EqualTo(3));
@@ -504,14 +554,17 @@ public class TestSerialize
         Assert.That(obj2.dictByteArray["data3"].Span.SequenceEqual(new byte[] { 255, 0, 128 }), Is.True);
     }
 
+    /// <summary>
+    /// Tests round-trip serialization of empty dictionaries.
+    /// </summary>
     [Test]
     public void TestSerializeDictionaryEmpty()
     {
         TestObjectDictionary obj = new TestObjectDictionary();
         // Leave dictionaries empty
 
-        ReadOnlyMemory<byte> data = BinaryParser.Encode(obj, null, new ReferenceContext());
-        TestObjectDictionary obj2 = BinaryParser.Decode<TestObjectDictionary>(data, null, new ReferenceContext());
+        ReadOnlyMemory<byte> data = PackedBinarySerializer.Encode(obj, refCtx: new ReferenceContext());
+        TestObjectDictionary obj2 = PackedBinarySerializer.Decode<TestObjectDictionary>(data, refCtx: new ReferenceContext());
 
         // Verify all dictionaries are empty
         Assert.That(obj2.dictInt.Count, Is.EqualTo(0));
@@ -519,6 +572,9 @@ public class TestSerialize
         Assert.That(obj2.dictByteArray.Count, Is.EqualTo(0));
     }
 
+    /// <summary>
+    /// Tests round-trip serialization of dictionary keys containing special characters.
+    /// </summary>
     [Test]
     public void TestSerializeDictionaryWithSpecialCharacters()
     {
@@ -531,8 +587,8 @@ public class TestSerialize
         obj.dictString[""] = "empty key";
         obj.dictString["null_test"] = "";
 
-        ReadOnlyMemory<byte> data = BinaryParser.Encode(obj, null, new ReferenceContext());
-        TestObjectDictionary obj2 = BinaryParser.Decode<TestObjectDictionary>(data, null, new ReferenceContext());
+        ReadOnlyMemory<byte> data = PackedBinarySerializer.Encode(obj, refCtx: new ReferenceContext());
+        TestObjectDictionary obj2 = PackedBinarySerializer.Decode<TestObjectDictionary>(data, refCtx: new ReferenceContext());
 
         Assert.That(obj2.dictString.Count, Is.EqualTo(5));
         Assert.That(obj2.dictString["key with spaces"], Is.EqualTo("value with spaces"));
@@ -542,6 +598,9 @@ public class TestSerialize
         Assert.That(obj2.dictString["null_test"], Is.EqualTo(""));
     }
 
+    /// <summary>
+    /// Tests round-trip serialization of dictionaries of serializable classes and structs.
+    /// </summary>
     [Test]
     public void TestSerializeDictionarySerializable()
     {
@@ -563,8 +622,8 @@ public class TestSerialize
         TestStruct struct2 = new TestStruct { intValue = 444, str = "struct2" };
         obj.dictStruct["s2"] = struct2;
 
-        ReadOnlyMemory<byte> data = BinaryParser.Encode(obj, null, new ReferenceContext());
-        TestObjectDictionarySerializable obj2 = BinaryParser.Decode<TestObjectDictionarySerializable>(data, null, new ReferenceContext());
+        ReadOnlyMemory<byte> data = PackedBinarySerializer.Encode(obj, refCtx: new ReferenceContext());
+        TestObjectDictionarySerializable obj2 = PackedBinarySerializer.Decode<TestObjectDictionarySerializable>(data, refCtx: new ReferenceContext());
 
         Assert.That(obj2.dictObj.Count, Is.EqualTo(2));
         Assert.That(obj2.dictObj["key1"].intValue, Is.EqualTo(111));
@@ -579,6 +638,9 @@ public class TestSerialize
         Assert.That(obj2.dictStruct["s2"].str, Is.EqualTo("struct2"));
     }
 
+    /// <summary>
+    /// Tests round-trip serialization of dictionaries whose values use a factory.
+    /// </summary>
     [Test]
     public void TestSerializeDictionaryFactory()
     {
@@ -587,8 +649,8 @@ public class TestSerialize
         obj.dictBitmap["icon1"] = new TestBitmap(16, 16);
         obj.dictBitmap["icon2"] = new TestBitmap(32, 32);
 
-        ReadOnlyMemory<byte> data = BinaryParser.Encode(obj, null, new ReferenceContext());
-        TestObjectDictionaryFactory obj2 = BinaryParser.Decode<TestObjectDictionaryFactory>(data, null, new ReferenceContext());
+        ReadOnlyMemory<byte> data = PackedBinarySerializer.Encode(obj, refCtx: new ReferenceContext());
+        TestObjectDictionaryFactory obj2 = PackedBinarySerializer.Decode<TestObjectDictionaryFactory>(data, refCtx: new ReferenceContext());
 
         Assert.That(obj2.dictBitmap.Count, Is.EqualTo(2));
         Assert.That(obj2.dictBitmap["icon1"].Width, Is.EqualTo(16));
@@ -597,6 +659,9 @@ public class TestSerialize
         Assert.That(obj2.dictBitmap["icon2"].Height, Is.EqualTo(32));
     }
 
+    /// <summary>
+    /// Tests round-trip serialization of binary data including an empty array.
+    /// </summary>
     [Test]
     public void TestBindBinary()
     {
@@ -608,10 +673,10 @@ public class TestSerialize
         obj.emptyBinaryData = ReadOnlyMemory<byte>.Empty;
 
         // Serialize
-        ReadOnlyMemory<byte> data = BinaryParser.Encode(obj, null, new ReferenceContext());
+        ReadOnlyMemory<byte> data = PackedBinarySerializer.Encode(obj, refCtx: new ReferenceContext());
 
         // Deserialize
-        TestObjectBinary obj2 = BinaryParser.Decode<TestObjectBinary>(data, null, new ReferenceContext());
+        TestObjectBinary obj2 = PackedBinarySerializer.Decode<TestObjectBinary>(data, refCtx: new ReferenceContext());
 
         // Verify binary data
         Assert.That(obj2.binaryData.Span.SequenceEqual(testData), Is.True);
@@ -624,6 +689,9 @@ public class TestSerialize
         Assert.That(obj2.emptyBinaryData.Length, Is.EqualTo(0));
     }
 
+    /// <summary>
+    /// Tests round-trip serialization of empty binary arrays.
+    /// </summary>
     [Test]
     public void TestBindBinary_EmptyArray()
     {
@@ -632,10 +700,10 @@ public class TestSerialize
         obj.emptyBinaryData = ReadOnlyMemory<byte>.Empty;
 
         // Serialize
-        ReadOnlyMemory<byte> data = BinaryParser.Encode(obj, null, new ReferenceContext());
+        ReadOnlyMemory<byte> data = PackedBinarySerializer.Encode(obj, refCtx: new ReferenceContext());
 
         // Deserialize
-        TestObjectBinary obj2 = BinaryParser.Decode<TestObjectBinary>(data, null, new ReferenceContext());
+        TestObjectBinary obj2 = PackedBinarySerializer.Decode<TestObjectBinary>(data, refCtx: new ReferenceContext());
 
         // Verify both arrays are empty
         Assert.That(obj2.binaryData.IsEmpty, Is.True);
@@ -644,6 +712,9 @@ public class TestSerialize
         Assert.That(obj2.emptyBinaryData.Length, Is.EqualTo(0));
     }
 
+    /// <summary>
+    /// Tests round-trip serialization of large binary data.
+    /// </summary>
     [Test]
     public void TestBindBinary_LargeData()
     {
@@ -659,10 +730,10 @@ public class TestSerialize
         obj.emptyBinaryData = ReadOnlyMemory<byte>.Empty;
 
         // Serialize
-        ReadOnlyMemory<byte> data = BinaryParser.Encode(obj, null, new ReferenceContext());
+        ReadOnlyMemory<byte> data = PackedBinarySerializer.Encode(obj, refCtx: new ReferenceContext());
 
         // Deserialize
-        TestObjectBinary obj2 = BinaryParser.Decode<TestObjectBinary>(data, null, new ReferenceContext());
+        TestObjectBinary obj2 = PackedBinarySerializer.Decode<TestObjectBinary>(data, refCtx: new ReferenceContext());
 
         // Verify large binary data
         Assert.That(obj2.binaryData.Span.SequenceEqual(largeData), Is.True);
@@ -676,6 +747,9 @@ public class TestSerialize
         Assert.That(obj2.emptyBinaryData.IsEmpty, Is.True);
     }
 
+    /// <summary>
+    /// Tests round-trip serialization of nullable values.
+    /// </summary>
     [Test]
     public void TestBindNullableValue_RoundTrip()
     {
@@ -683,36 +757,41 @@ public class TestSerialize
         obj.intValue = 42;
         obj.floatValue = null;
 
-        ReadOnlyMemory<byte> data = BinaryParser.Encode(obj, null, new ReferenceContext());
-        TestObjectNullable obj2 = BinaryParser.Decode<TestObjectNullable>(data, null, new ReferenceContext());
+        ReadOnlyMemory<byte> data = PackedBinarySerializer.Encode(obj, refCtx: new ReferenceContext());
+        TestObjectNullable obj2 = PackedBinarySerializer.Decode<TestObjectNullable>(data, refCtx: new ReferenceContext());
 
         Assert.That(obj2.intValue, Is.EqualTo(42));
         Assert.That(obj2.floatValue, Is.Null);
     }
 
+    /// <summary>
+    /// Tests that missing keys leave nullable values null.
+    /// </summary>
     [Test]
     public void TestBindNullableValue_AllMissingKeys_LoadNull()
     {
         // Encode an unrelated object so the nullable container's keys are entirely absent.
         TestObjectEnum obj = new TestObjectEnum();
-        ReadOnlyMemory<byte> data = BinaryParser.Encode(obj, null, new ReferenceContext());
-        TestObjectNullable obj2 = BinaryParser.Decode<TestObjectNullable>(data, null, new ReferenceContext());
+        ReadOnlyMemory<byte> data = PackedBinarySerializer.Encode(obj, refCtx: new ReferenceContext());
+        TestObjectNullable obj2 = PackedBinarySerializer.Decode<TestObjectNullable>(data, refCtx: new ReferenceContext());
 
         Assert.That(obj2.intValue, Is.Null);
         Assert.That(obj2.floatValue, Is.Null);
     }
 
+    /// <summary>
+    /// Tests that deserializing null nullable values resets stale destination values.
+    /// </summary>
     [Test]
     public void TestBindNullableValue_OverwrittenNull_StaysNull()
     {
         // A destination holding a stale value must be reset to null when the saved flag is false.
         TestObjectNullable src = new TestObjectNullable();
-        ReadOnlyMemory<byte> data = BinaryParser.Encode(src, null, new ReferenceContext());
-        TestObjectNullable obj2 = BinaryParser.Decode<TestObjectNullable>(
+        ReadOnlyMemory<byte> data = PackedBinarySerializer.Encode(src, refCtx: new ReferenceContext());
+        TestObjectNullable obj2 = PackedBinarySerializer.Decode<TestObjectNullable>(
             data,
             static (SerializeReadNode _) => new TestObjectNullable { intValue = 99, floatValue = 1.5f },
-            null,
-            new ReferenceContext());
+            refCtx: new ReferenceContext());
 
         Assert.That(obj2.intValue, Is.Null);
         Assert.That(obj2.floatValue, Is.Null);

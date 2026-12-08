@@ -5,13 +5,8 @@ using Alco.Rendering;
 namespace Alco.Editor.Extensibility;
 
 /// <summary>
-/// The editor's built-in defaults: the document factories for the asset types the
-/// engine ships editors for, the default particle preview environment, the File and
-/// Window menus, the particle effect asset templates and the engine's meta types.
-/// <see cref="EditorSystem"/> registers this module first, so modules passed to it
-/// can override any of these registrations.
-/// <br/>The menu items resolve the shell (<see cref="EditorSystem"/>) lazily through
-/// the service bag: the module runs while the shell is still being constructed.
+/// The editor's built-in defaults: document factories for engine asset types, the default particle preview environment, File and Window menus, particle effect templates and engine meta types.
+/// <see cref="EditorSystem"/> registers this module first, so later modules can override any of these registrations.
 /// </summary>
 public sealed class BuiltInEditorModule : IEditorModule
 {
@@ -44,28 +39,40 @@ public sealed class BuiltInEditorModule : IEditorModule
         {
             Shortcut = "Ctrl+S",
             IsEnabled = () => registry.Services.Get<EditorSystem>().Documents.ActiveDocument is { IsDirty: true, IsReadOnly: false },
+            IsVisible = () => registry.Services.Get<EditorSystem>().ActiveMode?.Id == EditorSystem.AssetEditorModeId,
         });
-        registry.Menus.AddItem("File/Exit", new EditorMenuItem(() => context.Engine.Stop())
+        registry.Menus.AddItem("File/Exit", new EditorMenuItem(
+            () => registry.Services.Get<EditorSystem>().RequestExit()));
+        registry.Menus.AddItem(EditorSystem.WindowMenuTitle + "/Toggle Left Sidebar", new EditorMenuItem(
+            () => registry.Services.Get<EditorSystem>().Workspace.ToggleLeftSidebar())
         {
-            Shortcut = "Esc",
-        });
-        registry.Menus.AddItem(EditorSystem.WindowMenuTitle + "/Asset Browser", new EditorMenuItem(() =>
-        {
-            EditorSystem shell = registry.Services.Get<EditorSystem>();
-            shell.AssetBrowserOpen = !shell.AssetBrowserOpen;
-        })
-        {
-            IsChecked = () => registry.Services.Get<EditorSystem>().AssetBrowserOpen,
+            Shortcut = "Ctrl+B",
+            IsEnabled = () => registry.Services.Get<EditorSystem>().Workspace.HasRegionWindows(EditorDockRegion.Left),
         });
         registry.Menus.AddItem(EditorSystem.WindowMenuTitle + "/Reset Layout", new EditorMenuItem(
             () => registry.Services.Get<EditorSystem>().RequestResetLayout()));
+
+        registry.Modes.Register(new AssetEditorMode(() => registry.Services.Get<EditorSystem>()));
+
+        registry.Windows.Register(new EditorWindow(EditorSystem.AssetDocumentWindowId, "Asset Document",
+            _ => registry.Services.Get<EditorSystem>().Documents.DrawDocuments()));
+        registry.Windows.Register(new EditorWindow(EditorSystem.AssetBrowserWindowId, "Asset Browser",
+            _ => registry.Services.Get<EditorSystem>().AssetBrowser.DrawContent())
+        {
+            DefaultRegion = EditorDockRegion.Left,
+        });
+        registry.Windows.Register(new EditorWindow(EditorSystem.InspectorWindowId, "Inspector",
+            _ => registry.Services.Get<EditorSystem>().Inspector.DrawContent())
+        {
+            DefaultRegion = EditorDockRegion.Right,
+        });
 
         // Asset templates: the particle effect starters.
         registry.AssetTemplates.Register(new ParticleEffect2DTemplate());
         registry.AssetTemplates.Register(new ParticleEffect3DTemplate());
 
         // Meta types: the engine's meta sidecars.
-        registry.MetaTypes.Register<Texture2DMeta>();
+        registry.MetaTypes.Register<ImageMeta>();
     }
 
     /// <summary>The minimal 2D particle effect starter (see <see cref="ParticleEffectTemplates"/>).</summary>

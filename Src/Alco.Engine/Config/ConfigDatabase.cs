@@ -4,6 +4,7 @@ using System.Collections.Frozen;
 using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
@@ -23,11 +24,14 @@ public class ConfigDatabase
     private readonly ConcurrentLruCache<Type, AccessTypeInfo> _accessTypeInfos = new(64);
 
     private readonly ConcurrentDictionary<Type, FrozenDictionary<string, Configable>> _configs = new();
+    private readonly ConcurrentDictionary<Type, Array> _typedConfigArrays = new();
+    private readonly Func<Type, FrozenDictionary<string, Configable>> _buildTypedConfigsDictionary;
     private readonly List<Configable> _configsList = new();
+    private readonly List<Configable> _runtimeConfigs = new();
     private readonly ArrayBuffer<Configable?> _tempConfigs = new();
 
     private readonly JsonPreprocessor _jsonPreprocessor;
-    private readonly JsonSerializerOptions _jsonSerializerOptions;
+    private JsonSerializerOptions _jsonSerializerOptions;
 
     private readonly Action<string> _onError;
 
@@ -79,17 +83,39 @@ public class ConfigDatabase
     /// </summary>
     /// <typeparam name="T">The type of the configs to get.</typeparam>
     /// <returns>All configs of the specified type.</returns>
-    public IEnumerable<T> GetConfigs<T>() where T : Configable
+    public ImmutableArray<T> GetConfigs<T>() where T : Configable
     {
         TryUpdateConfigs();
-        var values = GetTypedConfigsDictionary(typeof(T)).Values;
-        foreach (var value in values)
+        Type type = typeof(T);
+        if (_typedConfigArrays.TryGetValue(type, out Array? cached))
         {
-            if (value is T t)
+            return ImmutableCollectionsMarshal.AsImmutableArray((T[])cached);
+        }
+
+        ImmutableArray<Configable> values = GetTypedConfigsDictionary(type).Values;
+        if (values.Length == 0)
+        {
+            T[] empty = Array.Empty<T>();
+            _typedConfigArrays.TryAdd(type, empty);
+            return ImmutableCollectionsMarshal.AsImmutableArray(empty);
+        }
+
+        T[] typed = new T[values.Length];
+        int count = 0;
+        for (int i = 0; i < values.Length; i++)
+        {
+            if (values[i] is T t)
             {
-                yield return t;
+                typed[count++] = t;
             }
         }
+        if (count != typed.Length)
+        {
+            Array.Resize(ref typed, count);
+        }
+
+        T[] stored = (T[])_typedConfigArrays.GetOrAdd(type, typed);
+        return ImmutableCollectionsMarshal.AsImmutableArray(stored);
     }
 
     /// <summary>
@@ -110,6 +136,7 @@ public class ConfigDatabase
     {
         ArgumentNullException.ThrowIfNull(onError);
         _onError = onError;
+        _buildTypedConfigsDictionary = BuildTypedConfigsDictionary;
 
         HashSet<Type> rootTypes = new HashSet<Type>();
 
@@ -160,6 +187,96 @@ public class ConfigDatabase
         IJsonTypeInfoResolver? typeInfoResolver = null)
         : this(Array.Empty<Type>(), converters, onError, typeInfoResolver)
     {
+    }
+
+    /// <summary>
+    /// Creates a copy of this database that shares the loaded config objects and preprocessed
+    /// documents but owns independent structural state (file sources, config list, version).
+    /// Mounting file sources, registering configs or reloading on the clone never affects the
+    /// source database and vice versa. The serializer options are rebuilt so config references
+    /// resolve against the clone; asset-linked converters stay shared with the source.
+    /// </summary>
+    /// <param name="onError">Error callback for the clone; when null, reuses this instance's callback.</param>
+    /// <returns>The cloned database.</returns>
+    public ConfigDatabase Clone(Action<string>? onError = null)
+    {
+        lock (_updateLock)
+        {
+            return new ConfigDatabase(this, onError ?? _onError);
+        }
+    }
+
+    /// <summary>
+    /// Rebuilds the serializer options so converters carrying engine-bound state (textures,
+    /// shaders, materials) resolve through the given converters instead of the ones inherited
+    /// from the database's source engine, whose systems may be disposed. Converters whose
+    /// runtime type matches one of <paramref name="engineConverters"/> are replaced. Must be
+    /// called before the database is first used.
+    /// </summary>
+    /// <param name="engineConverters">Converters bound to the current engine's live systems.</param>
+    public void AddConverters(ReadOnlySpan<JsonConverter> engineConverters)
+    {
+        HashSet<Type> replacedTypes = new();
+        foreach (var converter in engineConverters)
+        {
+            replacedTypes.Add(converter.GetType());
+        }
+
+        var options = new JsonSerializerOptions
+        {
+            TypeInfoResolver = _jsonSerializerOptions.TypeInfoResolver,
+            WriteIndented = _jsonSerializerOptions.WriteIndented,
+            AllowTrailingCommas = _jsonSerializerOptions.AllowTrailingCommas,
+            ReadCommentHandling = _jsonSerializerOptions.ReadCommentHandling,
+            UnmappedMemberHandling = _jsonSerializerOptions.UnmappedMemberHandling
+        };
+        foreach (var converter in _jsonSerializerOptions.Converters)
+        {
+            if (converter is not JsonConverterConfigReferenceFactory && !replacedTypes.Contains(converter.GetType()))
+            {
+                options.Converters.Add(converter);
+            }
+        }
+        foreach (var converter in engineConverters)
+        {
+            options.Converters.Add(converter);
+        }
+        options.Converters.Add(new JsonConverterConfigReferenceFactory(this));
+        options.MakeReadOnly();
+        _jsonSerializerOptions = options;
+    }
+
+    /// <summary>Copy constructor for <see cref="Clone"/>; shares config objects, copies mutable containers.</summary>
+    private ConfigDatabase(ConfigDatabase source, Action<string> onError)
+    {
+        _onError = onError;
+        _buildTypedConfigsDictionary = BuildTypedConfigsDictionary;
+        _accessTypeInfos = source._accessTypeInfos;
+
+        _jsonSerializerOptions = new JsonSerializerOptions
+        {
+            TypeInfoResolver = source._jsonSerializerOptions.TypeInfoResolver,
+            WriteIndented = source._jsonSerializerOptions.WriteIndented,
+            AllowTrailingCommas = source._jsonSerializerOptions.AllowTrailingCommas,
+            ReadCommentHandling = source._jsonSerializerOptions.ReadCommentHandling,
+            UnmappedMemberHandling = source._jsonSerializerOptions.UnmappedMemberHandling
+        };
+        foreach (var converter in source._jsonSerializerOptions.Converters)
+        {
+            if (converter is not JsonConverterConfigReferenceFactory)
+            {
+                _jsonSerializerOptions.Converters.Add(converter);
+            }
+        }
+        _jsonSerializerOptions.Converters.Add(new JsonConverterConfigReferenceFactory(this));
+        _jsonSerializerOptions.MakeReadOnly();
+
+        _jsonPreprocessor = source._jsonPreprocessor.Clone(onError);
+        _configsList = new List<Configable>(source._configsList);
+        _runtimeConfigs = new List<Configable>(source._runtimeConfigs);
+        _configs = new ConcurrentDictionary<Type, FrozenDictionary<string, Configable>>(source._configs);
+        _version = source._version;
+        _isDirty = source._isDirty;
     }
 
     /// <summary>
@@ -285,6 +402,57 @@ public class ConfigDatabase
     }
 
     /// <summary>
+    /// [Thread-safe] Adds a runtime-constructed config to the database, replacing any config
+    /// (file-loaded or previously registered) with the same id. Registered configs survive
+    /// reloads; they are re-applied on top of the file-loaded set after every update.
+    /// No file source is touched, so no reload is triggered.
+    /// </summary>
+    /// <param name="config">The config to register; its id must be non-empty.</param>
+    public void Register(Configable config)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        ArgumentException.ThrowIfNullOrWhiteSpace(config.Id);
+
+        lock (_updateLock)
+        {
+            _runtimeConfigs.RemoveAll(c => c.Id == config.Id);
+            _runtimeConfigs.Add(config);
+
+            _configsList.RemoveAll(c => c.Id == config.Id);
+            _configsList.Add(config);
+
+            _configs.Clear();
+            _typedConfigArrays.Clear();
+            IncreaseVersion();
+        }
+    }
+
+    /// <summary>
+    /// [Thread-safe] Removes a config previously added through <see cref="Register"/>.
+    /// The id becomes absent until the next reload restores the file-provided config (if any).
+    /// </summary>
+    /// <param name="id">The id the config was registered under.</param>
+    /// <returns>True if a registered config with the id existed and was removed; otherwise false.</returns>
+    public bool Unregister(string id)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(id);
+
+        lock (_updateLock)
+        {
+            if (_runtimeConfigs.RemoveAll(c => c.Id == id) == 0)
+            {
+                return false;
+            }
+
+            _configsList.RemoveAll(c => c.Id == id);
+            _configs.Clear();
+            _typedConfigArrays.Clear();
+            IncreaseVersion();
+            return true;
+        }
+    }
+
+    /// <summary>
     /// Try to update configs from all file sources if it is dirty.
     /// </summary>
     /// <param name="isForced">If true, forces an update even if the database is not dirty.</param>
@@ -306,6 +474,7 @@ public class ConfigDatabase
             }
 
             _configs.Clear();
+            _typedConfigArrays.Clear();
             _jsonPreprocessor.Preprocess();
 
             var documents = _jsonPreprocessor.AllDocuments.ToArray();
@@ -346,6 +515,14 @@ public class ConfigDatabase
                 }
             }
 
+            // re-apply registered configs on top of the freshly loaded set
+            for (int i = 0; i < _runtimeConfigs.Count; i++)
+            {
+                var runtimeConfig = _runtimeConfigs[i];
+                _configsList.RemoveAll(c => c.Id == runtimeConfig.Id);
+                _configsList.Add(runtimeConfig);
+            }
+
             IncreaseVersion();
             _isDirty = false;
         }
@@ -353,10 +530,12 @@ public class ConfigDatabase
 
     private FrozenDictionary<string, Configable> GetTypedConfigsDictionary(Type type)
     {
-        return _configs.GetOrAdd(
-            type,
-            BuildTypedConfigsDictionary
-        );
+        if (_configs.TryGetValue(type, out FrozenDictionary<string, Configable>? cached))
+        {
+            return cached;
+        }
+
+        return _configs.GetOrAdd(type, _buildTypedConfigsDictionary);
     }
 
     private FrozenDictionary<string, Configable> BuildTypedConfigsDictionary(Type type)
@@ -390,18 +569,12 @@ public class ConfigDatabase
     }
 
     /// <summary>
-    /// Copies every readable and writable instance member from <paramref name="source"/> to
-    /// <paramref name="target"/> (both must share the same runtime type) using the compiled
-    /// member accessor. <see cref="Configable.Id"/> is never copied: identity belongs to the
-    /// target. Members without a public setter (e.g. the runtime-assigned, JsonIgnore'd
-    /// <c>StatConfig.CacheIndex</c>) are not writable through the accessor and are left untouched.
+    /// Copies readable and writable instance members from <paramref name="source"/> to
+    /// <paramref name="target"/>, which must share the same runtime type; <see cref="Configable.Id"/> is never copied.
     /// </summary>
     /// <remarks>
-    /// The accessor does not expose attribute information, so members annotated with
-    /// <see cref="JsonIgnoreAttribute"/> cannot be detected and ARE copied when they have both a
-    /// public getter and a public setter — they would be reset to the source's (freshly
-    /// deserialized) value. No config type currently declares such a member; keep it that way or
-    /// extend the accessor to expose attributes.
+    /// Members marked <see cref="JsonIgnoreAttribute"/> with public getters and setters are copied,
+    /// because the compiled accessor does not expose attributes.
     /// </remarks>
     /// <exception cref="ArgumentException">
     /// <paramref name="source"/> and <paramref name="target"/> have different runtime types.

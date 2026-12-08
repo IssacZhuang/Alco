@@ -11,8 +11,9 @@ using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 using System.Diagnostics.CodeAnalysis;
 using System.Diagnostics;
+using System.Diagnostics.Tracing;
 using System.Runtime;
-using Alco.Profiler;
+using Alco.Graphics.LowLevel;
 
 
 namespace Alco.Engine;
@@ -34,6 +35,8 @@ IDisposable
     private readonly AssetSystem _assetSystem;
 
     private readonly RenderingSystem _renderingSystem;
+    private readonly GlyphCache _glyphCache;
+    private readonly ImageUploadQueue _imageUploadQueue;
     private readonly PriorityList<IEngineSystem> _systems = new PriorityList<IEngineSystem>((x, y) => x.Order.CompareTo(y.Order));
 
     private readonly PngReadbackPipeline _captureReadback;
@@ -160,6 +163,24 @@ IDisposable
     }
 
     /// <summary>
+    /// Gets the shared SDF glyph atlas cache owned by this engine.
+    /// </summary>
+    public GlyphCache GlyphCache
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => _glyphCache;
+    }
+
+    /// <summary>
+    /// Gets the streaming image upload queue pumped each frame by this engine.
+    /// </summary>
+    public ImageUploadQueue ImageUploadQueue
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => _imageUploadQueue;
+    }
+
+    /// <summary>
     /// The shared PNG readback pipeline behind the capture systems. Pumped by the
     /// engine each update; capture owners register a completion callback when
     /// beginning a read.
@@ -228,11 +249,6 @@ IDisposable
     }
 
     /// <summary>
-    /// Gets the process-wide method profiler used by instrumented builds.
-    /// </summary>
-    public MethodProfilerRuntime MethodProfiler => MethodProfilerRuntime.Instance;
-
-    /// <summary>
     /// Check if the engine is disposed
     /// </summary>
     public bool IsDisposed => _disposed != 0;
@@ -254,44 +270,65 @@ IDisposable
 
     #endregion
 
-    public GameEngine(GameEngineSetting setting)
+    /// <summary>
+    /// Initializes a new engine instance with the specified settings.
+    /// </summary>
+    /// <param name="setting">The engine configuration.</param>
+    /// <param name="assetSystem">
+    /// Asset system to reuse instead of creating a fresh one. Its default file sources, loaders
+    /// and hot reloaders are then assumed to be registered already; load results (textures,
+    /// materials) are shared with the providing engine. Used to keep config-embedded asset
+    /// instances identical to the ones this engine loads.
+    /// </param>
+    public GameEngine(GameEngineSetting setting, AssetSystem? assetSystem = null)
     {
         _setting = setting;
         _synchronizationContext = new GameSynchronizationContext();
-        _assetSystem = new AssetSystem(this, _setting.Assets.IsProfilingEnabled);
+        bool ownsAssetSystem = assetSystem == null;
+        _assetSystem = assetSystem ?? new AssetSystem(this, _setting.Assets.IsProfilingEnabled);
 
-        _graphicsDevice = CreateGraphicsDevice(_setting.Graphics, 0);
+        bool headless = _setting.Platform is ConsolePlatform || !_setting.HasGPU;
+        _graphicsDevice = CreateGraphicsDevice(_setting.Graphics, headless);
 
+        ulong textureHeapBytes = _setting.Graphics.TextureHeapByteCount > 0
+            ? _setting.Graphics.TextureHeapByteCount
+            : (_setting.HasGPU ? 64ul * 1024 * 1024 : 4ul * 1024 * 1024);
+        ulong bufferHeapBytes = _setting.Graphics.BufferHeapByteCount > 0
+            ? _setting.Graphics.BufferHeapByteCount
+            : (_setting.HasGPU ? 64ul * 1024 * 1024 : 1ul * 1024 * 1024);
+        ulong uploadStagingBytes = _setting.Graphics.UploadStagingByteCount > 0
+            ? _setting.Graphics.UploadStagingByteCount
+            : (_setting.HasGPU ? 16ul * 1024 * 1024 : 1ul * 1024 * 1024);
         _renderingSystem = new RenderingSystem(
-            this,
             _graphicsDevice,
-            _setting.Graphics.PreferredHDRFormat,
-            _setting.Graphics.PreferredDepthStencilFormat,
-            // Module-name probes resolve via dashed-name matching over
-            // asset-system assets.
-            ShaderModuleResolver.Create(
-                path => _assetSystem.TryGetStream(path, out Stream? stream) ? stream : null,
-                () => _assetSystem.AllAssetNames),
-            CreateShaderCacheDirectory(_setting.Graphics)
-            );
+            textureHeapBytes,
+            bufferHeapBytes,
+            uploadStagingByteCount: uploadStagingBytes,
+            shaderOptions: CreateShaderCompilerOptions());
 
-        _builtInAssets = new BuiltInAssets(_assetSystem, _renderingSystem);
+        _glyphCache = new GlyphCache(_renderingSystem);
+        _imageUploadQueue = new ImageUploadQueue(_renderingSystem);
+
+        _builtInAssets = new BuiltInAssets(_assetSystem, _renderingSystem.Shaders);
 
         _audioDevice = CreateAudioDevice(_setting.Audio);
 
-        foreach (var fileSource in CreateDefaultFileSources())
+        if (ownsAssetSystem)
         {
-            _assetSystem.AddFileSource(fileSource);
-        }
+            foreach (var fileSource in CreateDefaultFileSources())
+            {
+                _assetSystem.AddFileSource(fileSource);
+            }
 
-        foreach (var assetLoader in CreateDefaultAssetLoaders())
-        {
-            _assetSystem.RegisterAssetLoader(assetLoader);
-        }
+            foreach (var assetLoader in CreateDefaultAssetLoaders())
+            {
+                _assetSystem.RegisterAssetLoader(assetLoader);
+            }
 
-        foreach (var assetHotReloader in CreateDefaultAssetHotReloaders())
-        {
-            _assetSystem.RegisterAssetHotReloader(assetHotReloader);
+            foreach (var assetHotReloader in CreateDefaultAssetHotReloaders())
+            {
+                _assetSystem.RegisterAssetHotReloader(assetHotReloader);
+            }
         }
 
         _platform = _setting.Platform ?? new Sdl3Platform();
@@ -303,14 +340,12 @@ IDisposable
 
         //main view
         _mainView = CreateView(_setting.View);
-        _mainPresenter = new ViewPresenter(_mainView);
+        _mainPresenter = new ViewPresenter(_mainView, _renderingSystem);
 
         // Engine-managed capture systems: one shared PNG readback pipeline serves both
-        // the render-graph captures (content chain, ImGui excluded) and the swapchain
-        // captures (presented frame, ImGui included). Hosts assign the active render
-        // pipeline to RenderCaptureSystem when they build their pipelines. Headless
-        // (no swapchain) swapchain captures fall back to the render-graph chain tail.
-        _captureReadback = new PngReadbackPipeline(_graphicsDevice);
+        // offscreen render captures and swapchain captures. Headless (no swapchain)
+        // swapchain captures fall back to the render-graph chain tail.
+        _captureReadback = new PngReadbackPipeline(_graphicsDevice) { EncodingMode = PngEncodeMode.Fast };
         _renderCaptureSystem = new RenderCaptureSystem(this, _captureReadback);
         AddSystem(_renderCaptureSystem);
         _swapchainCaptureSystem = new SwapchainCaptureSystem(this, _captureReadback)
@@ -319,8 +354,10 @@ IDisposable
         };
         AddSystem(_swapchainCaptureSystem);
 
-        // Auto-initialize debug stats overlay as an engine-managed system.
-        AddSystem(new DebugStatsSystem(this));
+        if (_setting.EnableDebugStats)
+        {
+            AddSystem(new DebugStatsSystem(this));
+        }
 
         _preferenceSerializerOption = new JsonSerializerOptions
         {
@@ -364,8 +401,9 @@ IDisposable
 
 
         _mainThreadId = Environment.CurrentManagedThreadId;
+        Gpu.SetErrorCallback(OnGpuError);
 
-        _platform.OnTick += InternalTick;
+        _platform.OnTick += ExecuteTickBody;
         _platform.OnUpdate += InternalUpdate;
         InternalStart();
         _platform.RunMainLoop(_setting.RunOnce);
@@ -408,34 +446,10 @@ IDisposable
 
     }
 
-    private void InternalTick(float delta)
-    {
-        if (!_setting.EnableMethodProfiling)
-        {
-            ExecuteTickBody(delta);
-            return;
-        }
-
-        MethodProfilerTickToken profilerTick = MethodProfiler.BeginTick();
-        if (!profilerTick.IsValid)
-        {
-            ExecuteTickBody(delta);
-            return;
-        }
-
-        try
-        {
-            ExecuteTickBody(delta);
-        }
-        finally
-        {
-            MethodProfiler.EndTick(profilerTick);
-        }
-    }
-
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void ExecuteTickBody(float delta)
     {
+        using var timing = EngineTimingEventSource.Instance.Begin(isTick: true);
         OnSystemTick(delta);
         try
         {
@@ -451,7 +465,12 @@ IDisposable
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void InternalUpdate(float delta)
     {
+        using var timing = EngineTimingEventSource.Instance.Begin(isTick: false);
         _profiler.Update(Stopwatch.GetTimestamp());
+
+        // Reclaim completed GPU uploads and pump budgeted streaming texture uploads before callbacks.
+        _renderingSystem.Tick();
+        _imageUploadQueue.Pump();
 
         // Process any callbacks queued for the main thread
         _synchronizationContext.ProcessCallbacks();
@@ -464,8 +483,6 @@ IDisposable
 
         // Acquire the swapchain surface for this frame
         _mainPresenter.BeginFrame();
-
-        EventOnUpdate?.Invoke(delta);
 
         OnSystemUpdate(delta);
 
@@ -480,9 +497,6 @@ IDisposable
         }
 
         OnSystemEndFrame(delta);
-
-        // Per-frame resource disposal (deferred GPU resource destruction)
-        EventOnEndFrame?.Invoke();
 
         // Present the frame
         _mainPresenter.EndFrame();
@@ -531,16 +545,27 @@ IDisposable
         }
     }
 
-    public void Dispose()
+    /// <summary>
+    /// Stops systems and releases engine resources. Virtual so derived engines can
+    /// suppress disposal when their systems must outlive them (e.g. a shared
+    /// config-database donor engine); overrides must respect <see cref="IsDisposed"/>.
+    /// </summary>
+    public virtual void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        _graphicsDevice.WaitIdle();
         OnSystemDispose();
         _mainPresenter.Dispose();
         MainView.Close();
         _platform.Dispose();
         _captureReadback.Dispose();
+        _imageUploadQueue.Dispose();
 
         EventOnDispose?.Invoke();
+        _glyphCache.Dispose();
+        _renderingSystem.Dispose();
+        _graphicsDevice.Destroy();
+        Gpu.SetErrorCallback(null);
         GC.SuppressFinalize(this);
     }
 
@@ -610,11 +635,21 @@ IDisposable
         _platform.StopMainLoop();
     }
 
+    /// <summary>
+    /// Registers a system to be driven by the engine lifecycle.
+    /// </summary>
+    /// <param name="system">The system to add.</param>
     public void AddSystem(IEngineSystem system)
     {
         _systems.Add(system);
     }
 
+    /// <summary>
+    /// Attempts to find a registered system of the specified type.
+    /// </summary>
+    /// <typeparam name="T">The system type to find.</typeparam>
+    /// <param name="system">The matching system when found.</param>
+    /// <returns>True if a matching system was found; otherwise false.</returns>
     public bool TryGetSystem<T>([NotNullWhen(true)] out T? system)
     {
         for (int i = 0; i < _systems.Count; i++)
@@ -629,6 +664,10 @@ IDisposable
         return false;
     }
 
+    /// <summary>
+    /// Forces a full garbage collection, optionally compacting the large object heap.
+    /// </summary>
+    /// <param name="compactLOH">Whether to compact the large object heap once.</param>
     public static void DoGarbageCollection(bool compactLOH = false)
     {
         if (compactLOH)
@@ -643,6 +682,10 @@ IDisposable
         }
     }
 
+    /// <summary>
+    /// Gets the current memory pressure based on managed heap load thresholds.
+    /// </summary>
+    /// <returns>The current memory pressure level.</returns>
     public static MemoryPressure GetMemoryPressure()
     {
         GCMemoryInfo gCMemoryInfo = GC.GetGCMemoryInfo();
@@ -726,4 +769,79 @@ IDisposable
 
     #endregion
 
+    [EventSource(Name = "Alco-Engine-Timing")]
+    private sealed class EngineTimingEventSource : EventSource
+    {
+        public static readonly EngineTimingEventSource Instance = new();
+
+        private long _tickSequence;
+        private long _updateSequence;
+
+        private EngineTimingEventSource()
+        {
+        }
+
+        /// <summary>Starts a timing scope if Informational events are enabled.</summary>
+        [NonEvent]
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public EngineTimingScope Begin(bool isTick)
+        {
+            if (!IsEnabled(EventLevel.Informational, EventKeywords.None))
+            {
+                return default;
+            }
+
+            long sequence;
+            if (isTick)
+            {
+                sequence = Interlocked.Increment(ref _tickSequence);
+                TickBegin(sequence);
+            }
+            else
+            {
+                sequence = Interlocked.Increment(ref _updateSequence);
+                UpdateBegin(sequence);
+            }
+
+            return new EngineTimingScope(sequence, isTick);
+        }
+
+        /// <summary>Marks the start of a tick.</summary>
+        [Event(1, Level = EventLevel.Informational)]
+        public void TickBegin(long sequence) => WriteEvent(1, sequence);
+
+        /// <summary>Marks the end of a tick.</summary>
+        [Event(2, Level = EventLevel.Informational)]
+        public void TickEnd(long sequence) => WriteEvent(2, sequence);
+
+        /// <summary>Marks the start of an update.</summary>
+        [Event(3, Level = EventLevel.Informational)]
+        public void UpdateBegin(long sequence) => WriteEvent(3, sequence);
+
+        /// <summary>Marks the end of an update.</summary>
+        [Event(4, Level = EventLevel.Informational)]
+        public void UpdateEnd(long sequence) => WriteEvent(4, sequence);
+    }
+
+    private readonly struct EngineTimingScope(long sequence, bool isTick) : IDisposable
+    {
+        /// <summary>Writes the matching end marker for an active scope.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void Dispose()
+        {
+            if (sequence == 0)
+            {
+                return;
+            }
+
+            if (isTick)
+            {
+                EngineTimingEventSource.Instance.TickEnd(sequence);
+            }
+            else
+            {
+                EngineTimingEventSource.Instance.UpdateEnd(sequence);
+            }
+        }
+    }
 }

@@ -14,6 +14,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="Scene\World3DSceneData.slang" LogicalName="World3DSceneData.slang" />
+    <EmbeddedResource Include="Assets\Shaders\**\*.slang" LogicalName="%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <ItemGroup>
     <Content Include="$(MSBuildThisFileDirectory)Assets\**\*.*">
       <Link>Assets/%(RecursiveDir)%(Filename)%(Extension)</Link>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>

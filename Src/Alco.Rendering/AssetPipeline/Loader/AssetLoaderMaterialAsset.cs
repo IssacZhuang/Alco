@@ -6,48 +6,37 @@ using Alco.IO;
 namespace Alco.Rendering;
 
 /// <summary>
-/// Loads material asset files (<c>.amat</c>) directly into <see cref="MaterialAsset"/>s —
-/// no DTO layer: resource references land typed — textures load through the asset system,
-/// the surface resolves and validates into a <see cref="ShaderLibrary"/>, parameters and
-/// PBR factors read as vectors/colors. A bad reference (missing texture, unknown module,
-/// unknown field, unknown <c>$type</c>) fails here, at load time, with the file's name.
+/// Asset loader for material definition files (<c>.amat</c>) into <see cref="MaterialAsset"/> instances.
 /// </summary>
 public class AssetLoaderMaterialAsset : BaseAssetLoader<MaterialAsset>
 {
     private readonly JsonSerializerOptions _options;
 
-    public AssetLoaderMaterialAsset(AssetSystem assetSystem, ShaderSystem shaderSystem, IJsonTypeInfoResolver? typeInfoResolver = null)
+    /// <summary>Initializes a new instance of the <see cref="AssetLoaderMaterialAsset"/> class.</summary>
+    /// <param name="assetSystem">The asset system used to load referenced texture assets.</param>
+    /// <param name="typeInfoResolver">Optional JSON type metadata resolver; reflection-based when null.</param>
+    public AssetLoaderMaterialAsset(AssetSystem assetSystem, IJsonTypeInfoResolver? typeInfoResolver = null)
     {
-        _options = CreateJsonOptions(assetSystem, shaderSystem, typeInfoResolver);
+        ArgumentNullException.ThrowIfNull(assetSystem);
+        _options = CreateJsonOptions(assetSystem, typeInfoResolver);
     }
 
-    /// <inheritdoc />
+    /// <inheritdoc/>
     public override string Name => "MaterialAsset(.amat)";
 
-    /// <inheritdoc />
+    /// <inheritdoc/>
     public override IReadOnlyList<string> FileExtensions => [FileExt.Material];
 
-    /// <summary>
-    /// Material files are polymorphic: the concrete family type is picked by the file's
-    /// <c>$type</c> discriminator, so any type assignable to <see cref="MaterialAsset"/>
-    /// is a valid load request, not just the base type itself.
-    /// </summary>
-    /// <param name="type">The type of the asset.</param>
-    /// <returns>True if the type is <see cref="MaterialAsset"/> or one of its family types.</returns>
-    public override bool CanHandleType(Type type)
-    {
-        return type.IsAssignableTo(typeof(MaterialAsset));
-    }
+    /// <inheritdoc/>
+    public override bool CanHandleType(Type type) => type.IsAssignableTo(typeof(MaterialAsset));
 
-    /// <summary>
-    /// The serializer options material asset files parse with: author-friendly (camelCase,
-    /// comments and trailing commas tolerated), strict about unmapped members, polymorphic
-    /// over <see cref="MaterialAsset"/>, with the material converters (textures, shader
-    /// libraries, vectors/colors, enums). Exposed for tests and tooling that parse
-    /// material files outside the asset system.
-    /// </summary>
-    public static JsonSerializerOptions CreateJsonOptions(AssetSystem assetSystem, ShaderSystem shaderSystem, IJsonTypeInfoResolver? typeInfoResolver = null)
+    /// <summary>Creates the serializer options used to parse <c>.amat</c> material files.</summary>
+    /// <param name="assetSystem">The asset system used to resolve texture slots.</param>
+    /// <param name="typeInfoResolver">Optional JSON type metadata resolver.</param>
+    /// <returns>The configured read-only serializer options.</returns>
+    public static JsonSerializerOptions CreateJsonOptions(AssetSystem assetSystem, IJsonTypeInfoResolver? typeInfoResolver = null)
     {
+        ArgumentNullException.ThrowIfNull(assetSystem);
         var options = new JsonSerializerOptions(JsonSerializerDefaults.Web)
         {
             AllowTrailingCommas = true,
@@ -58,22 +47,22 @@ public class AssetLoaderMaterialAsset : BaseAssetLoader<MaterialAsset>
         options.Converters.Add(new JsonConverterMaterialVector3());
         options.Converters.Add(new JsonConverterMaterialVector4());
         options.Converters.Add(new JsonConverterShaderValue());
-        options.Converters.Add(new JsonConverterMaterialTexture(assetSystem));
-        options.Converters.Add(new JsonConverterShaderLibrary(shaderSystem));
-        options.Converters.Add(new JsonConverterBlendState());
-        options.Converters.Add(new JsonConverterDepthStencilState());
+        options.Converters.Add(new JsonConverterImage(assetSystem));
         options.Converters.Add(new JsonStringEnumConverter());
         options.MakeReadOnly();
         return options;
     }
 
-    /// <inheritdoc />
+    /// <inheritdoc/>
     public override object CreateAsset(in AssetLoadContext context)
     {
         MaterialAsset asset;
         try
         {
-            asset = JsonSerializer.Deserialize<MaterialAsset>(context.GetData(), _options)
+            ReadOnlySpan<byte> data = context.GetData();
+            if (data.StartsWith([(byte)0xEF, (byte)0xBB, (byte)0xBF]))
+                data = data[3..];
+            asset = JsonSerializer.Deserialize<MaterialAsset>(data, _options)
                 ?? throw new InvalidDataException("The file is empty.");
         }
         catch (Exception exception) when (exception is JsonException or InvalidDataException)
@@ -93,8 +82,6 @@ public class AssetLoaderMaterialAsset : BaseAssetLoader<MaterialAsset>
         asset.Name = string.IsNullOrWhiteSpace(asset.Name)
             ? Path.GetFileNameWithoutExtension(context.Filename)
             : asset.Name.Trim();
-        // The roundtrippable reference path for assets embedding this material (see
-        // MaterialAsset.SourceFile): the resolved entry path, e.g. "Materials/Water.amat".
         asset.SourceFile = context.Filename;
         return asset;
     }

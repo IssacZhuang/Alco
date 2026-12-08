@@ -5,6 +5,7 @@ using Alco.IO;
 
 namespace Alco.IO.Test;
 
+/// <summary>Tests package entry alignment and builder output consistency.</summary>
 public class TestPackageBuilderAlignment
 {
     private static (byte[] Package, long MetaLength) BuildPackage(int alignment)
@@ -20,27 +21,36 @@ public class TestPackageBuilderAlignment
         return (package, metaLength);
     }
 
+    /// <summary>Tests PackedBinary metadata framing and alignment relative to the content base.</summary>
     [Test]
     public void AlignmentMovesEntryStarts()
     {
         const int alignment = 16;
         (byte[] package, long metaLength) = BuildPackage(alignment);
-        long contentBase = 12 + metaLength;
+        int contentBase = checked((int)(12 + metaLength));
+        ReadOnlyMemory<byte> metaBytes = package.AsMemory(12, (int)metaLength);
+        byte[] expected = [4, 5, 6, 7, 8, 9, 10, 11, 12, 13];
 
         using PackageReader<PackageMeta> reader = PackageReader<PackageMeta>.OpenMemory(package);
         Assert.Multiple(() =>
         {
+            Assert.That(package.AsSpan(0, 4).SequenceEqual("alco"u8), Is.True);
+            Assert.That(metaBytes.Span[..4].SequenceEqual("APKB"u8), Is.True);
+            Assert.That(metaBytes.ToArray(), Is.EqualTo(PackedBinarySerializer.Encode(reader.Meta, elideDefaults: false)));
             Assert.That(reader.TryGetEntry("a", out PackageEntry? entryA), Is.True);
-            Assert.That(entryA!.Start % alignment, Is.EqualTo(0), "first entry must start aligned");
+            Assert.That(entryA!.Start, Is.Zero);
             Assert.That(reader.TryGetEntry("b", out PackageEntry? entryB), Is.True);
-            Assert.That(entryB!.Start % alignment, Is.EqualTo(0), "second entry must start aligned");
+            Assert.That(entryB!.Start, Is.EqualTo(alignment));
+            Assert.That(package.AsSpan(contentBase, 3).ToArray(), Is.EqualTo(new byte[] { 1, 2, 3 }));
+            Assert.That(package.AsSpan(contentBase + alignment, expected.Length).ToArray(), Is.EqualTo(expected));
 
             byte[] buffer = new byte[entryB.Size];
             reader.ReadByEntry(entryB, buffer);
-            Assert.That(buffer, Is.EqualTo(new byte[] { 4, 5, 6, 7, 8, 9, 10, 11, 12, 13 }), "entry content must round-trip");
+            Assert.That(buffer, Is.EqualTo(expected), "entry content must round-trip");
         });
     }
 
+    /// <summary>Tests that alignment 1 packs entries back to back.</summary>
     [Test]
     public void DefaultAlignmentPacksBackToBack()
     {
@@ -58,6 +68,7 @@ public class TestPackageBuilderAlignment
         });
     }
 
+    /// <summary>Tests that stream and byte-array builds produce identical output.</summary>
     [Test]
     public void BuildStreamMatchesBuildBytes()
     {
@@ -79,6 +90,7 @@ public class TestPackageBuilderAlignment
         Assert.That(stream.ToArray(), Is.EqualTo(fromBytes), "stream output must be byte-identical to array output");
     }
 
+    /// <summary>Tests that invalid alignment values are rejected.</summary>
     [Test]
     public void InvalidAlignmentIsRejected()
     {

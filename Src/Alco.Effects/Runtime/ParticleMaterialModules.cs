@@ -1,66 +1,51 @@
-using System.Threading;
-using Alco.Rendering;
+using Alco.Graphics;
 
 namespace Alco.Effects;
 
 /// <summary>
-/// The material modules registered with one particle system (see
-/// <see cref="IParticleMaterialModule"/>): a list serialized on the owning
-/// system's shared gate, so module registration, material publication and the
-/// binding refresh are atomic against each other. The gate is reentrant, so a
-/// module may safely call back into its system from
-/// <see cref="IParticleMaterialModule.ConfigureMaterial"/>.
+/// Thread-safe collection of <see cref="IParticleMaterialModule"/> registrations synchronized by the owning particle system's material lock.
 /// </summary>
-internal sealed class ParticleMaterialModules
+internal sealed class ParticleMaterialModules(Lock syncLock)
 {
-    private readonly Lock _gate;
+    private readonly Lock _syncLock = syncLock ?? throw new ArgumentNullException(nameof(syncLock));
     private readonly List<IParticleMaterialModule> _modules = [];
 
-    /// <summary>Creates the module list sharing the owning system's gate.</summary>
-    /// <param name="gate">The owning system's shared, reentrant gate.</param>
-    public ParticleMaterialModules(Lock gate)
-    {
-        _gate = gate;
-    }
-
-    /// <summary>Registers the module.</summary>
+    /// <summary>Registers a module and returns a disposable unregistration handle.</summary>
     /// <param name="module">The module to register.</param>
-    /// <returns>The unregistration handle; dispose it to remove the module.</returns>
     public IDisposable Add(IParticleMaterialModule module)
     {
-        lock (_gate)
-        {
-            _modules.Add(module);
-        }
+        using Lock.Scope _ = _syncLock.EnterScope();
+        _modules.Add(module);
         return new Registration(this, module);
     }
 
-    /// <summary>Applies every registered module to one material.</summary>
-    /// <param name="material">The material to configure.</param>
-    public void Apply(GraphicsMaterial material)
+    /// <summary>Applies all registered modules onto <paramref name="material"/>.</summary>
+    /// <param name="material">The target render material.</param>
+    public void Apply(Material material)
     {
-        lock (_gate)
-        {
-            for (int i = 0; i < _modules.Count; i++)
-            {
-                _modules[i].ConfigureMaterial(material);
-            }
-        }
+        using Lock.Scope _ = _syncLock.EnterScope();
+        for (int i = 0; i < _modules.Count; i++)
+            _modules[i].ConfigureMaterial(material);
+    }
+
+    /// <summary>Clears all registered modules during teardown.</summary>
+    public void Clear()
+    {
+        using Lock.Scope _ = _syncLock.EnterScope();
+        _modules.Clear();
     }
 
     private void Remove(IParticleMaterialModule module)
     {
-        lock (_gate)
-        {
-            _modules.Remove(module);
-        }
+        using Lock.Scope _ = _syncLock.EnterScope();
+        _modules.Remove(module);
     }
 
     private sealed class Registration(ParticleMaterialModules owner, IParticleMaterialModule module) : IDisposable
     {
-        public void Dispose()
-        {
-            owner.Remove(module);
-        }
+        private ParticleMaterialModules? _owner = owner;
+        private readonly IParticleMaterialModule _module = module;
+
+        public void Dispose() => Interlocked.Exchange(ref _owner, null)?.Remove(_module);
     }
 }

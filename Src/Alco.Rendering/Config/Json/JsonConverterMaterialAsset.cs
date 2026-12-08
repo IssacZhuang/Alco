@@ -4,23 +4,30 @@ using Alco.IO;
 namespace Alco.Rendering;
 
 /// <summary>
-/// Json converter for <see cref="MaterialAsset"/> references: an asset references a
-/// material (<c>.amat</c>) by asset path string; the material loads through the asset
-/// system at deserialization time, so a missing material fails at the referencing
-/// asset's load with the file's context.
+/// JSON converter for <see cref="MaterialAsset"/> references resolved through <see cref="AssetSystem"/>;
+/// empty or whitespace paths deserialize as <c>null</c>.
 /// </summary>
 public class JsonConverterMaterialAsset : BaseJsonConverterAsset<MaterialAsset>
 {
+    /// <summary>Initializes a new instance of the <see cref="JsonConverterMaterialAsset"/> class.</summary>
+    /// <param name="assetSystem">The asset system used to resolve material assets.</param>
     public JsonConverterMaterialAsset(AssetSystem assetSystem) : base(assetSystem)
     {
     }
 
+    /// <inheritdoc/>
+    public override MaterialAsset? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        if (reader.TokenType != JsonTokenType.String)
+            throw new JsonException("Expected a material asset path string.");
+
+        string? path = AssetJson.NormalizePath(reader.GetString());
+        return path == null ? null : _assetSystem.Load<MaterialAsset>(path);
+    }
+
+    /// <inheritdoc/>
     public override void Write(Utf8JsonWriter writer, MaterialAsset value, JsonSerializerOptions options)
     {
-        // Write the loadable asset path (stamped by the loader), not the display
-        // name: re-reading the reference must resolve through the asset system, and
-        // the bare name ("Water") matches no file entry or alias ("Materials/Water").
-        // The alias form drops the extension so re-reads stay format-independent.
         writer.WriteStringValue(_assetSystem.GetAliasPath(value.SourceFile ?? value.Name));
     }
 }

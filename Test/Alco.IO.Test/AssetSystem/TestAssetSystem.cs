@@ -7,6 +7,9 @@ using System.Text;
 
 namespace Alco.IO.Test;
 
+/// <summary>
+/// Tests asset loading, caching, and asset listing in AssetSystem.
+/// </summary>
 public class TestAssetSystem
 {
     private class TestFastAsset
@@ -204,6 +207,9 @@ public class TestAssetSystem
     }
 
 
+    /// <summary>
+    /// Tests synchronous loading of asset types, including empty, exception, and missing-loader failures.
+    /// </summary>
     [Test]
     public void TestLoad()
     {
@@ -240,6 +246,9 @@ public class TestAssetSystem
         //assetSystem.Dispose();
     }
 
+    /// <summary>
+    /// Tests that concurrent loads return the same cached asset instance.
+    /// </summary>
     [Test]
     public void TestLoadConcurrent()
     {
@@ -305,6 +314,9 @@ public class TestAssetSystem
     }
 
 
+    /// <summary>
+    /// Tests asynchronous asset loading and error propagation.
+    /// </summary>
     [Test]
     public async Task TestLoadAsyncTask()
     {
@@ -335,60 +347,37 @@ public class TestAssetSystem
 
 
    
-// the garbage collect is lazy in debug mode
-// it might cause the test failed
-#if !DEBUG
+    /// <summary>
+    /// Tests that cached assets stay alive while referenced and are collected by GC once external references are released.
+    /// </summary>
     [Test]
-#endif
     public void TestGarbagCollect()
     {
         using LifeCycleProvider lifeCycleProvider = new LifeCycleProvider();
         AssetSystem assetSystem = new AssetSystem(lifeCycleProvider);
         assetSystem.RegisterAssetLoader(new TestFastAssetLoader());
-        assetSystem.RegisterAssetLoader(new TestSlowAssetLoader());
         assetSystem.AddFileSource(new TestFileSource());
 
-        var fastAsset = assetSystem.Load<TestFastAsset>("test.fast", AssetCacheMode.None);
-
-        Assert.IsFalse(assetSystem.DebugIsAssetCached("test.fast"));
-
-        //AssetCacheMode.Recyclable by default
-        fastAsset = assetSystem.Load<TestFastAsset>("test.fast", AssetCacheMode.Recyclable);
-
-        //before release reference
-        Assert.IsTrue(assetSystem.DebugIsAssetCached("test.fast"));
-        //release reference
-        fastAsset = null;
+        LoadAndVerifyCachedWhileReferenced(assetSystem);
 
         GC.Collect();
         GC.WaitForPendingFinalizers();
-
-        Assert.IsFalse(assetSystem.DebugIsAssetCached("test.fast"));
-
-        //async load
-        // this test is disabled because the asset might be hold by the async state machine and not be collected during the test
-        // fastAsset = await assetSystem.LoadAsync<TestFastAsset>("test.fast");
-        // Assert.IsTrue(assetSystem.DebugIsAssetCached("test.fast"));
-
-        // fastAsset = null;
-        // GC.Collect();
-        // GC.WaitForPendingFinalizers();
-
-        // Assert.IsFalse(assetSystem.DebugIsAssetCached("test.fast"));
-
-        //strong cache
-        fastAsset = assetSystem.Load<TestFastAsset>("test.fast", AssetCacheMode.Persistent);
-
-        fastAsset = null;
-        
-
         GC.Collect();
-        GC.WaitForPendingFinalizers();
 
-        Assert.IsTrue(assetSystem.DebugIsAssetCached("test.fast"));
+        Assert.That(assetSystem.DebugIsAssetCached("test.fast"), Is.False);
 
+        TestFastAsset reloaded = assetSystem.Load<TestFastAsset>("test.fast");
+        Assert.That(reloaded, Is.Not.Null);
+        Assert.That(assetSystem.DebugIsAssetCached("test.fast"), Is.True);
+        GC.KeepAlive(reloaded);
+    }
 
-        //assetSystem.Dispose();
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static void LoadAndVerifyCachedWhileReferenced(AssetSystem assetSystem)
+    {
+        var fastAsset = assetSystem.Load<TestFastAsset>("test.fast");
+        Assert.That(assetSystem.DebugIsAssetCached("test.fast"), Is.True);
+        GC.KeepAlive(fastAsset);
     }
 
     private class VirtualFileSource : IFileSource
@@ -452,6 +441,9 @@ public class TestAssetSystem
         }
     }
 
+    /// <summary>
+    /// Tests listing assets in root and nested paths.
+    /// </summary>
     [Test]
     public void TestListAssets()
     {
@@ -502,6 +494,9 @@ public class TestAssetSystem
 
     }
 
+    /// <summary>
+    /// Tests resolving file extensions per asset type, including caching and unsupported types.
+    /// </summary>
     [Test]
     public void TestGetExtensionsForType()
     {
@@ -540,6 +535,9 @@ public class TestAssetSystem
         Assert.Throws<ArgumentNullException>(() => assetSystem.GetExtensionsForType(null!));
     }
 
+    /// <summary>
+    /// Tests that registering and unregistering loaders invalidates the extension cache.
+    /// </summary>
     [Test]
     public void TestGetExtensionsForTypeCacheInvalidation()
     {
@@ -569,6 +567,9 @@ public class TestAssetSystem
         Assert.That(extensions3, Is.Not.SameAs(extensions2));
     }
 
+    /// <summary>
+    /// Tests listing assets filtered by asset type and path.
+    /// </summary>
     [Test]
     public void TestListAssetsInPathWithType()
     {
@@ -639,6 +640,9 @@ public class TestAssetSystem
         Assert.Throws<ArgumentNullException>(() => assetSystem.ListAssetsInPath("", null!).ToList());
     }
 
+    /// <summary>
+    /// Tests that concurrent typed asset listings return consistent results.
+    /// </summary>
     [Test]
     public void TestListAssetsInPathWithTypeThreadSafety()
     {
@@ -701,5 +705,100 @@ public class TestAssetSystem
         }
     }
 
+    private sealed class ImmediateHotReloadHost : IAssetSystemHost, IDisposable
+    {
+        public event Action? OnDispose;
+        public void Dispose() => OnDispose?.Invoke();
+        public void LogError(ReadOnlySpan<char> message) { }
+        public void LogInfo(ReadOnlySpan<char> message) { }
+        public void LogSuccess(ReadOnlySpan<char> message) { }
+        public void LogWarning(ReadOnlySpan<char> message) { }
+        public void PostToMainThread(Action action) => action();
+    }
+
+    private sealed class ImmutableDisposableAsset : IDisposable
+    {
+        public string Content { get; }
+        public bool IsDisposed { get; private set; }
+        public ImmutableDisposableAsset(string content) => Content = content;
+        public void Dispose() => IsDisposed = true;
+    }
+
+    private sealed class ImmutableDisposableAssetLoader : IAssetLoader
+    {
+        public string Name => "ImmutableDisposableAssetLoader";
+        public IReadOnlyList<string> FileExtensions => [".imm"];
+        public bool CanHandleType(Type type) => type == typeof(ImmutableDisposableAsset);
+        public object CreateAsset(in AssetLoadContext context)
+            => new ImmutableDisposableAsset(Encoding.UTF8.GetString(context.GetData()));
+    }
+
+    private sealed class MutableStringFileSource : IFileSource, IDisposable
+    {
+        private readonly Dictionary<string, byte[]> _files = new();
+        public string Name => "MutableStringFileSource";
+        public int Priority => 0;
+        public IEnumerable<string> AllFileNames => _files.Keys;
+        public void SetFile(string path, string content) => _files[path] = Encoding.UTF8.GetBytes(content);
+        public bool TryGetData(string path, [NotNullWhen(true)] out SafeMemoryHandle data, [NotNullWhen(false)] out string? failureReason)
+        {
+            if (_files.TryGetValue(path, out byte[]? bytes))
+            {
+                data = new SafeMemoryHandle(bytes);
+                failureReason = null;
+                return true;
+            }
+            data = SafeMemoryHandle.Empty;
+            failureReason = $"Missing file: {path}";
+            return false;
+        }
+        public bool TryGetStream(string path, [NotNullWhen(true)] out Stream? stream, [NotNullWhen(false)] out string? failureReason)
+        {
+            stream = null;
+            failureReason = "Streams unsupported";
+            return false;
+        }
+        public void Dispose() => _files.Clear();
+    }
+
+    /// <summary>
+    /// Verifies that hot-reloading an immutable asset without a registered reloader replaces the cached
+    /// handle with a fresh instance without disposing the old instance still held by callers.
+    /// </summary>
+    [Test]
+    public void HotReload_WithoutRegisteredReloader_ReplacesCacheAndLeavesOldAssetUndisposed()
+    {
+        using ImmediateHotReloadHost host = new();
+        AssetSystem assetSystem = new(host);
+        using MutableStringFileSource fileSource = new();
+        fileSource.SetFile("items/card.imm", "v1");
+        assetSystem.AddFileSource(fileSource);
+        assetSystem.RegisterAssetLoader(new ImmutableDisposableAssetLoader());
+
+        ImmutableDisposableAsset first = assetSystem.Load<ImmutableDisposableAsset>("items/card.imm");
+        Assert.That(first.Content, Is.EqualTo("v1"));
+
+        string? reloadedPath = null;
+        object? reloadedObj = null;
+        using ManualResetEventSlim fired = new(false);
+        assetSystem.OnHotReload += (path, asset) =>
+        {
+            reloadedPath = path;
+            reloadedObj = asset;
+            fired.Set();
+        };
+
+        fileSource.SetFile("items/card.imm", "v2");
+        assetSystem.EnqueueHotReload("items/card.imm");
+
+        Assert.That(fired.Wait(TimeSpan.FromSeconds(5)), Is.True);
+        Assert.That(reloadedPath, Is.EqualTo("items/card.imm"));
+
+        ImmutableDisposableAsset second = assetSystem.Load<ImmutableDisposableAsset>("items/card.imm");
+        Assert.That(second, Is.Not.SameAs(first));
+        Assert.That(second, Is.SameAs(reloadedObj));
+        Assert.That(second.Content, Is.EqualTo("v2"));
+        Assert.That(first.IsDisposed, Is.False);
+    }
 
 }

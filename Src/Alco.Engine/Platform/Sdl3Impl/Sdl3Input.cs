@@ -1,11 +1,15 @@
 using System.Collections.Frozen;
 using System.Numerics;
+using System.Runtime.InteropServices;
 using System.Threading;
+using Alco;
+using Alco.Rendering;
 using SDL3;
 using static SDL3.SDL3;
 
 namespace Alco.Engine;
 
+/// <summary>SDL3-backed implementation of the engine input system.</summary>
 public unsafe class Sdl3Input : Input
 {
     private const int MaxKeyCount = 512;
@@ -27,6 +31,7 @@ public unsafe class Sdl3Input : Input
     private Vector2 _lastMousePosition;
     private Vector2 _mousePosition;
     private Vector2 _mouseDelta;
+    private NativeCursor? _activeCursor;
     private Vector2 _mouseWheelDelta;
     private Vector2 _warpDelta;
     private Sdl3Window? _relativeMouseWindow;
@@ -40,6 +45,33 @@ public unsafe class Sdl3Input : Input
     private readonly List<SDL_JoystickID> _toRemove = new();
     private bool _isGamepadInputting;
 
+    private sealed class SdlNativeCursor : NativeCursor
+    {
+        private SDL_Cursor _cursor;
+
+        public SdlNativeCursor(SDL_Cursor cursor)
+        {
+            _cursor = cursor;
+        }
+
+        public SDL_Cursor Handle => _cursor;
+
+        public override void Dispose()
+        {
+            if (_cursor.IsNull)
+            {
+                return;
+            }
+            SDL_DestroyCursor(_cursor);
+            _cursor = SDL_Cursor.Null;
+        }
+    }
+
+
+    /// <summary>
+    /// Optional callback invoked when input code warps or resyncs the global mouse position.
+    /// </summary>
+    public Action<Vector2>? OnGlobalMousePositionChanged { get; set; }
 
     public override Vector2 MousePosition
     {
@@ -51,6 +83,7 @@ public unsafe class Sdl3Input : Input
         {
             _ = SDL_WarpMouseGlobal((int)value.X, (int)value.Y);
             _mousePosition = value;
+            OnGlobalMousePositionChanged?.Invoke(value);
         }
     }
 
@@ -69,6 +102,7 @@ public unsafe class Sdl3Input : Input
         _warpDelta += actual - currentPos;
         _ = SDL_WarpMouseGlobal((int)globalPosition.X, (int)globalPosition.Y);
         _mousePosition = actual;
+        OnGlobalMousePositionChanged?.Invoke(actual);
     }
 
     /// <inheritdoc />
@@ -85,6 +119,93 @@ public unsafe class Sdl3Input : Input
             {
                 SDL_HideCursor();
             }
+        }
+    }
+
+    /// <inheritdoc />
+    public override NativeCursor? CreateColorCursor(ReadOnlySpan<byte> encodedImage, int pixelWidth, int pixelHeight, Vector2 hotspot)
+    {
+        if (encodedImage.IsEmpty || pixelWidth <= 0 || pixelHeight <= 0)
+        {
+            return null;
+        }
+
+        byte* pixels = null;
+        SDL_Surface* source = null;
+        SDL_Surface* scaled = null;
+        try
+        {
+            byte[] imageBytes = encodedImage.ToArray();
+            pixels = ImageDecodeUtility.DecodeAuto(imageBytes, out int width, out int height);
+            if (width <= 0 || height <= 0)
+            {
+                return null;
+            }
+
+            source = SDL_CreateSurfaceFrom(width, height, SDL_PixelFormat.Rgba32, (nint)pixels, width * 4);
+            if (source == null)
+            {
+                return null;
+            }
+
+            SDL_Surface* cursorSurface = source;
+            if (width != pixelWidth || height != pixelHeight)
+            {
+                scaled = SDL_CreateSurface(pixelWidth, pixelHeight, SDL_PixelFormat.Rgba32);
+                if (scaled == null || !SDL_BlitSurfaceScaled(source, null, scaled, null, SDL_ScaleMode.Linear))
+                {
+                    return null;
+                }
+                cursorSurface = scaled;
+            }
+
+            int hotX = Math.Clamp((int)MathF.Round(hotspot.X * pixelWidth), 0, pixelWidth - 1);
+            int hotY = Math.Clamp((int)MathF.Round(hotspot.Y * pixelHeight), 0, pixelHeight - 1);
+
+            SDL_Cursor cursor = SDL_CreateColorCursor(cursorSurface, hotX, hotY);
+            if (cursor.IsNull)
+            {
+                Log.Warning($"Failed to create native cursor: {SDL_GetError()}");
+                return null;
+            }
+
+            return new SdlNativeCursor(cursor);
+        }
+        catch (Exception exception)
+        {
+            Log.Warning($"Failed to create native cursor: {exception.Message}");
+            return null;
+        }
+        finally
+        {
+            if (scaled != null)
+            {
+                SDL_DestroySurface(scaled);
+            }
+            if (source != null)
+            {
+                SDL_DestroySurface(source);
+            }
+            if (pixels != null)
+            {
+                NativeMemory.Free(pixels);
+            }
+        }
+    }
+
+    /// <inheritdoc />
+    public override void SetCursor(NativeCursor? cursor)
+    {
+        if (ReferenceEquals(cursor, _activeCursor))
+        {
+            return;
+        }
+
+        _activeCursor = cursor;
+        SDL_Cursor handle = cursor is SdlNativeCursor sdlCursor ? sdlCursor.Handle : SDL_GetDefaultCursor();
+        if (!SDL_SetCursor(handle))
+        {
+            Log.Warning($"Failed to set native cursor: {SDL_GetError()}");
         }
     }
 
@@ -145,6 +266,7 @@ public unsafe class Sdl3Input : Input
             _mousePosition = resync;
             _lastMousePosition = resync;
             _warpDelta = Vector2.Zero;
+            OnGlobalMousePositionChanged?.Invoke(resync);
         }
     }
 
@@ -176,6 +298,7 @@ public unsafe class Sdl3Input : Input
 
     public override bool IsGamepadInputting => _isGamepadInputting;
 
+    /// <summary>Creates an input system; call <see cref="Init"/> before use.</summary>
     public Sdl3Input()
     {
 
@@ -191,8 +314,7 @@ public unsafe class Sdl3Input : Input
 
         // Check if any gamepads are connected at startup
         // If so, default to gamepad mode so UI navigation works immediately
-        ReadOnlySpan<SDL_JoystickID> gamepads = SDL_GetGamepads();
-        if (gamepads.Length > 0)
+        if (SDL_HasGamepad())
         {
             _isGamepadInputting = true;
         }
@@ -262,23 +384,29 @@ public unsafe class Sdl3Input : Input
         _toRemove.Clear();
 
         _gamepadsWrite.Clear();
-        ReadOnlySpan<SDL_JoystickID> gamepads = SDL_GetGamepads();
-
-        for (int i = 0; i < gamepads.Length; i++)
+        SDL_JoystickID* ids = SDL_GetGamepads(out int count);
+        try
         {
-            SDL_JoystickID id = gamepads[i];
-            if (_gamepadMap.TryGetValue(id, out Sdl3Gamepad? g))
+            ReadOnlySpan<SDL_JoystickID> gamepads = ids == null ? default : new(ids, count);
+            for (int i = 0; i < gamepads.Length; i++)
             {
-                _gamepadsWrite.Add(g);
-            }
-            else
-            {
+                SDL_JoystickID id = gamepads[i];
+                if (_gamepadMap.TryGetValue(id, out Sdl3Gamepad? g))
+                {
+                    _gamepadsWrite.Add(g);
+                    continue;
+                }
+
                 SDL_Gamepad gamepad = SDL_OpenGamepad(id);
                 g = new Sdl3Gamepad(gamepad);
                 _gamepadMap[id] = g;
                 _gamepadsWrite.Add(g);
                 DoGamepadConnected(g);
             }
+        }
+        finally
+        {
+            SDL_free((nint)ids);
         }
 
         var oldRead = Interlocked.Exchange(ref _gamepadsRead, _gamepadsWrite);
@@ -395,9 +523,21 @@ public unsafe class Sdl3Input : Input
 
         const short threshold = (short)(short.MaxValue * 0.1f);
 
-        if (value > threshold)
+        if (value > threshold || value < -threshold)
         {
             _isGamepadInputting = true;
+        }
+    }
+
+    /// <summary>
+    /// Marks a gamepad disconnected immediately when SDL reports device removal.
+    /// </summary>
+    /// <param name="which">The SDL joystick instance ID.</param>
+    public void OnSdlGamepadRemoved(SDL_JoystickID which)
+    {
+        if (_gamepadMap.TryGetValue(which, out var gp))
+        {
+            gp.MarkDisconnected();
         }
     }
 

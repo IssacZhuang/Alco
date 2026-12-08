@@ -32,4 +32,20 @@ public sealed class EditorServices
         }
         throw new InvalidOperationException($"No editor service of type '{typeof(T).FullName}' is registered.");
     }
+
+    /// <summary>
+    /// Disposes every unique <see cref="IDisposable"/> service registered in this container and clears it.
+    /// </summary>
+    public void DisposeAll()
+    {
+        var visited = new HashSet<object>(ReferenceEqualityComparer.Instance);
+        foreach (object service in _services.Values)
+        {
+            if (visited.Add(service) && service is IDisposable disposable)
+            {
+                disposable.Dispose();
+            }
+        }
+        _services.Clear();
+    }
 }

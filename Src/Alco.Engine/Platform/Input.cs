@@ -82,29 +82,32 @@ public abstract class Input
     public abstract Vector2 MousePosition { get; set; }
 
     /// <summary>
-    /// Gets or sets whether the system cursor is visible.
-    /// <br/>
-    /// For SDL3 backends, this corresponds to <c>SDL_CursorVisible</c> for querying
-    /// and <c>SDL_ShowCursor</c>/<c>SDL_HideCursor</c> for changing visibility. This
-    /// should be accessed on the main thread.
+    /// Gets or sets whether the system cursor is visible; access on the main thread.
     /// </summary>
     public abstract bool IsCursorVisible { get; set; }
 
     /// <summary>
-    /// Gets or sets whether the mouse uses relative (raw) input for the main view.
-    /// <br/>
-    /// While enabled the cursor is hidden and confined to the window, and
-    /// <see cref="MouseDelta"/> reports raw relative device motion accumulated by the OS
-    /// (Raw Input on Windows): unaffected by OS pointer acceleration ("enhance pointer
-    /// precision"), screen edges, or per-pixel rounding. When the mode is disabled the
-    /// cursor is restored to where it was when the mode was enabled.
-    /// <br/>
-    /// [Attention] Units differ between modes: <see cref="MouseDelta"/> is measured in
-    /// screen pixels while this mode is off, but in raw device counts ("mickeys") while
-    /// it is on. A typical mouse (800-1600 DPI) on a 96 DPI display emits roughly 8-16
-    /// counts per cursor pixel, so consumers that were tuned for pixels (e.g. camera
-    /// sensitivity) need their own scale factor in relative mode. This should be
-    /// accessed on the main thread.
+    /// Creates a native color cursor from encoded image data (PNG or JPEG). The image is
+    /// scaled to the requested pixel size and the hotspot is normalized to the image bounds.
+    /// Returns <c>null</c> when the platform cannot create custom cursors; access on the main thread.
+    /// </summary>
+    /// <param name="encodedImage">The encoded image file bytes.</param>
+    /// <param name="pixelWidth">The width of the cursor image in pixels.</param>
+    /// <param name="pixelHeight">The height of the cursor image in pixels.</param>
+    /// <param name="hotspot">The hotspot in normalized image coordinates: (0,0) is top-left, (1,1) is bottom-right.</param>
+    /// <returns>The native cursor, or <c>null</c> when creation fails or is unsupported.</returns>
+    public abstract NativeCursor? CreateColorCursor(ReadOnlySpan<byte> encodedImage, int pixelWidth, int pixelHeight, Vector2 hotspot);
+
+    /// <summary>
+    /// Sets the active native cursor, or restores the platform default cursor when <c>null</c>;
+    /// access on the main thread.
+    /// </summary>
+    /// <param name="cursor">The cursor to activate, or <c>null</c> for the default cursor.</param>
+    public abstract void SetCursor(NativeCursor? cursor);
+
+    /// <summary>
+    /// Gets or sets whether relative (raw) mouse input is used for the main view; while enabled,
+    /// <see cref="MouseDelta"/> reports raw device counts instead of screen pixels.
     /// </summary>
     public abstract bool IsMouseRelativeMode { get; set; }
 
@@ -190,6 +193,10 @@ public abstract class Input
     /// </summary>
     public abstract ReadOnlySpan<char> GetClipboardText();
 
+    /// <summary>
+    /// Gets the currently connected gamepads.
+    /// </summary>
+    /// <returns>The connected gamepads.</returns>
     public abstract IReadOnlyList<Gamepad> GetGamepads();
 
     public Gamepad? PrimaryGamepad

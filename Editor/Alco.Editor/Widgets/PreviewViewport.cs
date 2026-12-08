@@ -7,26 +7,23 @@ using Alco.Rendering;
 namespace Alco.Editor;
 
 /// <summary>
-/// A reusable offscreen preview viewport for asset editors: a small
-/// <see cref="RenderPipeline"/> (by default an HDR scene, a toolbar-switchable display
-/// transform that defaults to the game's Neutral post chain, and a blit into
-/// an RGBA8 target shown through <c>ImGui.Image</c>; a custom
-/// <see cref="IPreviewPipelineFactory"/> can replace the chain) with a built-in camera,
-/// viewport input, and a world-space helper overlay (grid, axes and a scale bar).
-/// <br/>The viewport does not know what it renders. The owning document hooks
-/// the pipeline through delegates: <see cref="SceneContent"/> draws into the
-/// scene pass, <see cref="RecordFrame"/> records per-frame GPU work ahead of it
-/// (e.g. particle simulation), <see cref="OverlayExtras"/> draws extra
-/// world-space markup, and <see cref="ToolbarLeading"/>/<see cref="ToolbarTrailing"/>
-/// plus <see cref="StatusPrefix"/>/<see cref="StatusSuffix"/> extend the UI.
-/// <br/>Use <see cref="PreviewViewport2D"/> or <see cref="PreviewViewport3D"/>;
-/// the base class holds everything that is independent of the camera dimension.
+/// A reusable offscreen preview viewport for asset editors: a render pipeline (replaceable through <see cref="IPreviewPipelineFactory"/>) with a camera, viewport input and a grid/axes overlay, displayed through <c>ImGui.Image</c>.
+/// The owning document supplies the content through <see cref="SceneContent"/>, <see cref="RecordFrame"/> and the overlay and toolbar delegates; use <see cref="PreviewViewport2D"/> or <see cref="PreviewViewport3D"/>.
 /// </summary>
 public abstract class PreviewViewport : AutoDisposable
 {
-    private readonly RenderPipeline _pipeline;
+    private const uint DefaultWidth = 512;
+    private const uint DefaultHeight = 288;
+
+    private readonly EditorContext _context;
+    private readonly string _name;
+    private readonly PreviewPipeline _pipeline;
     private readonly RGNode_Tonemap? _tonemap;
-    private readonly RenderTexture _target;
+    private readonly RenderContext? _renderContext;
+    private Texture? _target;
+    private uint _targetWidth = DefaultWidth;
+    private uint _targetHeight = DefaultHeight;
+
     /// <summary>The smallest on-screen cell size before the grid falls back to a coarser decade.</summary>
     private const float MinGridCellPixels = 24f;
 
@@ -34,12 +31,8 @@ public abstract class PreviewViewport : AutoDisposable
     private static readonly TonemapType[] DisplayOperators =
     [
         TonemapType.Linear,
-        TonemapType.Reinhard,
-        TonemapType.Uncharted2,
-        TonemapType.Filmic,
         TonemapType.ACES,
         TonemapType.Neutral,
-        TonemapType.AgX,
     ];
 
     /// <summary>The finest grid step; finer measurement is the scale bar's job.</summary>
@@ -54,28 +47,39 @@ public abstract class PreviewViewport : AutoDisposable
     /// <summary>Creates the pipeline, target and overlay plumbing.</summary>
     /// <param name="context">The editor context (engine services).</param>
     /// <param name="name">The base name for the pipeline and its resources.</param>
-    /// <param name="pipelineFactory">The factory producing the render pipeline, its
-    /// target and its optional tonemap node; null uses
-    /// <see cref="DefaultPreviewPipelineFactory.Instance"/>.</param>
+    /// <param name="pipelineFactory">The factory producing the render graph and optional tonemap node;
+    /// null uses <see cref="DefaultPreviewPipelineFactory.Instance"/>.</param>
     protected PreviewViewport(EditorContext context, string name, IPreviewPipelineFactory? pipelineFactory = null)
     {
         ArgumentNullException.ThrowIfNull(context);
+        ArgumentException.ThrowIfNullOrEmpty(name);
 
-        // The content nodes are owned by the viewport: their callbacks read the
-        // RecordFrame/SceneContent delegates, so owners can swap content freely.
-        var recordNode = new RGNode_Callback { Callback = renderContext => RecordFrame?.Invoke(renderContext) };
+        _context = context;
+        _name = name;
+
         var pipelineContext = new PreviewPipelineContext(
-            context, name, 512, 288, recordNode,
-            (graph, chain) => new SceneNode(this, graph, chain));
-        PreviewPipeline preview = (pipelineFactory ?? DefaultPreviewPipelineFactory.Instance).Create(pipelineContext);
-        _pipeline = preview.Pipeline;
-        _pipeline.ClearColor = _background;
-        _tonemap = preview.Tonemap;
-        _target = preview.Target;
+            context,
+            name,
+            (int)DefaultWidth,
+            (int)DefaultHeight,
+            renderContext => RecordFrame?.Invoke(renderContext),
+            (renderContext, scope) => SceneContent?.Invoke(renderContext, scope));
+        _pipeline = (pipelineFactory ?? DefaultPreviewPipelineFactory.Instance).Create(pipelineContext);
+        _pipeline.SetClearColor(_background);
+        _tonemap = _pipeline.Tonemap;
+
+        if (context.Engine.Setting.HasGPU)
+        {
+            _renderContext = new RenderContext(context.RenderingSystem);
+            _target = CreateTargetTexture(context.RenderingSystem, name, _targetWidth, _targetHeight);
+        }
     }
 
-    /// <summary>The render target the pipeline draws into (for aspect ratios).</summary>
-    protected RenderTexture Target => _target;
+    /// <summary>Gets the current viewport pixel width (for aspect ratio and grid calculations).</summary>
+    protected uint TargetWidth => _targetWidth;
+
+    /// <summary>Gets the current viewport pixel height (for aspect ratio and grid calculations).</summary>
+    protected uint TargetHeight => _targetHeight;
 
     /// <summary>The viewport clear color, editable in the toolbar.</summary>
     public ColorFloat Background
@@ -84,7 +88,7 @@ public abstract class PreviewViewport : AutoDisposable
         set
         {
             _background = value;
-            _pipeline.ClearColor = value;
+            _pipeline.SetClearColor(value);
         }
     }
 
@@ -95,7 +99,7 @@ public abstract class PreviewViewport : AutoDisposable
     public Action<RenderGraphContext>? RecordFrame { get; set; }
 
     /// <summary>Draws the scene content into the viewport's render pass.</summary>
-    public Action<RenderPassScope>? SceneContent { get; set; }
+    public Action<RenderContext, RenderContext.RenderScope>? SceneContent { get; set; }
 
     /// <summary>Draws extra toolbar widgets ahead of the view controls (e.g. transport).</summary>
     public Action? ToolbarLeading { get; set; }
@@ -111,11 +115,11 @@ public abstract class PreviewViewport : AutoDisposable
     /// </summary>
     public Action<ImDrawListPtr, Matrix4x4, Vector2, Vector2>? OverlayExtras { get; set; }
 
-    /// <summary>Diagnostics shown before the camera readout in the status line.</summary>
-    public Func<string>? StatusPrefix { get; set; }
+    /// <summary>Appends diagnostics before the camera readout into the status line buffer.</summary>
+    public Action<FixedString256>? StatusPrefix { get; set; }
 
-    /// <summary>Diagnostics appended to the status line (e.g. "paused").</summary>
-    public Func<string>? StatusSuffix { get; set; }
+    /// <summary>Appends diagnostics to the end of the status line buffer (e.g. "paused").</summary>
+    public Action<FixedString256>? StatusSuffix { get; set; }
 
     /// <summary>A failure of the owner's content, shown in red under the viewport.</summary>
     public string Error { get; set; } = string.Empty;
@@ -133,8 +137,8 @@ public abstract class PreviewViewport : AutoDisposable
     /// <summary>The screen density at the camera's focus point, in pixels per world unit.</summary>
     protected abstract float PixelsPerUnit { get; }
 
-    /// <summary>The camera readout in the status line (e.g. "zoom 1x", "dist 8").</summary>
-    protected abstract string CameraStatus { get; }
+    /// <summary>Appends the camera readout into the status line buffer (e.g. "zoom 1x", "dist 8").</summary>
+    protected abstract void AppendCameraStatus(FixedString256 status);
 
     /// <summary>The input hint in the status line.</summary>
     protected abstract string InputHint { get; }
@@ -183,7 +187,7 @@ public abstract class PreviewViewport : AutoDisposable
         ImGui.SetNextItemWidth(90f);
         if (ImGui.ColorEdit3("##background", ref _background, ImGuiColorEditFlags.NoInputs))
         {
-            _pipeline.ClearColor = _background;
+            _pipeline.SetClearColor(_background);
         }
         if (ImGui.IsItemHovered())
         {
@@ -233,12 +237,8 @@ public abstract class PreviewViewport : AutoDisposable
         return type switch
         {
             TonemapType.Linear => "Linear",
-            TonemapType.Reinhard => "Reinhard",
-            TonemapType.Uncharted2 => "Uncharted 2",
-            TonemapType.Filmic => "Filmic",
             TonemapType.ACES => "ACES",
             TonemapType.Neutral => "Neutral",
-            TonemapType.AgX => "AgX",
             _ => type.ToString(),
         };
     }
@@ -255,22 +255,60 @@ public abstract class PreviewViewport : AutoDisposable
 
         uint pixelWidth = (uint)Math.Max((int)imageSize.X, 8);
         uint pixelHeight = (uint)Math.Max((int)imageSize.Y, 8);
-        if (pixelWidth != _target.Width || pixelHeight != _target.Height)
+        if (pixelWidth != _targetWidth || pixelHeight != _targetHeight)
         {
-            _pipeline.Resize(pixelWidth, pixelHeight);
-            _target.Resize(pixelWidth, pixelHeight);
+            _targetWidth = pixelWidth;
+            _targetHeight = pixelHeight;
+            if (_target != null)
+            {
+                _target.Dispose();
+                _target = CreateTargetTexture(_context.RenderingSystem, _name, pixelWidth, pixelHeight);
+            }
+            _pipeline.Graph.Resize(new Extent2D(pixelWidth, pixelHeight));
             OnTargetResize(pixelWidth, pixelHeight);
         }
 
-        // Camera buffers upload their matrices lazily via FlushDirty, which only
-        // runs when a material bind group reads the buffer. The preview's bind
-        // groups are cached across frames, so a dirty camera matrix would never
-        // reach the GPU and the scene would ignore camera moves. Upload it
-        // explicitly each frame.
         CommitCamera();
-        _pipeline.Render(_target.FrameBuffer);
+        if (_renderContext != null && _target != null)
+        {
+            bool begun = false;
+            try
+            {
+                _renderContext.BeginFrame();
+                begun = true;
+                _pipeline.Graph.Execute(
+                    _renderContext,
+                    RenderGraphTarget.FromTexture(_target),
+                    ImGui.GetIO().DeltaTime,
+                    outputFinalUsage: RGUsage.PixelRead);
 
-        ImGui.Image(_target.ColorTextures[0], imageSize);
+                if (_context.Engine.MainPresenter.HasValidFrame)
+                {
+                    _context.Engine.MainPresenter.EnqueueFrameContext(_renderContext);
+                }
+                else
+                {
+                    _renderContext.Submit();
+                }
+            }
+            catch
+            {
+                if (begun)
+                {
+                    _renderContext.DiscardFrame();
+                }
+                throw;
+            }
+        }
+
+        if (_target is { IsDisposed: false } targetTexture)
+        {
+            ImGui.Image(targetTexture, imageSize);
+        }
+        else
+        {
+            ImGui.Dummy(imageSize);
+        }
 
         // Viewport input overlay: the button must opt into middle-button
         // activation — by default ImGui widgets only respond to the left button.
@@ -368,15 +406,35 @@ public abstract class PreviewViewport : AutoDisposable
         drawList.AddLine(start, end, color, 1.5f);
         drawList.AddLine(start, start + new Vector2(0f, -5f), color, 1.5f);
         drawList.AddLine(end, end + new Vector2(0f, -5f), color, 1.5f);
-        string label = UnitsLabel(length);
+        var label = new FixedString256();
+        AppendUnits(label, length);
         Vector2 textSize = ImGui.CalcTextSize(label);
         drawList.AddText(new Vector2((start.X + end.X - textSize.X) * 0.5f, start.Y - 6f - textSize.Y), color, label);
     }
 
-    /// <summary>Formats a world-unit length for the grid readout and the scale bar ("0.5u").</summary>
-    private static string UnitsLabel(float units)
+    /// <summary>Appends a value rounded to two decimals with trailing zeros trimmed
+    /// ("2", "2.5", "2.25"), matching the "0.##" formatting of the status readouts.</summary>
+    protected static void AppendRounded(FixedString256 status, float value)
     {
-        return $"{units:0.##}u";
+        int start = status.Length;
+        status.Append(value, 2);
+        int end = status.Length - 1;
+        while (end > start && status[end] == '0')
+        {
+            end--;
+        }
+        if (end >= start && status[end] == '.')
+        {
+            end--;
+        }
+        status.Length = end + 1;
+    }
+
+    /// <summary>Appends a world-unit length for the grid readout and the scale bar ("0.5u").</summary>
+    private static void AppendUnits(FixedString256 status, float units)
+    {
+        AppendRounded(status, units);
+        status.Append('u');
     }
 
     /// <summary>The diagnostics line under the viewport.</summary>
@@ -384,17 +442,22 @@ public abstract class PreviewViewport : AutoDisposable
     {
         // The camera readout doubles as an input diagnostic: it must change on
         // every wheel tick and drag.
-        string prefix = StatusPrefix?.Invoke() ?? string.Empty;
-        if (prefix.Length > 0)
+        var status = new FixedString256();
+        StatusPrefix?.Invoke(status);
+        if (status.Length > 0)
         {
-            prefix += " | ";
+            status.Append(" | ");
         }
-        string camera = CameraStatus;
+        AppendCameraStatus(status);
         if (_showGrid)
         {
-            camera += $" | grid {UnitsLabel(_gridStep)}";
+            status.Append(" | grid ");
+            AppendUnits(status, _gridStep);
         }
-        ImGui.TextDisabled($"{prefix}{camera} | {InputHint}{StatusSuffix?.Invoke() ?? string.Empty}");
+        status.Append(" | ");
+        status.Append(InputHint);
+        StatusSuffix?.Invoke(status);
+        ImGui.TextDisabled(status);
     }
 
     /// <summary>Snaps a raw grid spacing to a 1-2-5 decade step.</summary>
@@ -498,21 +561,25 @@ public abstract class PreviewViewport : AutoDisposable
     {
         if (disposing)
         {
+            if (_context.Engine.Setting.HasGPU && !_context.Engine.IsDisposed)
+            {
+                _context.Engine.GraphicsDevice.WaitIdle();
+            }
+
             _pipeline.Dispose();
-            _target.Dispose();
+            _target?.Dispose();
+            _target = null;
+            _renderContext?.Dispose();
         }
     }
 
-    /// <summary>The scene content node the owner's <see cref="SceneContent"/> draws into.</summary>
-    private sealed class SceneNode(PreviewViewport owner, RenderGraph graph, RenderChain chain)
-        : RGNode_SceneContent(graph, chain)
+    private static Texture CreateTargetTexture(RenderingSystem rendering, string name, uint width, uint height)
     {
-        protected override void OnRender(in RenderGraphContext context, GPUFrameBuffer target, GPUAttachmentLayout layout)
+        return rendering.CreateTexture(new TextureDesc
         {
-            using (RenderPassScope pass = context.RenderContext.BeginPass(target))
-            {
-                owner.SceneContent?.Invoke(pass);
-            }
-        }
+            Extent = new Extent3D(width, height, 1u),
+            Format = Format.Rgba8Unorm,
+            Usage = TextureUsage.ColorAttachment | TextureUsage.Sampled,
+        });
     }
 }

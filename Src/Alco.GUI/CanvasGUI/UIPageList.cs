@@ -302,6 +302,9 @@ public abstract class UIPageList<TData> : UINode, INavigationFocusable, IUIPageL
         _nav.ClearFocus();
     }
 
+    /// <summary>
+    /// Marks the page layout as dirty so the current page is rebuilt on the next update.
+    /// </summary>
     public void SetLayoutDirty()
     {
         _isLayoutDirty = true;
@@ -468,7 +471,23 @@ public abstract class UIPageList<TData> : UINode, INavigationFocusable, IUIPageL
             NavDirection.Right => 1,
             _ => 0,
         };
-        return NavigateByOffset(fromIndex, offset);
+
+        int? moved = NavigateByOffset(fromIndex, offset);
+        if (moved == null)
+        {
+            OnNavigationBlocked(direction);
+        }
+
+        return moved;
+    }
+
+    /// <summary>
+    /// Called when a navigation request cannot move within the current page.
+    /// Subclasses can handle the blocked direction, for example by changing page.
+    /// </summary>
+    /// <param name="direction">The blocked navigation direction.</param>
+    protected virtual void OnNavigationBlocked(NavDirection direction)
+    {
     }
 
     /// <summary>

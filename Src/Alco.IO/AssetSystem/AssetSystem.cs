@@ -30,9 +30,11 @@ namespace Alco.IO
         private volatile bool _isEntryDirty = false;
         private volatile bool _isRecongizedExtensionsDirty = false;
         private volatile int _version;
+        private volatile bool _disposed;
 
         private readonly IAssetSystemHost _host;
 
+        /// <summary>Gets or sets whether asset loading is profiled.</summary>
         public bool IsProfileEnabled { get; set; } = false;
 
         /// <summary>
@@ -41,8 +43,14 @@ namespace Alco.IO
         /// </summary>
         public int Version => _version;
 
+        /// <summary>Gets all registered file sources in priority order.</summary>
         public IReadOnlyList<IFileSource> AllFileSources => _fileSources;
 
+        /// <summary>
+        /// Initializes a new asset system bound to the given host.
+        /// </summary>
+        /// <param name="host">The host that owns the system's lifetime and logging.</param>
+        /// <param name="isProfileEnabled">Whether asset loading is profiled.</param>
         public AssetSystem(IAssetSystemHost host, bool isProfileEnabled = false)
         {
             IsProfileEnabled = isProfileEnabled;
@@ -57,6 +65,21 @@ namespace Alco.IO
 
         private void Dispose()
         {
+            _disposed = true;
+            foreach (string filename in _assetLookup.Keys)
+            {
+                if (_assetLookup.TryRemove(filename, out AssetHandle? handle))
+                {
+                    lock (handle)
+                    {
+                        if (handle.CachedAsset is IDisposable disposable)
+                        {
+                            disposable.Dispose();
+                        }
+                    }
+                }
+            }
+
             // Do not clear file sources here — pending async loads may still
             // need them. Everything will be collected when this object is GC'd.
             _host.LogInfo("Asset system closed");

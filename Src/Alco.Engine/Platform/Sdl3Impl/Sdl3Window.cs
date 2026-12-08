@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using SDL3;
 using Alco.Graphics;
+using Alco.Graphics.LowLevel;
 using Alco.Engine.MacOS;
 
 using static SDL3.SDL3;
@@ -15,8 +16,7 @@ namespace Alco.Engine;
 /// Provides an SDL 3 window and its engine-owned rendering swapchain.
 /// </summary>
 /// <remarks>
-/// Create and explicitly dispose windows on the SDL main thread. Independently created GPU
-/// resources that retain the surface must be released before the window is disposed.
+/// Create and dispose windows on the SDL main thread, releasing GPU resources that retain the surface first.
 /// </remarks>
 public unsafe partial class Sdl3Window : View
 {
@@ -30,13 +30,18 @@ public unsafe partial class Sdl3Window : View
     private static readonly byte* PropertyId_X11_WINDOW = Utf8CustomMarshaller.ConvertToUnmanaged("SDL.window.x11.window");
 
 
-    private readonly GPUDevice _device;
     private readonly SDL_Window _window;
+    private readonly SDL_WindowID _windowId;
     private readonly GPUSwapchain _swapchain;
     private string _title;
+    private uint2 _size;
+    private int2 _position;
+    private Vector2 _cachedGlobalMouse;
+    private bool _useFrameCache;
 
-    internal SDL_WindowID WindowId => SDL_GetWindowID(_window);
+    internal SDL_WindowID WindowId => _windowId;
 
+    /// <summary>Gets the underlying SDL window handle.</summary>
     public SDL_Window NativeWindow => _window;
 
     public override WindowMode WindowMode
@@ -72,20 +77,17 @@ public unsafe partial class Sdl3Window : View
                     _ = SDL_SetWindowSize(_window, mode->w, mode->h);
                     break;
             }
+            RefreshWindowMetrics();
         }
     }
 
     public override int2 Position
     {
-        get
-        {
-            int2 result = default;
-            SDL_GetWindowPosition(_window, out result.X, out result.Y);
-            return result;
-        }
+        get => _useFrameCache ? _position : QueryWindowPosition();
         set
         {
             _ = SDL_SetWindowPosition(_window, value.X, value.Y);
+            RefreshWindowMetrics();
         }
     }
 
@@ -95,23 +97,25 @@ public unsafe partial class Sdl3Window : View
     {
         get
         {
+            if (_useFrameCache)
+            {
+                return _cachedGlobalMouse - new Vector2(_position.X, _position.Y);
+            }
+
             Vector2 globalPosition = default;
             SDL_GetGlobalMouseState(&globalPosition.X, &globalPosition.Y);
-            Vector2 windowPosition = Position;
+            Vector2 windowPosition = QueryWindowPosition();
             return globalPosition - windowPosition;
         }
     }
 
     public override uint2 Size
     {
-        get
-        {
-            SDL_GetWindowSize(_window, out int x, out int y);
-            return new uint2(x, y);
-        }
+        get => _useFrameCache ? _size : QueryWindowSize();
         set
         {
             _ = SDL_SetWindowSize(_window, (int)value.X, (int)value.Y);
+            RefreshWindowMetrics();
         }
     }
     public override string Title
@@ -132,6 +136,48 @@ public unsafe partial class Sdl3Window : View
         get => _swapchain;
     }
 
+    /// <summary>Refreshes cached window position and size from SDL.</summary>
+    public void RefreshWindowMetrics()
+    {
+        _position = QueryWindowPosition();
+        _size = QueryWindowSize();
+    }
+
+    /// <summary>Updates the cached window size in pixels.</summary>
+    /// <param name="size">The new window size.</param>
+    public void UpdateCachedSize(uint2 size)
+    {
+        _size = size;
+    }
+
+    /// <summary>Updates the cached window position in screen coordinates.</summary>
+    /// <param name="position">The new window position.</param>
+    public void UpdateCachedPosition(int2 position)
+    {
+        _position = position;
+    }
+
+    /// <summary>Updates the cached global mouse coordinates for frame-scoped queries.</summary>
+    /// <param name="globalMousePosition">The current global mouse position.</param>
+    public void SyncFrameMousePosition(Vector2 globalMousePosition)
+    {
+        _cachedGlobalMouse = globalMousePosition;
+        _useFrameCache = true;
+    }
+
+    private int2 QueryWindowPosition()
+    {
+        int2 result = default;
+        SDL_GetWindowPosition(_window, out result.X, out result.Y);
+        return result;
+    }
+
+    private uint2 QueryWindowSize()
+    {
+        SDL_GetWindowSize(_window, out int x, out int y);
+        return new uint2(x, y);
+    }
+
     /// <summary>
     /// Creates an SDL window and its swapchain on the SDL main thread.
     /// </summary>
@@ -139,7 +185,6 @@ public unsafe partial class Sdl3Window : View
     /// <param name="setting">The window and presentation settings.</param>
     public Sdl3Window(GPUDevice device, ViewSetting setting)
     {
-        _device = device;
         _title = setting.Title;
         try
         {
@@ -161,14 +206,15 @@ public unsafe partial class Sdl3Window : View
                 throw new Exception("Failed to create SDL window");
             }
 
-            SwapchainDescriptor descriptor = new SwapchainDescriptor()
+            _windowId = SDL_GetWindowID(_window);
+            RefreshWindowMetrics();
+
+            SwapchainDesc descriptor = new()
             {
-                Name = $"{Title}_swapchain",
-                SurfaceSource = GetSurfaceSource(_window, setting.LinuxUseWayland),
-                Width = Size.X,
-                Height = Size.Y,
-                ColorFormat = device.PreferredSurfaceFormat,
-                IsVSyncEnabled = setting.VSync,
+                Surface = GetSurfaceSource(_window, setting.LinuxUseWayland),
+                Extent = new Extent2D(_size.X, _size.Y),
+                Format = setting.SurfaceFormat ?? Format.Undefined,
+                VSync = setting.VSync,
             };
 
             _swapchain = device.CreateSwapchain(descriptor);
@@ -184,19 +230,19 @@ public unsafe partial class Sdl3Window : View
         }
     }
 
-    internal Sdl3Window(GPUDevice device, SDL_Window window)
+    private Sdl3Window(GPUDevice device, SDL_Window window, Format surfaceFormat)
     {
-        _device = device;
         _window = window;
         try
         {
+            _windowId = SDL_GetWindowID(_window);
+            RefreshWindowMetrics();
             _title = SDL_GetWindowTitle(window) ?? string.Empty;
-            _swapchain = device.CreateSwapchain(new SwapchainDescriptor()
+            _swapchain = device.CreateSwapchain(new SwapchainDesc
             {
-                Name = $"{_title}_swapchain",
-                SurfaceSource = GetSurfaceSource(_window, false),
-                Width = Size.X,
-                Height = Size.Y,
+                Surface = GetSurfaceSource(_window, false),
+                Extent = new Extent2D(_size.X, _size.Y),
+                Format = surfaceFormat,
             });
         }
         catch
@@ -234,18 +280,15 @@ public unsafe partial class Sdl3Window : View
     /// <param name="disposing">Whether disposal was explicitly requested on the SDL main thread.</param>
     protected override void Dispose(bool disposing)
     {
-        try
+        if (disposing)
         {
-            // The native window must outlive the surface and its acquired texture and view.
-            _device.DestroyImmediate(_swapchain);
-        }
-        catch (Exception) when (!disposing)
-        {
-            // Native cleanup consumes its resources even when it reports an error.
-        }
-        finally
-        {
-            SDL_DestroyWindow(_window);
+            // The native window and main thread must outlive the swapchain.
+            _swapchain.Destroy();
+
+            if (!_window.IsNull)
+            {
+                SDL_DestroyWindow(_window);
+            }
         }
     }
 
@@ -300,16 +343,18 @@ public unsafe partial class Sdl3Window : View
 
             IntPtr hwnd = SDL_GetPointerProperty(SDL_GetWindowProperties(window), PropertyId_HWND, IntPtr.Zero);
             IntPtr hinstance = GetModuleHandleW(null);
-            return SurfaceSource.CreateWin32Window(hwnd, hinstance);
+            return SurfaceSource.FromWin32(hwnd, hinstance);
         }
         else if (OperatingSystem.IsMacOS() || OperatingSystem.IsMacCatalyst())
         {
             NSWindow nsWindow = new NSWindow(SDL_GetPointerProperty(SDL_GetWindowProperties(window), PropertyId_NS_WINDOW, IntPtr.Zero));
+            NSView contentView = nsWindow.contentView;
             CAMetalLayer layer = CAMetalLayer.New();
-            nsWindow.contentView.wantsLayer = true;
-            nsWindow.contentView.layer = layer.Handle;
+            contentView.wantsLayer = true;
+            contentView.layer = layer.Handle;
+            ObjectiveCRuntime.objc_msgSend(layer.Handle, Selectors.release);
 
-            return SurfaceSource.CreateMetalLayer(layer.Handle);
+            return SurfaceSource.FromMetalLayer(layer.Handle);
         }
         else if (OperatingSystem.IsLinux())
         {
@@ -317,13 +362,13 @@ public unsafe partial class Sdl3Window : View
             {
                 IntPtr display = SDL_GetPointerProperty(SDL_GetWindowProperties(window), PropertyId_WAYLAND_DISPLAY, IntPtr.Zero);
                 IntPtr surface = SDL_GetPointerProperty(SDL_GetWindowProperties(window), PropertyId_WAYLAND_SURFACE, IntPtr.Zero);
-                return SurfaceSource.CreateWaylandSurface(display, surface);
+                return SurfaceSource.FromWayland(display, surface);
             }
             else
             {
                 IntPtr display = SDL_GetPointerProperty(SDL_GetWindowProperties(window), PropertyId_X11_DISPLAY, IntPtr.Zero);
                 ulong xWindow = (ulong)SDL_GetPointerProperty(SDL_GetWindowProperties(window), PropertyId_X11_WINDOW, IntPtr.Zero);
-                return SurfaceSource.CreateXlibWindow(display, xWindow);
+                return SurfaceSource.FromXlib(display, (nuint)xWindow);
             }
         }
 
@@ -349,7 +394,7 @@ public unsafe partial class Sdl3Window : View
                 throw new Exception($"Failed to create SDL window: {SDL_GetError()}");
             }
 
-            return new Sdl3Window(device, window);
+            return new Sdl3Window(device, window, setting.SurfaceFormat ?? Format.Undefined);
         }
         finally
         {
@@ -357,6 +402,11 @@ public unsafe partial class Sdl3Window : View
         }
     }
 
+    /// <summary>Creates an SDL window that adopts an existing X11 window.</summary>
+    /// <param name="device">The device used to create the swapchain.</param>
+    /// <param name="xWindow">The X11 window identifier.</param>
+    /// <param name="setting">The window and presentation settings.</param>
+    /// <returns>The created window.</returns>
     public static Sdl3Window CreateFromXID(GPUDevice device, long xWindow, ViewSetting setting)
     {
         SDL_PropertiesID props = 0;
@@ -371,7 +421,7 @@ public unsafe partial class Sdl3Window : View
                 throw new Exception($"Failed to create SDL window: {SDL_GetError()}");
             }
 
-            return new Sdl3Window(device, window);
+            return new Sdl3Window(device, window, setting.SurfaceFormat ?? Format.Undefined);
         }
         finally
         {
@@ -379,6 +429,12 @@ public unsafe partial class Sdl3Window : View
         }
     }
 
+    /// <summary>Creates an SDL window that adopts an existing Cocoa window and optional view.</summary>
+    /// <param name="device">The device used to create the swapchain.</param>
+    /// <param name="NSWindow">The Cocoa window handle.</param>
+    /// <param name="NSView">The Cocoa view handle, or zero to use the window's view.</param>
+    /// <param name="setting">The window and presentation settings.</param>
+    /// <returns>The created window.</returns>
     public static Sdl3Window CreateFromNSWindow(GPUDevice device, IntPtr NSWindow, IntPtr NSView, ViewSetting setting)
     {
         SDL_PropertiesID props = 0;
@@ -397,7 +453,7 @@ public unsafe partial class Sdl3Window : View
                 throw new Exception($"Failed to create SDL window: {SDL_GetError()}");
             }
 
-            return new Sdl3Window(device, window);
+            return new Sdl3Window(device, window, setting.SurfaceFormat ?? Format.Undefined);
         }
         finally
         {
@@ -405,6 +461,11 @@ public unsafe partial class Sdl3Window : View
         }
     }
 
+    /// <summary>Creates an SDL window that adopts an existing Wayland surface.</summary>
+    /// <param name="device">The device used to create the swapchain.</param>
+    /// <param name="surface">The Wayland surface handle.</param>
+    /// <param name="setting">The window and presentation settings.</param>
+    /// <returns>The created window.</returns>
     public static Sdl3Window CreateFromWaylandSurface(GPUDevice device, IntPtr surface, ViewSetting setting)
     {
         SDL_PropertiesID props = 0;
@@ -419,7 +480,7 @@ public unsafe partial class Sdl3Window : View
                 throw new Exception($"Failed to create SDL window: {SDL_GetError()}");
             }
 
-            return new Sdl3Window(device, window);
+            return new Sdl3Window(device, window, setting.SurfaceFormat ?? Format.Undefined);
         }
         finally
         {
@@ -427,6 +488,8 @@ public unsafe partial class Sdl3Window : View
         }
     }
 
+    /// <summary>Raises the text input event with the given text.</summary>
+    /// <param name="text">The input text.</param>
     public void DoTextInputCore(ReadOnlySpan<char> text)
     {
         DoTextInput(text);

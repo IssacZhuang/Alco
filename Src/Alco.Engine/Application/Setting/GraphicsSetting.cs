@@ -19,24 +19,37 @@ public struct GraphicsSetting
     public bool DebugInfo { get; set; }
 
     /// <summary>
-    /// The preferred pixel format for swap chain surface presentation
+    /// The preferred swapchain presentation format. <see cref="Format.Undefined"/> lets each backend
+    /// pick its default non-sRGB SDR format (<see cref="Format.Bgra8Unorm"/>, or
+    /// <see cref="Format.Rgba8Unorm"/> on Vulkan surfaces that lack BGRA8).
     /// </summary>
-    public PixelFormat PreferredSurfaceFormat { get; set; }
+    public Format PreferredSurfaceFormat { get; set; }
 
     /// <summary>
-    /// The pixel format of the pipeline's main HDR scene target (and the
-    /// <c>PreferredHDRPass</c> scene layout). Does not affect the swapchain —
-    /// its format is <see cref="PreferredSurfaceFormat"/>.
+    /// The pixel format of the pipeline's main HDR scene target. Does not affect the swapchain,
+    /// whose format is configured by <see cref="PreferredSurfaceFormat"/>.
     /// </summary>
-    public PixelFormat PreferredHDRFormat { get; set; }
+    public Format PreferredHDRFormat { get; set; }
 
     /// <summary>
-    /// The depth-stencil format of the <c>PreferredHDRPass</c> scene layout (the
-    /// default for forward-style scene targets). The deferred pipeline's own
-    /// targets (G-buffer, shadow map) always use Depth32Float regardless of this
-    /// setting. The swapchain has no depth buffer.
+    /// The depth-stencil format of forward-style scene targets.
     /// </summary>
-    public PixelFormat PreferredDepthStencilFormat { get; set; }
+    public Format PreferredDepthStencilFormat { get; set; }
+
+    /// <summary>
+    /// Initial GPU buffer heap pool size in bytes reserved by the rendering system.
+    /// </summary>
+    public ulong BufferHeapByteCount { get; set; }
+
+    /// <summary>
+    /// Initial GPU texture heap pool size in bytes reserved by the rendering system.
+    /// </summary>
+    public ulong TextureHeapByteCount { get; set; }
+
+    /// <summary>
+    /// Upload staging ring capacity in bytes reserved by the rendering system.
+    /// </summary>
+    public ulong UploadStagingByteCount { get; set; }
 
     /// <summary>
     /// Whether to enable shader cache
@@ -49,15 +62,14 @@ public struct GraphicsSetting
     public string? ShaderCachePath { get; set; }
 
     /// <summary>
-    /// Whether to enable the persistent font atlas cache. Cached atlases skip glyph
-    /// rasterization on startup; the cache is written asynchronously after the first load.
+    /// Whether to enable the persistent GPU pipeline cache.
     /// </summary>
-    public bool IsFontCacheEnabled { get; set; }
+    public bool IsPipelineCacheEnabled { get; set; }
 
     /// <summary>
-    /// The path to the font atlas cache
+    /// The path to the GPU pipeline cache directory.
     /// </summary>
-    public string? FontCachePath { get; set; }
+    public string? PipelineCachePath { get; set; }
 
     /// <summary>
     /// The default graphics setting
@@ -65,14 +77,17 @@ public struct GraphicsSetting
     public static readonly GraphicsSetting Default = new GraphicsSetting
     {
         Backend = GraphicsBackend.Auto,
-        PreferredSurfaceFormat = PixelFormat.BGRA8Unorm,
-        PreferredHDRFormat = PixelFormat.RGBA16Float,
-        PreferredDepthStencilFormat = PixelFormat.Depth24PlusStencil8,
+        PreferredSurfaceFormat = Format.Undefined,
+        PreferredHDRFormat = Format.Rgba16Float,
+        PreferredDepthStencilFormat = Format.D24UnormS8Uint,
+        BufferHeapByteCount = 64ul * 1024 * 1024,
+        TextureHeapByteCount = 64ul * 1024 * 1024,
+        UploadStagingByteCount = 16ul * 1024 * 1024,
         DebugInfo = false,
         IsShaderCacheEnabled = true,
         ShaderCachePath = ".cache/shader",
-        IsFontCacheEnabled = true,
-        FontCachePath = ".cache/font",
+        IsPipelineCacheEnabled = true,
+        PipelineCachePath = ".cache/pipeline",
     };
 
     /// <summary>
@@ -81,14 +96,17 @@ public struct GraphicsSetting
     public static readonly GraphicsSetting Debug = new GraphicsSetting
     {
         Backend = GraphicsBackend.Auto,
-        PreferredSurfaceFormat = PixelFormat.BGRA8Unorm,
-        PreferredHDRFormat = PixelFormat.RGBA16Float,
-        PreferredDepthStencilFormat = PixelFormat.Depth24PlusStencil8,
+        PreferredSurfaceFormat = Format.Undefined,
+        PreferredHDRFormat = Format.Rgba16Float,
+        PreferredDepthStencilFormat = Format.D24UnormS8Uint,
+        BufferHeapByteCount = 64ul * 1024 * 1024,
+        TextureHeapByteCount = 64ul * 1024 * 1024,
+        UploadStagingByteCount = 16ul * 1024 * 1024,
         DebugInfo = true,
         IsShaderCacheEnabled = true,
         ShaderCachePath = ".cache/shader",
-        IsFontCacheEnabled = true,
-        FontCachePath = ".cache/font",
+        IsPipelineCacheEnabled = true,
+        PipelineCachePath = ".cache/pipeline",
     };
 
 
@@ -97,14 +115,17 @@ public struct GraphicsSetting
     /// </summary>
     public static readonly GraphicsSetting NoGPU = new GraphicsSetting
     {
-        Backend = GraphicsBackend.None,
-        PreferredSurfaceFormat = PixelFormat.BGRA8Unorm,
-        PreferredHDRFormat = PixelFormat.RGBA16Float,
-        PreferredDepthStencilFormat = PixelFormat.Depth24PlusStencil8,
+        Backend = GraphicsBackend.NoGPU,
+        PreferredSurfaceFormat = Format.Undefined,
+        PreferredHDRFormat = Format.Rgba16Float,
+        PreferredDepthStencilFormat = Format.D24UnormS8Uint,
+        BufferHeapByteCount = 1ul * 1024 * 1024,
+        TextureHeapByteCount = 4ul * 1024 * 1024,
+        UploadStagingByteCount = 1ul * 1024 * 1024,
         DebugInfo = false,
         IsShaderCacheEnabled = false,
         ShaderCachePath = null,
-        IsFontCacheEnabled = false,
-        FontCachePath = null,
+        IsPipelineCacheEnabled = false,
+        PipelineCachePath = null,
     };
 }

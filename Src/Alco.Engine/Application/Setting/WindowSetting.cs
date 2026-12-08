@@ -7,6 +7,12 @@ namespace Alco.Engine;
 /// </summary>
 public struct ViewSetting
 {
+    /// <summary>
+    /// Initializes a new instance of <see cref="ViewSetting"/>.
+    /// </summary>
+    /// <param name="width">Window width in pixels.</param>
+    /// <param name="height">Window height in pixels.</param>
+    /// <param name="title">Window title.</param>
     public ViewSetting(int width, int height, string title)
     {
         Width = width;
@@ -52,6 +58,13 @@ public struct ViewSetting
     /// Use Wayland window on Linux
     /// </summary>
     public bool LinuxUseWayland { get; set; }
+
+    /// <summary>
+    /// Requested swapchain surface format for this view; <see langword="null"/> or
+    /// <see cref="Format.Undefined"/> inherits <see cref="GraphicsSetting.PreferredSurfaceFormat"/>
+    /// or uses the backend default non-sRGB SDR format.
+    /// </summary>
+    public Format? SurfaceFormat { get; set; }
 
     /// <summary>
     /// The default window setting

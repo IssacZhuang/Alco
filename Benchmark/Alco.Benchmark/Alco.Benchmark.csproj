@@ -3,6 +3,8 @@
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>annotations</Nullable>
+    <DefineConstants>$(DefineConstants);STBSHARP_INTERNAL</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="BenchmarkDotNet" Version="0.14.0" />
@@ -10,6 +12,7 @@
     <ProjectReference Include="..\..\Benchmark\BenchmarkFramework\BenchmarkFramework.csproj" />
 
     <ProjectReference Include="..\..\Src\Alco\Alco.csproj" />
+    <ProjectReference Include="..\..\Src\Alco.IO\Alco.IO.csproj" />
     <ProjectReference Include="..\..\Src\Alco.Rendering\Alco.Rendering.csproj" />
   </ItemGroup>
 

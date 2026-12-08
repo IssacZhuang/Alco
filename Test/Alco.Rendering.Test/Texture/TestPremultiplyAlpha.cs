@@ -2,16 +2,18 @@ using NUnit.Framework;
 
 namespace Alco.Rendering.Test;
 
+/// <summary>Tests premultiplying alpha on RGBA pixel buffers.</summary>
 [TestFixture]
 public unsafe class TestPremultiplyAlpha
 {
+    /// <summary>Tests that zero alpha zeroes the RGB channels.</summary>
     [Test]
     public void ZeroAlpha_ZeroesRGB()
     {
         byte[] pixels = [255, 128, 64, 0];
 
         fixed (byte* ptr = pixels)
-            RenderingSystem.PremultiplyAlpha(ptr, 1);
+            ImageUtility.PremultiplyAlpha(ptr, 1);
 
         Assert.Multiple(() =>
         {
@@ -22,13 +24,14 @@ public unsafe class TestPremultiplyAlpha
         });
     }
 
+    /// <summary>Tests that fully opaque pixels are left unchanged.</summary>
     [Test]
     public void FullAlpha_Unchanged()
     {
         byte[] pixels = [200, 100, 50, 255];
 
         fixed (byte* ptr = pixels)
-            RenderingSystem.PremultiplyAlpha(ptr, 1);
+            ImageUtility.PremultiplyAlpha(ptr, 1);
 
         Assert.Multiple(() =>
         {
@@ -39,13 +42,14 @@ public unsafe class TestPremultiplyAlpha
         });
     }
 
+    /// <summary>Tests that partial alpha scales the RGB channels.</summary>
     [Test]
     public void PartialAlpha_PremultipliesRGB()
     {
         byte[] pixels = [255, 128, 64, 128];
 
         fixed (byte* ptr = pixels)
-            RenderingSystem.PremultiplyAlpha(ptr, 1);
+            ImageUtility.PremultiplyAlpha(ptr, 1);
 
         Assert.Multiple(() =>
         {
@@ -56,6 +60,7 @@ public unsafe class TestPremultiplyAlpha
         });
     }
 
+    /// <summary>Tests that premultiplying never alters the alpha channel.</summary>
     [Test]
     public void AlphaChannel_AlwaysPreserved()
     {
@@ -67,7 +72,7 @@ public unsafe class TestPremultiplyAlpha
             byte expectedA = a;
 
             fixed (byte* ptr = pixels)
-                RenderingSystem.PremultiplyAlpha(ptr, 1);
+                ImageUtility.PremultiplyAlpha(ptr, 1);
 
             Assert.That(pixels[3], Is.EqualTo(expectedA), $"Alpha {a} not preserved");
         }
@@ -85,6 +90,8 @@ public unsafe class TestPremultiplyAlpha
     [TestCase(17)]
     [TestCase(32)]
     [TestCase(100)]
+    /// <summary>Tests premultiplication for various pixel counts.</summary>
+    /// <param name="pixelCount">Number of pixels to process.</param>
     public void VariousPixelCounts_AllCorrect(int pixelCount)
     {
         byte[] pixels = new byte[pixelCount * 4];
@@ -107,7 +114,7 @@ public unsafe class TestPremultiplyAlpha
         }
 
         fixed (byte* ptr = pixels)
-            RenderingSystem.PremultiplyAlpha(ptr, pixelCount);
+            ImageUtility.PremultiplyAlpha(ptr, pixelCount);
 
         for (int i = 0; i < pixelCount; i++)
         {
@@ -125,6 +132,7 @@ public unsafe class TestPremultiplyAlpha
         }
     }
 
+    /// <summary>Tests premultiplication for every alpha value across sampled colour levels.</summary>
     [Test]
     public void AllPixelValues_RoundTrip()
     {
@@ -135,7 +143,7 @@ public unsafe class TestPremultiplyAlpha
                 byte[] pixels = [(byte)c, (byte)c, (byte)c, (byte)a];
 
                 fixed (byte* ptr = pixels)
-                    RenderingSystem.PremultiplyAlpha(ptr, 1);
+                    ImageUtility.PremultiplyAlpha(ptr, 1);
 
                 int expected = (c * a + 128) / 255;
                 Assert.That(pixels[0], Is.EqualTo(expected).Within(1),

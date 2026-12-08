@@ -92,3 +92,58 @@ public struct GpuParticle3D
     /// <summary>Flipbook: the first frame of the anim picked at spawn.</summary>
     public uint AnimStart;
 }
+
+/// <summary>
+/// Indexed indirect draw argument record (20 bytes; exact twin of <c>GpuDrawArgs</c> in AlcoParticles_Core2D.slang).
+/// </summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct GpuDrawArgs
+{
+    /// <summary>Number of indices per quad instance (6).</summary>
+    public uint IndexCount;
+
+    /// <summary>Atomically accumulated surviving particle count for this batch.</summary>
+    public uint InstanceCount;
+
+    /// <summary>Starting index in the shared quad index buffer (0).</summary>
+    public uint FirstIndex;
+
+    /// <summary>Signed offset added to each fetched vertex index (0).</summary>
+    public int VertexOffset;
+
+    /// <summary>Starting instance index (always 0 for cross-backend portability).</summary>
+    public uint FirstInstance;
+}
+
+/// <summary>
+/// Per-instance particle lookup record (8 bytes; exact twin of <c>GpuInstanceData</c> in AlcoParticles_Core2D.slang).
+/// </summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct GpuInstanceData
+{
+    /// <summary>Emitter slot in the system's parameter buffer.</summary>
+    public uint EmitterSlot;
+
+    /// <summary>Local particle slot inside the emitter's pool slice.</summary>
+    public uint ParticleIndex;
+}
+
+/// <summary>
+/// One 64-thread workgroup assignment for batched emit/simulate compute dispatches
+/// (16 bytes; exact twin of <c>GpuWorkBlock</c> in AlcoParticles_Core2D.slang).
+/// </summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct GpuParticleWorkBlock
+{
+    /// <summary>Emitter slot processed by this workgroup.</summary>
+    public uint EmitterSlot;
+
+    /// <summary>Draw batch index in the per-frame draw arguments buffer.</summary>
+    public uint DrawIndex;
+
+    /// <summary>Base record offset for the batch inside the instance data buffer.</summary>
+    public uint DrawStart;
+
+    /// <summary>First local particle/spawn thread index for this 64-thread block.</summary>
+    public uint ThreadBase;
+}

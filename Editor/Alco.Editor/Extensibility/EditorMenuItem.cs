@@ -22,6 +22,9 @@ public sealed class EditorMenuItem
     /// <summary>The enabled-state query; the item is always enabled when null.</summary>
     public Func<bool>? IsEnabled { get; init; }
 
+    /// <summary>The visibility query; the item is always visible when null.</summary>
+    public Func<bool>? IsVisible { get; init; }
+
     /// <summary>The checked-state query; the item is never checked when null.</summary>
     public Func<bool>? IsChecked { get; init; }
 

@@ -1,4 +1,4 @@
-using System.Threading;
+using System.Numerics;
 using Alco.Graphics;
 using Alco.Rendering;
 
@@ -21,17 +21,11 @@ internal readonly struct ParticleSlice
 }
 
 /// <summary>
-/// The shared GPU buffers of one particle dimension (2D or 3D): the particle pool,
-/// the per-emitter render lists, the draw-args records and per-draw instance data
-/// of the material-batched indirect draws, and the CPU-mirrored per-emitter
-/// parameter array. Effect instances allocate slices/slots from the pool
-/// instead of owning GPU buffers, so creating and destroying effects is pure CPU
-/// bookkeeping plus a slice-kill dispatch — no GPU resource churn.
-/// <br/>Buffers grow geometrically when exhausted; growth copies the live contents
-/// into the new buffers at the next <see cref="RecordMigration"/> (recorded at the
-/// start of a frame's simulation, before any consuming dispatch or draw) and raises
-/// <see cref="Reallocated"/> so materials rebind. Returned slices are zeroed lazily
-/// through the pending-kill queue, dispatched before any new tenant's first emit.
+/// Shared GPU buffers of one particle dimension (2D or 3D): the particle pool,
+/// per-batch indirect draw arguments, compacted instance records, and the CPU-mirrored parameter array.
+/// Buffers grow geometrically when exhausted, migrating live contents via <see cref="RecordUploadsAndMigration"/>
+/// and retiring outgrown buffers once their last referencing GPU frame has completed.
+/// Pool mutations are synchronized by the owning particle system while <see cref="TouchBuffersUsed"/> is safe from lock-free <c>Render()</c> paths.
 /// </summary>
 /// <typeparam name="TParticle">The particle record type (GPU layout twin).</typeparam>
 /// <typeparam name="TParams">The per-emitter parameter record type (GPU layout twin).</typeparam>
@@ -41,23 +35,22 @@ internal sealed class ParticleBufferPool<TParticle, TParams> : AutoDisposable
 {
     private const int MinSliceShift = 6; // slices are powers of two, at least 64 particles
 
+    private struct PendingCopy
+    {
+        public Alco.Graphics.Buffer Source;
+        public Alco.Graphics.Buffer Target;
+        public ulong Bytes;
+    }
+
     private readonly RenderingSystem _rendering;
-    private readonly string _name;
+    private readonly TransientBufferPool _stagingPool;
+    private readonly Alco.Graphics.Buffer _quadIndices;
 
-    /// <summary>
-    /// Serializes every bookkeeping mutation (allocation, free, growth, migration,
-    /// kills) and the params writes/uploads. The owning particle system passes its
-    /// own gate so pool operations and system operations share one reentrant lock —
-    /// growth raises <see cref="Reallocated"/> with the gate held, and the system's
-    /// handler re-enters pool/system state under it, so a second lock could deadlock.
-    /// </summary>
-    private readonly Lock _gate;
-
-    private GraphicsBuffer _particles;
-    private GraphicsBuffer _renderList;
-    private GraphicsBuffer _drawArgs;
-    private GraphicsBuffer _instanceData;
-    private GraphicsArrayBuffer<TParams> _params;
+    private Alco.Graphics.Buffer _particles;
+    private Alco.Graphics.Buffer _drawArgs;
+    private Alco.Graphics.Buffer _instanceData;
+    private Alco.Graphics.Buffer _params;
+    private TParams[] _cpuParams;
 
     private int _particleCapacity;
     private uint _highWater;
@@ -66,72 +59,67 @@ internal sealed class ParticleBufferPool<TParticle, TParams> : AutoDisposable
     private int _slotCapacity;
     private readonly Stack<uint> _freeSlots = new();
 
-    private readonly List<(GraphicsBuffer Source, GraphicsBuffer Target, ulong Bytes)> _pendingCopies = [];
-    private readonly List<(GraphicsBuffer Buffer, int FramesLeft)> _retired = [];
+    private readonly List<PendingCopy> _pendingCopies = [];
+    private readonly List<PendingCopy> _inFlightCopies = [];
+    private readonly List<Alco.Graphics.Buffer> _staleBuffers = [];
     private readonly List<(uint Offset, uint Count)> _pendingKills = [];
+    private readonly List<(uint Offset, uint Count)> _inFlightKills = [];
 
-    /// <summary>
-    /// Creates the pool with its initial capacities.
-    /// </summary>
-    /// <param name="rendering">The rendering system.</param>
-    /// <param name="particleCapacity">The initial particle pool size in particles.</param>
-    /// <param name="emitterSlots">The initial emitter-slot count (one slot per emitter group instance).</param>
-    /// <param name="name">The diagnostic name prefix of the pool's buffers.</param>
-    /// <param name="gate">
-    /// The gate to serialize this pool's state with — pass the owning particle
-    /// system's gate so pool and system operations share one reentrant lock (growth
-    /// raises <see cref="Reallocated"/> with the gate held and the system handler
-    /// re-enters system state under it; a second lock could deadlock). Null creates
-    /// a private gate.
-    /// </param>
+    private int _dirtyMin = int.MaxValue;
+    private int _dirtyMax = -1;
+    private int _inFlightDirtyMin = int.MaxValue;
+    private int _inFlightDirtyMax = -1;
+    private RenderContext? _lastUseContext;
+    private ulong _lastUseFrameId;
+    private RenderContext? _unconfirmedContext;
+    private ulong _unconfirmedFrameId;
+    private ulong _unconfirmedDiscardVersion;
+    private bool _hasUnconfirmedFrame;
+
+    /// <summary>Creates the shared particle pool with initial capacities.</summary>
     public unsafe ParticleBufferPool(
-        RenderingSystem rendering, int particleCapacity = 65536, int emitterSlots = 256, string name = "particles",
-        Lock? gate = null)
+        RenderingSystem rendering,
+        int particleCapacity = 65536,
+        int emitterSlots = 256)
     {
         ArgumentNullException.ThrowIfNull(rendering);
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(particleCapacity, 0);
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(emitterSlots, 0);
+
         _rendering = rendering;
-        _name = name;
-        _gate = gate ?? new Lock();
+        _stagingPool = new TransientBufferPool(rendering);
+        _quadIndices = rendering.CreateBuffer<ushort>([0, 1, 2, 0, 2, 3]);
+
         _particleCapacity = particleCapacity;
-        _particles = rendering.CreateGraphicsBuffer((uint)(particleCapacity * sizeof(TParticle)), $"{name}_pool");
-        _renderList = rendering.CreateGraphicsBuffer((uint)(particleCapacity * sizeof(uint)), $"{name}_render_list");
-        // Per-draw instance records: the simulate pass writes them as storage, the
-        // render pass fetches them as the instance-step vertex buffer of batched
-        // indirect draws (see GpuParticleSystem2D.Render). One record per particle
-        // slot bounds the per-frame drawStart addressing.
-        _instanceData = rendering.CreateGraphicsBuffer(
-            (uint)(particleCapacity * sizeof(uint) * 2), BufferUsage.Storage | BufferUsage.Vertex, $"{name}_instance_data");
+        _particles = rendering.CreateBuffer((ulong)particleCapacity * (ulong)sizeof(TParticle));
+        _instanceData = rendering.CreateBuffer((ulong)particleCapacity * (ulong)sizeof(GpuInstanceData));
+
         _slotCapacity = emitterSlots;
-        _drawArgs = rendering.CreateGraphicsBuffer((uint)(emitterSlots * 20), $"{name}_draw_args");
-        _params = rendering.CreateGraphicsArrayBuffer<TParams>(emitterSlots, $"{name}_params");
+        _drawArgs = rendering.CreateBuffer((ulong)emitterSlots * (ulong)sizeof(GpuDrawArgs));
+        _params = rendering.CreateBuffer((ulong)emitterSlots * (ulong)sizeof(TParams));
+        _cpuParams = new TParams[emitterSlots];
+
         for (int i = emitterSlots - 1; i >= 0; i--)
-        {
             _freeSlots.Push((uint)i);
-        }
     }
 
-    /// <summary>The shared particle pool buffer (RWStructuredBuffer&lt;TParticle&gt;).</summary>
-    public GraphicsBuffer Particles => _particles;
+    /// <summary>The shared particle pool buffer (<c>ParticleData2D/3D</c>).</summary>
+    public Alco.Graphics.Buffer Particles => _particles;
 
-    /// <summary>The shared render-list buffer (per-slice compacted particle indices).</summary>
-    public GraphicsBuffer RenderList => _renderList;
+    /// <summary>The per-frame instance records (<see cref="GpuInstanceData"/>).</summary>
+    public Alco.Graphics.Buffer InstanceData => _instanceData;
 
-    /// <summary>
-    /// The per-draw instance records (see <see cref="GpuParticleSystem2D"/>): the
-    /// simulate pass writes one record per live particle at its draw's
-    /// firstInstance-based offset; the render pass binds the buffer as the
-    /// instance-step vertex buffer of the batched indirect draws.
-    /// </summary>
-    public GraphicsBuffer InstanceData => _instanceData;
+    /// <summary>The per-batch indexed indirect draw argument records (<see cref="GpuDrawArgs"/>).</summary>
+    public Alco.Graphics.Buffer DrawArgs => _drawArgs;
 
-    /// <summary>The per-frame draw-args buffer of the material-batched indirect
-    /// draws: one <see cref="IndexedIndirectData"/> record per visible group,
-    /// compacted per material in drawIndex order (the pool sizes it by the emitter
-    /// slot count, an upper bound of the per-frame draw count).</summary>
-    public GraphicsBuffer DrawArgs => _drawArgs;
+    /// <summary>The shared static 6-index quad buffer (<c>[0, 1, 2, 0, 2, 3]</c>) for indexed indirect draws.</summary>
+    public Alco.Graphics.Buffer QuadIndices => _quadIndices;
 
-    /// <summary>The CPU-mirrored per-emitter parameter array.</summary>
-    public GraphicsArrayBuffer<TParams> Params => _params;
+    /// <summary>The GPU buffer holding the uploaded <typeparamref name="TParams"/> array.</summary>
+    public Alco.Graphics.Buffer Params => _params;
+
+    /// <summary>The CPU mirror span for reading/modifying per-slot parameters before upload.</summary>
+    public Span<TParams> ParamsSpan => _cpuParams;
 
     /// <summary>The current particle capacity of the pool.</summary>
     public int ParticleCapacity => _particleCapacity;
@@ -140,292 +128,351 @@ internal sealed class ParticleBufferPool<TParticle, TParams> : AutoDisposable
     public int SlotCapacity => _slotCapacity;
 
     /// <summary>The number of currently allocated emitter slots.</summary>
-    public int AllocatedSlotCount
-    {
-        get
-        {
-            lock (_gate)
-            {
-                return _slotCapacity - _freeSlots.Count;
-            }
-        }
-    }
+    public int AllocatedSlotCount => _slotCapacity - _freeSlots.Count;
 
-    /// <summary>
-    /// Raised after any pool buffer was reallocated (growth): every material bound
-    /// to the pool must rebind its buffer slots. Raised with the pool's gate held;
-    /// handlers may re-enter pool and owning-system members (the gate is reentrant).
-    /// </summary>
+    /// <summary>The most recent render context that accessed the pool buffers.</summary>
+    public RenderContext? LastUseContext => Volatile.Read(ref _lastUseContext);
+
+    /// <summary>The frame identifier within <see cref="LastUseContext"/> of the most recent pool buffer access.</summary>
+    public ulong LastUseFrameId => Volatile.Read(ref _lastUseFrameId);
+
+    /// <summary>Whether any particle slice initialization/kill work is queued.</summary>
+    public bool HasPendingKills => _pendingKills.Count > 0;
+
+    /// <summary>Whether a buffer migration copy is queued for the next frame recording.</summary>
+    public bool HasPendingMigration => _pendingCopies.Count > 0;
+
+    /// <summary>Raised whenever any pool buffer grows and swaps.</summary>
     public event Action? Reallocated;
 
-    /// <summary>The slices that must be killed (zeroed) by the next simulation, before any emit.</summary>
-    public IReadOnlyList<(uint Offset, uint Count)> PendingKills
-    {
-        get
-        {
-            lock (_gate)
-            {
-                return _pendingKills;
-            }
-        }
-    }
+    /// <summary>The slices queued to be zeroed by the next simulation before emit.</summary>
+    public IReadOnlyList<(uint Offset, uint Count)> PendingKills => _pendingKills;
 
-    /// <summary>Drops the consumed pending-kill list.</summary>
-    public void ClearPendingKills()
-    {
-        lock (_gate)
-        {
-            _pendingKills.Clear();
-        }
-    }
+    /// <summary>Clears pending kills (diagnostics / test helper).</summary>
+    public void ClearPendingKills() => _pendingKills.Clear();
 
-    /// <summary>
-    /// Atomically drains the pending kill ranges into a reusable sink: the sink is
-    /// cleared and refilled with the queue's contents, and the queue is cleared, all
-    /// in one step under the gate — so a kill queued concurrently with the drain is
-    /// never lost, and a consumer that early-returns leaves no stale records for the
-    /// next frame. The frame simulation calls this before dispatching the kills;
-    /// the sink is owned by the caller and stays untouched by the pool afterwards.
-    /// </summary>
-    /// <param name="kills">The reusable sink to drain into.</param>
-    public void DrainPendingKills(List<(uint Offset, uint Count)> kills)
+    /// <summary>Reconciles the previous unconfirmed frame and drains pending kills into <paramref name="kills"/>.</summary>
+    public void DrainPendingKills(RenderContext context, List<(uint Offset, uint Count)> kills)
     {
+        ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(kills);
-        lock (_gate)
+        ReconcileFrame(context);
+        kills.Clear();
+        kills.AddRange(_pendingKills);
+        if (_pendingKills.Count > 0)
         {
-            kills.Clear();
-            kills.AddRange(_pendingKills);
+            _inFlightKills.AddRange(_pendingKills);
             _pendingKills.Clear();
+            MarkFrameUnconfirmed(context);
         }
     }
 
-    /// <summary>
-    /// Writes one emitter's parameter record into the CPU mirror (thread-safe;
-    /// see <see cref="UpdateParams"/> for the upload).
-    /// </summary>
-    /// <param name="slot">The emitter slot to write.</param>
-    /// <param name="value">The record to store.</param>
+    /// <summary>Reconciles an unconfirmed prior frame (restoring uploads, migrations, and kills if discarded).</summary>
+    /// <returns>True when the prior frame was discarded and pending work was restored.</returns>
+    public bool ReconcileFrame(RenderContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        RenderContext? lastUseContext = Volatile.Read(ref _lastUseContext);
+        ulong lastUseFrameId = Volatile.Read(ref _lastUseFrameId);
+        if (_staleBuffers.Count > 0 &&
+            (lastUseContext == null || lastUseContext.IsDisposed ||
+             !ReferenceEquals(lastUseContext, context) || lastUseContext.CurrentFrameId != lastUseFrameId))
+        {
+            for (int i = 0; i < _staleBuffers.Count; i++)
+                _staleBuffers[i].Dispose();
+            _staleBuffers.Clear();
+        }
+
+        if (!_hasUnconfirmedFrame)
+            return false;
+
+        RenderContext? unconfirmed = _unconfirmedContext;
+        if (unconfirmed != null && unconfirmed.DiscardVersion != _unconfirmedDiscardVersion)
+        {
+            if (_inFlightCopies.Count > 0)
+            {
+                _pendingCopies.InsertRange(0, _inFlightCopies);
+                _inFlightCopies.Clear();
+            }
+            if (_inFlightDirtyMax > _inFlightDirtyMin)
+            {
+                MarkDirty(_inFlightDirtyMin, _inFlightDirtyMax - _inFlightDirtyMin);
+                _inFlightDirtyMin = int.MaxValue;
+                _inFlightDirtyMax = -1;
+            }
+            if (_inFlightKills.Count > 0)
+            {
+                _pendingKills.InsertRange(0, _inFlightKills);
+                _inFlightKills.Clear();
+            }
+            _unconfirmedContext = null;
+            _hasUnconfirmedFrame = false;
+            return true;
+        }
+
+        if (!ReferenceEquals(unconfirmed, context) || _unconfirmedFrameId != context.CurrentFrameId)
+        {
+            for (int i = 0; i < _inFlightCopies.Count; i++)
+                _inFlightCopies[i].Source.Dispose();
+            _inFlightCopies.Clear();
+            _inFlightKills.Clear();
+            _inFlightDirtyMin = int.MaxValue;
+            _inFlightDirtyMax = -1;
+            _unconfirmedContext = null;
+            _hasUnconfirmedFrame = false;
+        }
+
+        return false;
+    }
+
+    private void MarkFrameUnconfirmed(RenderContext context)
+    {
+        _unconfirmedContext = context;
+        _unconfirmedFrameId = context.CurrentFrameId;
+        _unconfirmedDiscardVersion = context.DiscardVersion;
+        _hasUnconfirmedFrame = true;
+    }
+
+    /// <summary>Records the most recent context and frame that drew from this pool.</summary>
+    public void TouchBuffersUsed(
+        RenderContext context,
+        Alco.Graphics.Buffer particles,
+        Alco.Graphics.Buffer paramsBuffer,
+        Alco.Graphics.Buffer drawArgs,
+        Alco.Graphics.Buffer instanceData)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        _ = particles;
+        _ = paramsBuffer;
+        _ = drawArgs;
+        _ = instanceData;
+        Volatile.Write(ref _lastUseContext, context);
+        Volatile.Write(ref _lastUseFrameId, context.CurrentFrameId);
+    }
+
+    /// <summary>Writes one emitter's parameter record into the CPU mirror and marks it dirty for upload.</summary>
     public void SetParams(uint slot, in TParams value)
     {
-        lock (_gate)
-        {
-            _params[(int)slot] = value;
-        }
+        _cpuParams[slot] = value;
+        MarkDirty((int)slot, 1);
     }
 
-    /// <summary>
-    /// Uploads a range of the CPU-mirrored parameter array to the GPU buffer
-    /// (thread-safe; serialized against concurrent writes and uploads, including
-    /// the frame simulation's dirty-range upload).
-    /// </summary>
-    /// <param name="start">The first slot of the range.</param>
-    /// <param name="count">The number of slots to upload.</param>
+    /// <summary>Marks a slot range as dirty so it will be staged and copied to GPU on the next upload.</summary>
     public void UpdateParams(uint start, uint count)
     {
-        lock (_gate)
-        {
-            _params.UpdateBufferRanged(start, count);
-        }
+        if (count == 0)
+            return;
+        MarkDirty((int)start, (int)count);
     }
 
-    /// <summary>
-    /// Allocates a particle slice of at least <paramref name="capacity"/> particles.
-    /// Grows the pool when exhausted (see the class remarks). A freshly bump-allocated
-    /// slice starts zeroed by the backend; a recycled slice is killed by the pending
-    /// kill the freeing side queued.
-    /// </summary>
-    /// <param name="capacity">The minimum number of particles the slice must hold.</param>
-    /// <returns>The allocated slice.</returns>
+    private void MarkDirty(int start, int count)
+    {
+        _dirtyMin = Math.Min(_dirtyMin, start);
+        _dirtyMax = Math.Max(_dirtyMax, start + count);
+    }
+
+    /// <summary>Allocates a power-of-two particle slice of at least <paramref name="capacity"/> slots.</summary>
     public ParticleSlice AllocateSlice(int capacity)
     {
-        int rounded = Math.Max(1 << MinSliceShift, (int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)Math.Max(capacity, 1)));
-        lock (_gate)
-        {
-            if (_freeSlices.TryGetValue(rounded, out Stack<uint>? free) && free.Count > 0)
-            {
-                return new ParticleSlice(free.Pop(), (uint)rounded);
-            }
-            if (_highWater + rounded > (uint)_particleCapacity)
-            {
-                GrowParticles(_highWater + (uint)rounded);
-            }
-            ParticleSlice slice = new(_highWater, (uint)rounded);
-            _highWater += (uint)rounded;
-            return slice;
-        }
+        int rounded = Math.Max(1 << MinSliceShift,
+            (int)BitOperations.RoundUpToPowerOf2((uint)Math.Max(capacity, 1)));
+        if (_freeSlices.TryGetValue(rounded, out Stack<uint>? free) && free.Count > 0)
+            return new ParticleSlice(free.Pop(), (uint)rounded);
+        if (_highWater + rounded > (uint)_particleCapacity)
+            GrowParticles(_highWater + (uint)rounded);
+        ParticleSlice slice = new(_highWater, (uint)rounded);
+        _highWater += (uint)rounded;
+        QueueKill(in slice);
+        return slice;
     }
 
-    /// <summary>
-    /// Queues a slice's kill dispatch (the GPU zeroing happens at the next
-    /// simulation, before any new tenant's first emit) without freeing it — used
-    /// by effect restarts that keep their slice.
-    /// </summary>
-    /// <param name="slice">The slice to zero.</param>
+    /// <summary>Queues a slice zeroing pass before any new emissions.</summary>
     public void QueueKill(in ParticleSlice slice)
     {
-        lock (_gate)
-        {
-            if (slice.Capacity > 0)
-            {
-                _pendingKills.Add((slice.Offset, slice.Capacity));
-            }
-        }
+        if (slice.Capacity > 0)
+            _pendingKills.Add((slice.Offset, slice.Capacity));
     }
 
-    /// <summary>
-    /// Returns a slice to the pool and queues its kill dispatch (the GPU zeroing
-    /// happens at the next simulation, before any new tenant's first emit).
-    /// </summary>
-    /// <param name="slice">The slice to return.</param>
+    /// <summary>Returns a slice to the free list and queues its GPU zeroing pass.</summary>
     public void FreeSlice(in ParticleSlice slice)
     {
         if (slice.Capacity == 0)
-        {
             return;
-        }
-        lock (_gate)
+        if (!_freeSlices.TryGetValue((int)slice.Capacity, out Stack<uint>? free))
         {
-            if (!_freeSlices.TryGetValue((int)slice.Capacity, out Stack<uint>? free))
-            {
-                free = new Stack<uint>();
-                _freeSlices[(int)slice.Capacity] = free;
-            }
-            free.Push(slice.Offset);
-            QueueKill(slice);
+            free = new Stack<uint>();
+            _freeSlices[(int)slice.Capacity] = free;
         }
+        free.Push(slice.Offset);
+        QueueKill(in slice);
     }
 
-    /// <summary>Allocates an emitter slot (an index into the params and draw-args arrays).</summary>
+    /// <summary>Allocates an emitter slot (index into <see cref="Params"/>).</summary>
     public uint AllocateSlot()
     {
-        lock (_gate)
-        {
-            if (_freeSlots.Count == 0)
-            {
-                GrowSlots(_slotCapacity * 2);
-            }
-            return _freeSlots.Pop();
-        }
+        if (_freeSlots.Count == 0)
+            GrowSlots(_slotCapacity * 2);
+        return _freeSlots.Pop();
     }
 
     /// <summary>Returns an emitter slot to the pool.</summary>
-    /// <param name="slot">The slot to return.</param>
-    public void FreeSlot(uint slot)
-    {
-        lock (_gate)
-        {
-            _freeSlots.Push(slot);
-        }
-    }
+    public void FreeSlot(uint slot) => _freeSlots.Push(slot);
 
     /// <summary>
-    /// Records the pending growth copies into the frame's command buffer. Must run
-    /// before any particle dispatch or draw of the frame, outside any pass.
+    /// Reconciles pending growth migration copies and stages
+    /// dirty emitter parameters into the GPU buffer via <see cref="TransientBufferPool"/>.
+    /// Must be called inside an active <see cref="RenderContext"/> frame outside any scope.
     /// </summary>
-    /// <param name="commandBuffer">The frame's shared command buffer.</param>
-    public void RecordMigration(GPUCommandBuffer commandBuffer)
+    /// <returns>True when at least one <see cref="RenderContext.CopyBuffer"/> command was recorded.</returns>
+    public unsafe bool RecordUploadsAndMigration(RenderContext context)
     {
-        ArgumentNullException.ThrowIfNull(commandBuffer);
-        lock (_gate)
-        {
-            foreach ((GraphicsBuffer source, GraphicsBuffer target, ulong bytes) in _pendingCopies)
-            {
-                commandBuffer.CopyBuffer(source.NativeBuffer, target.NativeBuffer, 0, 0, bytes);
-                _retired.Add((source, 2));
-            }
-            _pendingCopies.Clear();
-            for (int i = _retired.Count - 1; i >= 0; i--)
-            {
-                (GraphicsBuffer buffer, int framesLeft) = _retired[i];
-                framesLeft--;
-                if (framesLeft <= 0)
-                {
-                    buffer.Dispose();
-                    _retired.RemoveAt(i);
-                }
-                else
-                {
-                    _retired[i] = (buffer, framesLeft);
-                }
-            }
-        }
-    }
+        ArgumentNullException.ThrowIfNull(context);
+        ReconcileFrame(context);
+        Volatile.Write(ref _lastUseContext, context);
+        Volatile.Write(ref _lastUseFrameId, context.CurrentFrameId);
 
-    /// <summary>
-    /// Whether a growth copy is pending (visible in diagnostics only).
-    /// </summary>
-    public bool HasPendingMigration => _pendingCopies.Count > 0;
+        int dirtyMin = 0;
+        int dirtyCount = 0;
+        if (_dirtyMax > _dirtyMin)
+        {
+            dirtyMin = Math.Max(0, _dirtyMin);
+            int dirtyMax = Math.Min(_slotCapacity, _dirtyMax);
+            dirtyCount = Math.Max(0, dirtyMax - dirtyMin);
+        }
+
+        bool hasTransfers = _pendingCopies.Count > 0 || dirtyCount > 0;
+        if (hasTransfers)
+        {
+            context.Barrier(
+                Stage.Compute | Stage.Vertex | Stage.Indirect,
+                Access.ShaderRead | Access.ShaderWrite | Access.IndirectRead,
+                Stage.Transfer,
+                Access.TransferRead | Access.TransferWrite);
+        }
+
+        for (int i = 0; i < _pendingCopies.Count; i++)
+        {
+            if (i > 0)
+            {
+                // Guard chained growth copies (A -> B -> C) recorded in the same frame.
+                context.Barrier(Stage.Transfer, Access.TransferWrite, Stage.Transfer, Access.TransferRead);
+            }
+            PendingCopy copy = _pendingCopies[i];
+            context.CopyBuffer(copy.Source.Slice(0, copy.Bytes), copy.Target.Slice(0, copy.Bytes));
+            _inFlightCopies.Add(copy);
+        }
+        _pendingCopies.Clear();
+
+        if (_dirtyMax > _dirtyMin)
+        {
+            if (dirtyCount > 0)
+            {
+                ulong elemSize = (ulong)sizeof(TParams);
+                ulong byteOffset = (ulong)dirtyMin * elemSize;
+                ulong byteSize = (ulong)dirtyCount * elemSize;
+                Alco.Graphics.Buffer staging = _stagingPool.Acquire(context, byteSize);
+                staging.SetData(_cpuParams.AsSpan(dirtyMin, dirtyCount));
+                context.CopyBuffer(staging.Slice(0, byteSize), _params.Slice(byteOffset, byteSize));
+
+                _inFlightDirtyMin = Math.Min(_inFlightDirtyMin, dirtyMin);
+                _inFlightDirtyMax = Math.Max(_inFlightDirtyMax, dirtyMin + dirtyCount);
+            }
+            _dirtyMin = int.MaxValue;
+            _dirtyMax = -1;
+        }
+
+        if (hasTransfers)
+            MarkFrameUnconfirmed(context);
+
+        return hasTransfers;
+    }
 
     private unsafe void GrowParticles(uint required)
     {
-        int newCapacity = (int)Math.Max((uint)_particleCapacity * 2, System.Numerics.BitOperations.RoundUpToPowerOf2(required));
-        GraphicsBuffer newParticles = _rendering.CreateGraphicsBuffer((uint)(newCapacity * sizeof(TParticle)), $"{_name}_pool");
-        GraphicsBuffer newRenderList = _rendering.CreateGraphicsBuffer((uint)(newCapacity * sizeof(uint)), $"{_name}_render_list");
-        GraphicsBuffer newInstanceData = _rendering.CreateGraphicsBuffer(
-            (uint)(newCapacity * sizeof(uint) * 2), BufferUsage.Storage | BufferUsage.Vertex, $"{_name}_instance_data");
+        int newCapacity = (int)Math.Max((uint)_particleCapacity * 2, BitOperations.RoundUpToPowerOf2(required));
+        Alco.Graphics.Buffer newParticles = _rendering.CreateBuffer(
+            (ulong)newCapacity * (ulong)sizeof(TParticle));
+        Alco.Graphics.Buffer newInstanceData = _rendering.CreateBuffer(
+            (ulong)newCapacity * (ulong)sizeof(GpuInstanceData));
+
         ulong particleBytes = (ulong)_highWater * (ulong)sizeof(TParticle);
         if (particleBytes > 0)
         {
-            _pendingCopies.Add((_particles, newParticles, particleBytes));
-            _pendingCopies.Add((_renderList, newRenderList, (ulong)_highWater * sizeof(uint)));
+            _pendingCopies.Add(new PendingCopy
+            {
+                Source = _particles,
+                Target = newParticles,
+                Bytes = particleBytes,
+            });
         }
         else
         {
-            _retired.Add((_particles, 2));
-            _retired.Add((_renderList, 2));
+            RetireBuffer(_particles);
         }
-        // The instance records are per-frame transient (every drawn group rewrites
-        // its whole run each simulate pass), so growth swaps without a copy.
-        _retired.Add((_instanceData, 2));
+
+        RetireBuffer(_instanceData);
         _particles = newParticles;
-        _renderList = newRenderList;
         _instanceData = newInstanceData;
         _particleCapacity = newCapacity;
         Reallocated?.Invoke();
     }
 
-    private void GrowSlots(int newCapacity)
+    private unsafe void GrowSlots(int newCapacity)
     {
-        GraphicsBuffer newDrawArgs = _rendering.CreateGraphicsBuffer((uint)(newCapacity * 20), $"{_name}_draw_args");
-        GraphicsArrayBuffer<TParams> newParams = _rendering.CreateGraphicsArrayBuffer<TParams>(newCapacity, $"{_name}_params");
-        _params.AsSpan().CopyTo(newParams.AsSpan());
-        newParams.UpdateBuffer();
-        _pendingCopies.Add((_drawArgs, newDrawArgs, (ulong)_slotCapacity * 20));
-        _retired.Add((_params, 2));
+        Alco.Graphics.Buffer newDrawArgs = _rendering.CreateBuffer(
+            (ulong)newCapacity * (ulong)sizeof(GpuDrawArgs));
+        Alco.Graphics.Buffer newParams = _rendering.CreateBuffer(
+            (ulong)newCapacity * (ulong)sizeof(TParams));
+
+        int oldCapacity = _slotCapacity;
+        Array.Resize(ref _cpuParams, newCapacity);
+        MarkDirty(0, oldCapacity);
+
+        RetireBuffer(_drawArgs);
+        RetireBuffer(_params);
         _drawArgs = newDrawArgs;
         _params = newParams;
-        for (int i = newCapacity - 1; i >= _slotCapacity; i--)
-        {
+
+        for (int i = newCapacity - 1; i >= oldCapacity; i--)
             _freeSlots.Push((uint)i);
-        }
         _slotCapacity = newCapacity;
         Reallocated?.Invoke();
+    }
+
+    private void RetireBuffer(Alco.Graphics.Buffer buffer)
+    {
+        RenderContext? lastUseContext = Volatile.Read(ref _lastUseContext);
+        ulong lastUseFrameId = Volatile.Read(ref _lastUseFrameId);
+        if (lastUseContext != null && !lastUseContext.IsDisposed && lastUseFrameId != 0 &&
+            lastUseContext.CurrentFrameId == lastUseFrameId)
+        {
+            _staleBuffers.Add(buffer);
+            return;
+        }
+        buffer.Dispose();
     }
 
     /// <inheritdoc />
     protected override void Dispose(bool disposing)
     {
         if (!disposing)
-        {
             return;
-        }
+
+        _quadIndices.Dispose();
         _particles.Dispose();
-        _renderList.Dispose();
         _drawArgs.Dispose();
         _instanceData.Dispose();
         _params.Dispose();
-        foreach ((GraphicsBuffer buffer, _) in _retired)
-        {
-            buffer.Dispose();
-        }
-        _retired.Clear();
-        // Sources of growth copies that were never recorded (the pool died before
-        // the next RecordMigration) never moved to the retired list — dispose them
-        // here. The targets are the live fields above; disposal is idempotent.
-        foreach ((GraphicsBuffer source, _, _) in _pendingCopies)
-        {
-            source.Dispose();
-        }
+        for (int i = 0; i < _staleBuffers.Count; i++)
+            _staleBuffers[i].Dispose();
+        _staleBuffers.Clear();
+        for (int i = 0; i < _pendingCopies.Count; i++)
+            _pendingCopies[i].Source.Dispose();
         _pendingCopies.Clear();
+        for (int i = 0; i < _inFlightCopies.Count; i++)
+            _inFlightCopies[i].Source.Dispose();
+        _inFlightCopies.Clear();
+        _inFlightKills.Clear();
+        _stagingPool.Dispose();
     }
 }

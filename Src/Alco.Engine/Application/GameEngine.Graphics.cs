@@ -1,24 +1,57 @@
-using System.Runtime.CompilerServices;
 using Alco.Graphics;
+using Alco.Graphics.LowLevel;
 using Alco.Rendering;
 
 namespace Alco.Engine;
 
+/// <summary>
+/// View and graphics device creation for the engine.
+/// </summary>
 public partial class GameEngine
 {
+    /// <summary>
+    /// Creates a view using the platform backend.
+    /// </summary>
+    /// <param name="setting">The view configuration.</param>
+    /// <returns>The created view.</returns>
     public View CreateView(ViewSetting setting)
     {
+        if (setting.SurfaceFormat is null or Format.Undefined)
+        {
+            setting.SurfaceFormat = _setting.Graphics.PreferredSurfaceFormat;
+        }
+
         return _platform.CreateView(_graphicsDevice, setting);
     }
 
     /// <summary>
-    /// Creates a presenter for an additional view. The caller drives it manually
-    /// (<see cref="ViewPresenter.BeginFrame"/>/<see cref="ViewPresenter.EndFrame"/>) and pairs
-    /// it with a <see cref="RenderPipeline"/> that resolves into the presenter's frame buffer.
+    /// Creates a presenter for an additional view.
     /// </summary>
+    /// <param name="view">The view to present.</param>
+    /// <returns>The created presenter.</returns>
     public ViewPresenter CreateViewPresenter(View view)
     {
-        return new ViewPresenter(view);
+        return new ViewPresenter(view, _renderingSystem);
+    }
+
+    /// <summary>
+    /// Creates compiler options for <see cref="RenderingSystem.Shaders"/>, binding
+    /// <see cref="AssetSystem"/> module resolution and shader cache settings.
+    /// </summary>
+    /// <returns>The compiler options passed to the rendering system.</returns>
+    protected virtual ShaderCompilerOptions CreateShaderCompilerOptions()
+    {
+        (ShaderFileResolver fileResolver, ShaderPathExists pathExists) = ShaderModuleResolver.CreateIndexed(
+            path => _assetSystem.TryGetStream(path, out Stream? stream) ? stream : null,
+            () => _assetSystem.AllAssetNames,
+            () => _assetSystem.Version);
+
+        return new ShaderCompilerOptions
+        {
+            FileResolver = fileResolver,
+            PathExists = pathExists,
+            CacheDirectory = CreateShaderCacheDirectory(_setting.Graphics),
+        };
     }
 
     /// <summary>
@@ -41,45 +74,42 @@ public partial class GameEngine
     }
 
     /// <summary>
-    /// Resolves the font atlas on-disk cache directory, or null when
-    /// the setting disables font caching.
+    /// Resolves the persistent GPU pipeline cache directory, or null when
+    /// the setting disables pipeline caching.
     /// </summary>
-    public virtual string? CreateFontCacheDirectory(GraphicsSetting setting)
+    public virtual string? CreatePipelineCacheDirectory(GraphicsSetting setting)
     {
-        if (setting.IsFontCacheEnabled)
+        if (!setting.IsPipelineCacheEnabled)
+            return null;
+        if (string.IsNullOrEmpty(setting.PipelineCachePath))
         {
-            if (setting.FontCachePath == null)
-            {
-                Log.Warning("Font cache is enabled but path is not set");
-                return null;
-            }
-            Log.Info("Font cache is enabled, path: ", setting.FontCachePath);
-            return setting.FontCachePath;
+            Log.Warning("Pipeline cache is enabled but path is not set");
+            return null;
         }
-        return null;
+        Log.Info("Pipeline cache is enabled, path: ", setting.PipelineCachePath);
+        return setting.PipelineCachePath;
     }
 
-    private GPUDevice CreateGraphicsDevice(GraphicsSetting setting, uint disposeDelay)
+    private GPUDevice CreateGraphicsDevice(GraphicsSetting setting, bool headless)
     {
-        if (setting.Backend == GraphicsBackend.None)
-        {
-            return GraphicsDeviceFactory.GetNoGPUDevice();
-        }
+        Gpu.SetErrorCallback(OnGpuError);
 
-        DeviceDescriptor deviceDescriptor = new DeviceDescriptor()
+        return Gpu.CreateDevice(new DeviceDesc
         {
-            Host = this,
-            Debug = setting.DebugInfo,
             Backend = setting.Backend,
-            PreferredSurfaceFormat = setting.PreferredSurfaceFormat,
-            PushConstantsSize = 128,
-            DisposeDelay = disposeDelay,
-            Name = "graphics_device"
-        };
-
-        // every backend runs through the alco-gpu Rust layer over wgpu-core;
-        // the device maps the requested backend onto its adapter selection
-        return GraphicsDeviceFactory.CreateAlcoGpuDevice(deviceDescriptor);
+            Headless = headless,
+            PipelineCacheDirectory = CreatePipelineCacheDirectory(setting),
+        });
     }
 
+    private static void OnGpuError(string message, bool fatal)
+    {
+        if (fatal)
+        {
+            Log.Error("[GPU Fatal] ", message);
+            return;
+        }
+
+        Log.Error("[GPU Error] ", message);
+    }
 }

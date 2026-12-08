@@ -1,10 +1,8 @@
 namespace Alco.Editor.Extensibility;
 
 /// <summary>
-/// A pluggable editor module: registers its document factories, services, menus,
-/// panels, asset templates and meta types into the shared <see cref="EditorRegistry"/>.
-/// Modules are registered in order at editor startup (built-in defaults first), so a
-/// later module can override an earlier registration.
+/// A pluggable editor module that registers its document factories, services, menus, dockable windows, panels, asset templates and meta types into the shared <see cref="EditorRegistry"/>.
+/// Modules register at startup after the built-in defaults; later modules can replace document factories and services, and window IDs must be unique.
 /// </summary>
 public interface IEditorModule
 {

@@ -14,12 +14,10 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\Alco.Profiler\Alco.Profiler.csproj" />
     <ProjectReference Include="..\Alco\Alco.csproj" />
     <ProjectReference Include="..\Alco.Audio\Alco.Audio.csproj" />
     <ProjectReference Include="..\Alco.Graphics\Alco.Graphics.csproj" />
     <ProjectReference Include="..\Alco.Rendering\Alco.Rendering.csproj" />
-    <ProjectReference Include="..\Alco.GUI\Alco.GUI.csproj" />
     <ProjectReference Include="..\Alco.IO\Alco.IO.csproj" />
     <InternalsVisibleTo Include="$(AssemblyName).Test" />
   </ItemGroup>
@@ -39,7 +37,7 @@
   <ItemGroup>
     <Content Include="$(MSBuildThisFileDirectory)\runtimes\$(RuntimeIdentifier)\native\**">
       <Link>%(Filename)%(Extension)</Link>
-      <CopyToOutputDirectory>Always</CopyToOutputDirectory>
+      <CopyToOutputDirectory>IfDifferent</CopyToOutputDirectory>
       <Visible>False</Visible>
     </Content>
   </ItemGroup>

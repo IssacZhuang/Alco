@@ -1,25 +1,19 @@
 using System.Numerics;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using Alco;
-using Alco.Graphics;
 
 namespace Alco.Rendering;
 
 /// <summary>
-/// Json converter for authored material-parameter values (<see cref="ShaderValue"/>).
-/// Accepted shapes: a JSON number (an integer without a fraction reads as
-/// <see langword="int"/>, otherwise float), <c>true</c>/<c>false</c>, a hex color
-/// string (<c>"#RRGGBB"</c> / <c>"#RRGGBBAA"</c>, as authored), a component object
-/// — vector-style (<c>{"x": 1, ...}</c>) or color-style (<c>{"r": 1, ...}</c>),
-/// filling as many components as the object names — or an array of numbers for
-/// array members.
+/// JSON converter for authored <see cref="ShaderValue"/> entries accepting numbers,
+/// booleans, hex color strings, numeric arrays, and vector/color component objects.
 /// </summary>
 public class JsonConverterShaderValue : JsonConverter<ShaderValue>
 {
     private static readonly string[] VectorNames = ["x", "y", "z", "w"];
     private static readonly string[] ColorNames = ["r", "g", "b", "a"];
 
+    /// <inheritdoc/>
     public override ShaderValue Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
     {
         switch (reader.TokenType)
@@ -29,21 +23,17 @@ public class JsonConverterShaderValue : JsonConverter<ShaderValue>
                 return reader.GetBoolean();
 
             case JsonTokenType.Number:
-            {
                 if (reader.TryGetInt32(out int intValue))
-                {
                     return intValue;
-                }
+                if (reader.TryGetUInt32(out uint uintValue))
+                    return uintValue;
                 return reader.GetSingle();
-            }
 
             case JsonTokenType.String:
             {
                 string? hex = reader.GetString();
                 if (hex != null && ColorFloat.TryParse(hex, out ColorFloat color))
-                {
                     return new Vector4(color.R, color.G, color.B, color.A);
-                }
                 throw new JsonException($"Invalid hex color string '{hex}' for a material parameter value.");
             }
 
@@ -55,52 +45,96 @@ public class JsonConverterShaderValue : JsonConverter<ShaderValue>
 
             default:
                 throw new JsonException(
-                    "Expected a number, a boolean, a hex color string, a component object or an array for a material parameter value.");
+                    "Expected a number, boolean, hex color string, component object, or numeric array for a material parameter value.");
         }
     }
 
+    /// <inheritdoc/>
     public override void Write(Utf8JsonWriter writer, ShaderValue value, JsonSerializerOptions options)
     {
-        // The engine never writes material assets; a faithful authoring dump of
-        // the common shapes keeps the converter symmetric for tooling.
+        int totalCount = value.ElementCount * value.ComponentCount;
         switch (value.Kind)
         {
             case ShaderValueKind.Bool32:
-                writer.WriteBooleanValue(value.GetInt() != 0);
-                break;
-            case ShaderValueKind.Int32:
-            case ShaderValueKind.UInt32:
-                if (value.ElementCount > 1)
+                if (totalCount == 0)
                 {
-                    WriteInts(writer, value);
+                    writer.WriteBooleanValue(false);
+                }
+                else if (value.ComponentCount > 1)
+                {
+                    writer.WriteStartArray();
+                    for (int i = 0; i < totalCount; i++)
+                        writer.WriteBooleanValue(value.GetInt(i) != 0);
+                    writer.WriteEndArray();
+                }
+                else
+                {
+                    writer.WriteBooleanValue(value.GetInt() != 0);
+                }
+                break;
+
+            case ShaderValueKind.Int32:
+                if (totalCount == 0)
+                {
+                    writer.WriteStartArray();
+                    writer.WriteEndArray();
+                }
+                else if (value.ComponentCount > 1)
+                {
+                    writer.WriteStartArray();
+                    for (int i = 0; i < totalCount; i++)
+                        writer.WriteNumberValue(value.GetInt(i));
+                    writer.WriteEndArray();
                 }
                 else
                 {
                     writer.WriteNumberValue(value.GetInt());
                 }
                 break;
-            default:
-                if (value.ComponentCount == 16)
+
+            case ShaderValueKind.UInt32:
+                if (totalCount == 0)
                 {
                     writer.WriteStartArray();
-                    foreach (float component in value.GetFloats())
-                    {
-                        writer.WriteNumberValue(component);
-                    }
                     writer.WriteEndArray();
                 }
-                else if (value.ElementCount > 1)
+                else if (value.ComponentCount > 1)
                 {
                     writer.WriteStartArray();
-                    for (int element = 0; element < value.ElementCount; element++)
-                    {
-                        WriteFloats(writer, value.GetFloats(element));
-                    }
+                    for (int i = 0; i < totalCount; i++)
+                        writer.WriteNumberValue(value.GetUInt(i));
                     writer.WriteEndArray();
                 }
                 else
                 {
-                    WriteFloats(writer, value.GetFloats());
+                    writer.WriteNumberValue(value.GetUInt());
+                }
+                break;
+
+            default:
+                ReadOnlySpan<float> floats = value.GetFloats();
+                if (floats.Length == 0)
+                {
+                    writer.WriteStartArray();
+                    writer.WriteEndArray();
+                }
+                else if (floats.Length == 1)
+                {
+                    writer.WriteNumberValue(floats[0]);
+                }
+                else if (floats.Length <= 4)
+                {
+                    writer.WriteStartObject();
+                    for (int i = 0; i < floats.Length; i++)
+                        writer.WriteNumber(VectorNames[i], floats[i]);
+                    writer.WriteEndObject();
+                }
+                else
+                {
+                    writer.WriteStartArray();
+                    for (int i = 0; i < floats.Length; i++)
+                        writer.WriteNumberValue(floats[i]);
+                    writer.WriteEndArray();
                 }
                 break;
         }
@@ -112,9 +146,7 @@ public class JsonConverterShaderValue : JsonConverter<ShaderValue>
         while (reader.Read() && reader.TokenType != JsonTokenType.EndArray)
         {
             if (reader.TokenType != JsonTokenType.Number)
-            {
                 throw new JsonException("Expected a number element in a material parameter array value.");
-            }
             elements.Add(reader.GetSingle());
         }
         return ShaderValue.Floats([.. elements]);
@@ -122,62 +154,32 @@ public class JsonConverterShaderValue : JsonConverter<ShaderValue>
 
     private static ShaderValue ReadComponents(ref Utf8JsonReader reader)
     {
-        float[] components = new float[4];
+        Span<float> components = stackalloc float[4];
         int maxIndex = 0;
 
         while (reader.Read() && reader.TokenType != JsonTokenType.EndObject)
         {
             if (reader.TokenType != JsonTokenType.PropertyName)
-            {
                 throw new JsonException("Expected a component name when reading a material parameter value.");
-            }
             string propertyName = reader.GetString() ?? string.Empty;
             reader.Read();
             if (reader.TokenType != JsonTokenType.Number)
-            {
                 throw new JsonException($"Expected a number for component '{propertyName}' of a material parameter value.");
-            }
             float value = reader.GetSingle();
 
             int index = IndexOf(VectorNames, propertyName);
             if (index < 0)
-            {
                 index = IndexOf(ColorNames, propertyName);
-            }
             if (index < 0)
-            {
                 throw new JsonException($"Unknown component '{propertyName}' of a material parameter value.");
-            }
             components[index] = value;
             maxIndex = Math.Max(maxIndex, index + 1);
         }
-        return ShaderValue.Floats(components, maxIndex > 0 ? maxIndex : 1);
-    }
 
-    private static void WriteFloats(Utf8JsonWriter writer, ReadOnlySpan<float> components)
-    {
-        if (components.Length == 1)
-        {
-            writer.WriteNumberValue(components[0]);
-            return;
-        }
-        string[] names = ["x", "y", "z", "w"];
-        writer.WriteStartObject();
-        for (int i = 0; i < components.Length && i < 4; i++)
-        {
-            writer.WriteNumber(names[i], components[i]);
-        }
-        writer.WriteEndObject();
-    }
+        if (maxIndex == 0)
+            throw new JsonException("Material parameter component object must specify at least one component.");
 
-    private static void WriteInts(Utf8JsonWriter writer, ShaderValue value)
-    {
-        writer.WriteStartArray();
-        for (int element = 0; element < value.ElementCount; element++)
-        {
-            writer.WriteNumberValue(value.GetInt(element));
-        }
-        writer.WriteEndArray();
+        return ShaderValue.Floats(components, maxIndex);
     }
 
     private static int IndexOf(string[] names, string propertyName)
@@ -185,9 +187,7 @@ public class JsonConverterShaderValue : JsonConverter<ShaderValue>
         for (int i = 0; i < names.Length; i++)
         {
             if (names[i].Equals(propertyName, StringComparison.OrdinalIgnoreCase))
-            {
                 return i;
-            }
         }
         return -1;
     }

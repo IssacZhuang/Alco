@@ -7,8 +7,8 @@ using Alco.Graphics;
 namespace Alco.Rendering;
 
 /// <summary>
-/// JSON converter for DepthStencilState type.
-/// Supports string format that maps to static readonly presets: "None", "Write", "Read", "Default"
+/// JSON converter for <see cref="DepthStencilState"/> preset names.
+/// Supports: "None", "Write", "Read", "WriteReverseZ", "ReadReverseZ", "Default".
 /// </summary>
 public class JsonConverterDepthStencilState : JsonConverter<DepthStencilState>
 {

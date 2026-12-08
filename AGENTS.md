@@ -4,6 +4,7 @@
 - High-performance game engine for optimal CPU and GPU utilization
 - Built with .NET 10.0
 - Cross-platform support (Windows, Linux, macOS)
+- This checkout is the `next-gen-gpu` branch inside the Game-Next workspace: the GPU and rendering systems are being rebuilt per the migration plan at `../Docs/Handoff/2026-11-20-next-gen-rendering-migration-plan.md` (in the parent game repo). Read it before changing `Alco.Graphics` or `Alco.Rendering`.
 
 ## Project Structure
 
@@ -13,7 +14,7 @@
 - **Alco.Graphics/** - Graphics abstraction layer and self-contained GPU library: the alco-gpu native backend plus the integrated Slang shader compiler (`Compiler/`, former Alco.ShaderCompiler project) — runtime slang compilation (SPIR-V/DXIL/MSL/MetalLib targets), reflection, disk caches, and reflection-driven pipeline creation over `GPUDevice`
 - **Alco.Rendering/** - Rendering pipeline (render graph, render pipeline framework, shared GPU resource facades) and its built-in shaders (Assets/Shaders)
 - **Alco.World3D/** - 3D PBR rendering module (deferred render nodes, scene environment, preset factory, PBR shaders); references only Alco.Rendering and is consumed on demand — neither Alco.Engine nor Alco.Rendering references it
-- **Alco.Effects/** - GPU visual-effect systems, consumed on demand (sandboxes 36/37/38); references only Alco.Rendering and Alco.IO — neither Alco.Engine nor Alco.Rendering references it. Two subsystems sharing the effect→instance model and the template-plus-surface material design: the GPU particle system (particle effect assets with emitter groups, slang behavior modules composed through interface specialization, visuals from .amat material assets whose slang surface composes into the render pass templates — groups derive their own texture over the material's "texture" slot, shared buffer pools, indirect-instanced rendering, optional per-group over-life color-gradient/size-curve lookup textures baked CPU-side and sampled by age in the render vertex shader, velocity-stretched billboards via flag bits in EmitterParams) and the GPU trail renderer (GpuTrailSystem2D/3D: GPU-resident ribbon trails over shared sliced point ring buffers, material-batched multi-draw-indirect, TrailEffect/TrailEffectInstance data types)
+- **Alco.Effects/** - GPU visual-effect systems, consumed on demand (sandboxes 13/14/15); references only Alco.Rendering and Alco.IO — neither Alco.Engine nor Alco.Rendering references it. Two subsystems sharing the effect→instance model and the template-plus-surface material design: the GPU particle system (particle effect assets with emitter groups, slang behavior modules composed through interface specialization, visuals from .amat material assets whose slang surface composes into the render pass templates — groups derive their own texture over the material's "texture" slot, shared buffer pools, indirect-instanced rendering, optional per-group over-life color-gradient/size-curve lookup textures baked CPU-side and sampled by age in the render vertex shader, velocity-stretched billboards via flag bits in EmitterParams) and the GPU trail renderer (GpuTrailSystem2D/3D: GPU-resident ribbon trails over shared sliced point ring buffers, material-batched multi-draw-indirect, TrailEffect/TrailEffectInstance data types)
 - **Alco.Audio/** - Audio system
 - **Alco.GUI/** - GUI framework
 - **Alco.IO/** - Input/Output handling
@@ -45,6 +46,8 @@
 - Always add comments for all public classes, methods, and properties after editing. Comments for private members are not required.
 - All documentation comments must be written in English.
 - Use standard XML documentation tags (`<summary>`, `<param>`, `<returns>`, etc.).
+- Keep XML documentation brief: the shortest complete description of the member's contract — `<summary>` is typically one or two sentences; leave implementation details out.
+- Do not write large documentation blocks (multi-paragraph `<summary>` or `<remarks>` essays).
 
 ## Performance Guidelines
 - Prefer `for` loops with integer indexing over `foreach` when performance is critical or when index access is needed.
@@ -91,6 +94,8 @@
 - DirectX Compiler - HLSL shader compilation
 - Slang (2026.19, `Src/Alco.Graphics/runtimes/**/native/slang*`) - shader language compiler bound in-process by Alco.Graphics for slang → SPIR-V/DXIL/MSL/MetalLib; DXIL validation via the bundled dxil.dll on Windows
 - System.IO.Hashing (v9.0.0) - High-performance hashing
+- K4os.Compression.LZ4 (v1.3.8) - Fast compression for streaming storage
+- ZstdSharp.Port (v0.8.1) - Managed Zstandard compression for archives
 - StbSharp - Image and font processing (embedded as source code and modified)
 - ImGui - Immediate Mode Graphical User Interface (embedded as source code and modified)
 - ImGui.NET - ImGui binding for .NET (embedded as source code and modified)
