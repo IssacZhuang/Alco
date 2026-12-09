@@ -521,17 +521,19 @@ internal static unsafe class RegressionTests
             check(resource.IsPublic && resource.IsAbstract && !resource.IsSealed && resource.BaseType == typeof(object) &&
                 constructor?.IsFamilyAndAssembly == true, $"{resource.Name} is a public abstract resource with a private-protected constructor");
             Type? vulkan = null;
+            Type? vulkanCompact = null;
             Type? metal = null;
             Type? d3d12 = null;
             foreach (Type candidate in resource.Assembly.GetTypes())
             {
                 if (!candidate.IsSubclassOf(resource) || !candidate.IsNotPublic || !candidate.IsSealed) continue;
-                if (candidate.Name.StartsWith("Vulkan", StringComparison.Ordinal)) vulkan = candidate;
+                if (candidate.BaseType == resource && candidate.Name.StartsWith("VulkanCompact", StringComparison.Ordinal)) vulkanCompact = candidate;
+                else if (candidate.BaseType == resource && candidate.Name.StartsWith("Vulkan", StringComparison.Ordinal)) vulkan = candidate;
                 else if (candidate.Name.StartsWith("Metal", StringComparison.Ordinal)) metal = candidate;
                 else if (candidate.BaseType == resource && candidate.Name.StartsWith("D3D12", StringComparison.Ordinal)) d3d12 = candidate;
             }
-            check(vulkan is not null && metal is not null && d3d12 is not null,
-                $"{resource.Name} has sealed nonpublic Vulkan, Metal and direct D3D12 implementations");
+            check(vulkan is not null && vulkanCompact is not null && metal is not null && d3d12 is not null,
+                $"{resource.Name} has sealed nonpublic direct Vulkan, direct VulkanCompact, Metal and direct D3D12 implementations");
         }
     }
 
@@ -1554,6 +1556,7 @@ internal static unsafe class RegressionTests
             nameof(Vulkan.VkDeviceApi.vkCmdBindIndexBuffer2_ptr), nameof(Vulkan.VkDeviceApi.vkCmdBindIndexBuffer3KHR_ptr),
             nameof(Vulkan.VkDeviceApi.vkCmdDrawIndexed_ptr), nameof(Vulkan.VkDeviceApi.vkCmdDrawIndexedIndirect_ptr),
             nameof(Vulkan.VkDeviceApi.vkCmdDrawIndexedIndirect2KHR_ptr), nameof(Vulkan.VkDeviceApi.vkCmdPushDataEXT_ptr),
+            nameof(Vulkan.VkDeviceApi.vkCmdPipelineBarrier2_ptr),
         ];
         FieldInfo[] fields = new FieldInfo[names.Length];
         Vulkan.PFN_vkVoidFunction[] originals = new Vulkan.PFN_vkVoidFunction[names.Length];
@@ -1574,15 +1577,8 @@ internal static unsafe class RegressionTests
             new((delegate* unmanaged<void>)(delegate* unmanaged<Vulkan.VkCommandBuffer, Vulkan.VkDrawIndirect2InfoKHR*,
                 void>)&CaptureIndexedAddressIndirectDraw),
             new((delegate* unmanaged<void>)(delegate* unmanaged<Vulkan.VkCommandBuffer, Vulkan.VkPushDataInfoEXT*, void>)&CaptureIndexRoot),
+            new((delegate* unmanaged<void>)(delegate* unmanaged<Vulkan.VkCommandBuffer, Vulkan.VkDependencyInfo*, void>)&CaptureIndexBarrier),
         ];
-        const BindingFlags memberFlags = BindingFlags.Instance | BindingFlags.NonPublic;
-        FieldInfo dispatch = device.GetType().GetField("Dispatch", memberFlags)!;
-        object originalDispatch = dispatch.GetValue(device)!;
-        object instrumentedDispatch = dispatch.GetValue(device)!;
-        FieldInfo barrier = instrumentedDispatch.GetType().GetField("CmdPipelineBarrier2Pointer", memberFlags)!;
-        barrier.SetValue(instrumentedDispatch,
-            new Vulkan.PFN_vkVoidFunction((delegate* unmanaged<void>)(delegate* unmanaged<Vulkan.VkCommandBuffer, Vulkan.VkDependencyInfo*, void>)
-                &CaptureIndexBarrier));
         GPUCommandPool? pool = null;
         try
         {
@@ -1607,7 +1603,6 @@ internal static unsafe class RegressionTests
             pool = device.CreateCommandPool(0);
             // This idle device is thread-owned; stubs capture both native command paths without submitting work.
             for (int index = 0; index < fields.Length; ++index) fields[index].SetValue(api, replacements[index]);
-            dispatch.SetValue(device, instrumentedDispatch);
             for (int path = 0; path < 2; ++path)
             {
                 bool fallback = path != 0;
@@ -1742,7 +1737,6 @@ internal static unsafe class RegressionTests
         finally
         {
             for (int index = 0; index < fields.Length; ++index) fields[index].SetValue(api, originals[index]);
-            dispatch.SetValue(device, originalDispatch);
             addressCommands.SetValue(device, originalAddressCommands);
             pool?.Destroy();
             rootHeap.Destroy();

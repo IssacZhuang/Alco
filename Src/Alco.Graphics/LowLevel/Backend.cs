@@ -7,6 +7,14 @@ using Alco.Graphics;
 
 namespace Alco.Graphics.LowLevel;
 
+internal enum TextureCompression : byte
+{
+    None,
+    Etc2,
+    Astc,
+    Bc,
+}
+
 internal static unsafe partial class Backend
 {
     public const int QueueTypeCount = 3; // General, compute-only, copy-only.
@@ -58,6 +66,16 @@ internal static unsafe partial class Backend
     public static bool HasFlag(TextureUsage value, TextureUsage flag) => (value & flag) != 0;
     public static bool HasFlag(Stage value, Stage flag) => (value & flag) != 0;
     public static bool HasFlag(Access value, Access flag) => (value & flag) != 0;
+
+    public static TextureCompression FormatCompression(Format format) => format switch
+    {
+        Format.Bc1Srgb or Format.Bc1Unorm or Format.Bc2Srgb or Format.Bc2Unorm or Format.Bc3Srgb or Format.Bc3Unorm or
+        Format.Bc4Unorm or Format.Bc4Snorm or Format.Bc5Rg or Format.Bc6HUfloat or Format.Bc6HSfloat or
+        Format.Bc7Srgb or Format.Bc7Unorm => TextureCompression.Bc,
+        Format.Astc4x4Srgb or Format.Astc4x4Unorm => TextureCompression.Astc,
+        Format.EacRg => TextureCompression.Etc2,
+        _ => TextureCompression.None,
+    };
 
     internal static bool SupportsTextureSamples(in TextureDesc desc)
     {

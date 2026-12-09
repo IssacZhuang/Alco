@@ -617,6 +617,60 @@ internal sealed unsafe partial class VkDeviceApi
     public ulong vkGetBufferDeviceAddress(VkBufferDeviceAddressInfo* info) =>
         ((delegate* unmanaged<VkDevice, VkBufferDeviceAddressInfo*, ulong>)vkGetBufferDeviceAddress_ptr.Value)(Device, info);
 
+    public void vkCmdPipelineBarrier2(VkCommandBuffer commandBuffer, VkDependencyInfo* dependencyInfo) =>
+        ((delegate* unmanaged<VkCommandBuffer, VkDependencyInfo*, void>)vkCmdPipelineBarrier2_ptr.Value)(commandBuffer, dependencyInfo);
+
+    public void vkCmdWriteTimestamp2(VkCommandBuffer commandBuffer, VkPipelineStageFlags2 stage, VkQueryPool queryPool, uint query) =>
+        ((delegate* unmanaged<VkCommandBuffer, VkPipelineStageFlags2, VkQueryPool, uint, void>)vkCmdWriteTimestamp2_ptr.Value)(commandBuffer, stage, queryPool, query);
+
+    public VkResult vkQueueSubmit2(VkQueue queue, uint submitCount, VkSubmitInfo2* submits, VkFence fence) =>
+        ((delegate* unmanaged<VkQueue, uint, VkSubmitInfo2*, VkFence, VkResult>)vkQueueSubmit2_ptr.Value)(queue, submitCount, submits, fence);
+
+    public void vkCmdCopyBuffer2(VkCommandBuffer commandBuffer, VkCopyBufferInfo2* copyBufferInfo) =>
+        ((delegate* unmanaged<VkCommandBuffer, VkCopyBufferInfo2*, void>)vkCmdCopyBuffer2_ptr.Value)(commandBuffer, copyBufferInfo);
+
+    public void vkCmdCopyImage2(VkCommandBuffer commandBuffer, VkCopyImageInfo2* copyImageInfo) =>
+        ((delegate* unmanaged<VkCommandBuffer, VkCopyImageInfo2*, void>)vkCmdCopyImage2_ptr.Value)(commandBuffer, copyImageInfo);
+
+    public void vkCmdCopyBufferToImage2(VkCommandBuffer commandBuffer, VkCopyBufferToImageInfo2* copyBufferToImageInfo) =>
+        ((delegate* unmanaged<VkCommandBuffer, VkCopyBufferToImageInfo2*, void>)vkCmdCopyBufferToImage2_ptr.Value)(commandBuffer, copyBufferToImageInfo);
+
+    public void vkCmdCopyImageToBuffer2(VkCommandBuffer commandBuffer, VkCopyImageToBufferInfo2* copyImageToBufferInfo) =>
+        ((delegate* unmanaged<VkCommandBuffer, VkCopyImageToBufferInfo2*, void>)vkCmdCopyImageToBuffer2_ptr.Value)(commandBuffer, copyImageToBufferInfo);
+
+    public void vkGetDeviceBufferMemoryRequirements(VkDeviceBufferMemoryRequirements* info, VkMemoryRequirements2* memoryRequirements) =>
+        ((delegate* unmanaged<VkDevice, VkDeviceBufferMemoryRequirements*, VkMemoryRequirements2*, void>)vkGetDeviceBufferMemoryRequirements_ptr.Value)(Device, info, memoryRequirements);
+
+    public void vkGetDeviceImageMemoryRequirements(VkDeviceImageMemoryRequirements* info, VkMemoryRequirements2* memoryRequirements) =>
+        ((delegate* unmanaged<VkDevice, VkDeviceImageMemoryRequirements*, VkMemoryRequirements2*, void>)vkGetDeviceImageMemoryRequirements_ptr.Value)(Device, info, memoryRequirements);
+
+    public void vkCmdBeginRendering(VkCommandBuffer commandBuffer, VkRenderingInfo* renderingInfo) =>
+        ((delegate* unmanaged<VkCommandBuffer, VkRenderingInfo*, void>)vkCmdBeginRendering_ptr.Value)(commandBuffer, renderingInfo);
+
+    public void vkCmdEndRendering(VkCommandBuffer commandBuffer) =>
+        ((delegate* unmanaged<VkCommandBuffer, void>)vkCmdEndRendering_ptr.Value)(commandBuffer);
+
+    public void vkCmdSetViewportWithCount(VkCommandBuffer commandBuffer, uint viewportCount, VkViewport* viewports) =>
+        ((delegate* unmanaged<VkCommandBuffer, uint, VkViewport*, void>)vkCmdSetViewportWithCount_ptr.Value)(commandBuffer, viewportCount, viewports);
+
+    public void vkCmdSetScissorWithCount(VkCommandBuffer commandBuffer, uint scissorCount, VkRect2D* scissors) =>
+        ((delegate* unmanaged<VkCommandBuffer, uint, VkRect2D*, void>)vkCmdSetScissorWithCount_ptr.Value)(commandBuffer, scissorCount, scissors);
+
+    public void vkCmdSetDepthTestEnable(VkCommandBuffer commandBuffer, VkBool32 depthTestEnable) =>
+        ((delegate* unmanaged<VkCommandBuffer, VkBool32, void>)vkCmdSetDepthTestEnable_ptr.Value)(commandBuffer, depthTestEnable);
+
+    public void vkCmdSetDepthWriteEnable(VkCommandBuffer commandBuffer, VkBool32 depthWriteEnable) =>
+        ((delegate* unmanaged<VkCommandBuffer, VkBool32, void>)vkCmdSetDepthWriteEnable_ptr.Value)(commandBuffer, depthWriteEnable);
+
+    public void vkCmdSetDepthCompareOp(VkCommandBuffer commandBuffer, VkCompareOp depthCompareOp) =>
+        ((delegate* unmanaged<VkCommandBuffer, VkCompareOp, void>)vkCmdSetDepthCompareOp_ptr.Value)(commandBuffer, depthCompareOp);
+
+    public void vkCmdSetStencilTestEnable(VkCommandBuffer commandBuffer, VkBool32 stencilTestEnable) =>
+        ((delegate* unmanaged<VkCommandBuffer, VkBool32, void>)vkCmdSetStencilTestEnable_ptr.Value)(commandBuffer, stencilTestEnable);
+
+    public void vkCmdSetStencilOp(VkCommandBuffer commandBuffer, VkStencilFaceFlags faceMask, VkStencilOp failOp, VkStencilOp passOp, VkStencilOp depthFailOp, VkCompareOp compareOp) =>
+        ((delegate* unmanaged<VkCommandBuffer, VkStencilFaceFlags, VkStencilOp, VkStencilOp, VkStencilOp, VkCompareOp, void>)vkCmdSetStencilOp_ptr.Value)(commandBuffer, faceMask, failOp, passOp, depthFailOp, compareOp);
+
     public void vkCmdBindIndexBuffer2(VkCommandBuffer commandBuffer, VkBuffer buffer, ulong offset, ulong size, VkIndexType indexType) =>
         ((delegate* unmanaged<VkCommandBuffer, VkBuffer, ulong, ulong, VkIndexType, void>)vkCmdBindIndexBuffer2_ptr.Value)(commandBuffer, buffer, offset, size, indexType);
 

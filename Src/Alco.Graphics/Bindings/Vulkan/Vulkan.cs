@@ -42,6 +42,8 @@ internal static unsafe partial class Vulkan
     public static ReadOnlySpan<byte> VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME => "VK_KHR_deferred_host_operations"u8;
     public static ReadOnlySpan<byte> VK_KHR_RAY_QUERY_EXTENSION_NAME => "VK_KHR_ray_query"u8;
 
+    private static readonly Lock s_initLock = new();
+    private static bool s_initialized;
     private static nint s_vulkanModule;
     private static readonly ConcurrentDictionary<VkInstance, VkInstanceApi> s_instanceTables = new();
     private static readonly ConcurrentDictionary<VkDevice, VkDeviceApi> s_deviceTables = new();
@@ -51,6 +53,20 @@ internal static unsafe partial class Vulkan
     public static PFN_vkVoidFunction vkEnumerateInstanceExtensionProperties_ptr;
     public static PFN_vkVoidFunction vkEnumerateInstanceLayerProperties_ptr;
     public static PFN_vkVoidFunction vkEnumerateInstanceVersion_ptr;
+
+    /// <summary>Loads the Vulkan library once across all Vulkan backends in the process.</summary>
+    public static VkResult EnsureInitialized()
+    {
+        lock (s_initLock)
+        {
+            if (s_initialized)
+                return VkResult.Success;
+            VkResult result = vkInitialize();
+            if (result == VkResult.Success)
+                s_initialized = true;
+            return result;
+        }
+    }
 
     /// <summary>Loads the Vulkan library and verifies its required global entry points.</summary>
     public static VkResult vkInitialize(string? libraryName = default)
@@ -123,6 +139,7 @@ internal static unsafe partial class Vulkan
             NativeLibrary.Free(s_vulkanModule);
             s_vulkanModule = 0;
         }
+        s_initialized = false;
     }
 
     public static VkInstanceApi GetApi(VkInstance instance) =>

@@ -28,7 +28,7 @@ internal sealed unsafe partial class VulkanCompactDevice
     private uint ActiveSamplers;
 
     /// <summary>Creates the descriptor set and push constant layouts for the compact shader ABI.</summary>
-    internal override void InitializeShaderBinding()
+    internal void InitializeShaderBinding()
     {
         ref readonly Vk.VkPhysicalDeviceVulkan12Properties properties = ref Vulkan12Properties;
         uint poolBudget = properties.maxUpdateAfterBindDescriptorsInAllPools;
@@ -37,7 +37,7 @@ internal sealed unsafe partial class VulkanCompactDevice
         if (PhysicalProperties.limits.maxBoundDescriptorSets < 4 || PhysicalProperties.limits.maxPushConstantsSize < PushConstantBytes ||
             poolBudget < 5 || stageResources < colorAttachments + 2)
         {
-            throw VulkanBackend.CreationFailure(Error.Unsupported, "Vulkan Compact descriptor and push constant limits are insufficient.");
+            throw Backend.VkCreationFailure(Error.Unsupported, "Vulkan Compact descriptor and push constant limits are insufficient.");
         }
 
         // Reserve an undefined descriptor per image type; standalone samplers count only against the pool budget here.
@@ -49,7 +49,7 @@ internal sealed unsafe partial class VulkanCompactDevice
         uint storageCapacity = Math.Min(imageBudget,
             Math.Min(properties.maxPerStageDescriptorUpdateAfterBindStorageImages, properties.maxDescriptorSetUpdateAfterBindStorageImages));
         if (sampledCapacity == 0 || storageCapacity == 0 || samplerLimit == 0)
-            throw VulkanBackend.CreationFailure(Error.Unsupported, "Vulkan Compact requires sampled image, storage image, and sampler descriptors.");
+            throw Backend.VkCreationFailure(Error.Unsupported, "Vulkan Compact requires sampled image, storage image, and sampler descriptors.");
 
         // Set 0 is empty: the root and buffer-view table are physical addresses in push constants.
         Vk.VkDescriptorSetLayoutCreateInfo emptyInfo = new();
@@ -82,7 +82,7 @@ internal sealed unsafe partial class VulkanCompactDevice
     }
 
     /// <summary>Releases the compact shader binding objects, including after partial initialization.</summary>
-    internal override void DestroyShaderBinding()
+    internal void DestroyShaderBinding()
     {
         if (!UndefinedTexturePool.IsNull) Api.vkDestroyDescriptorPool(UndefinedTexturePool, null);
         if (!ShaderLayout.IsNull) Api.vkDestroyPipelineLayout(ShaderLayout, null);
@@ -130,7 +130,7 @@ internal sealed unsafe partial class VulkanCompactDevice
             Api.vkGetDescriptorSetLayoutSupport(&layoutInfo, &support);
         }
         if (!support.supported || variableSupport.maxVariableDescriptorCount == 0)
-            throw VulkanBackend.CreationFailure(Error.Unsupported, $"Vulkan Compact cannot create a variable-count {type} descriptor set layout.");
+            throw Backend.VkCreationFailure(Error.Unsupported, $"Vulkan Compact cannot create a variable-count {type} descriptor set layout.");
         capacity = Math.Min(queryCount, variableSupport.maxVariableDescriptorCount);
         binding.descriptorCount = capacity;
         Backend.CheckVk(Api.vkCreateDescriptorSetLayout(&layoutInfo, null, out Vk.VkDescriptorSetLayout layout), "vkCreateDescriptorSetLayout (heap)");
@@ -143,7 +143,7 @@ internal sealed unsafe partial class VulkanCompactDevice
     public override GPUTextureDescriptorHeap CreateTextureDescriptorHeap(uint capacity)
     {
         if (capacity == 0 || capacity > TextureLayoutCapacity)
-            throw VulkanBackend.CreationFailure(Error.Unsupported, $"Vulkan Compact texture heap capacity must be in [1, {TextureLayoutCapacity}].");
+            throw Backend.VkCreationFailure(Error.Unsupported, $"Vulkan Compact texture heap capacity must be in [1, {TextureLayoutCapacity}].");
         Vk.VkDescriptorSet* sets = stackalloc Vk.VkDescriptorSet[2];
         Vk.VkDescriptorPool pool = AllocateTextureSets(capacity, sets);
         return new VulkanCompactTextureDescriptorHeap(this, capacity, pool, sets[0], sets[1]);
@@ -155,7 +155,7 @@ internal sealed unsafe partial class VulkanCompactDevice
     public override GPUSamplerDescriptorHeap CreateSamplerDescriptorHeap(uint capacity)
     {
         if (capacity == 0 || capacity > SamplerLayoutCapacity)
-            throw VulkanBackend.CreationFailure(Error.Unsupported, $"Vulkan Compact sampler heap capacity must be in [1, {SamplerLayoutCapacity}].");
+            throw Backend.VkCreationFailure(Error.Unsupported, $"Vulkan Compact sampler heap capacity must be in [1, {SamplerLayoutCapacity}].");
         Vk.VkDescriptorSetLayout layout = SamplerSetLayout;
         Vk.VkDescriptorPoolSize size = new() { type = Vk.VkDescriptorType.Sampler, descriptorCount = capacity };
         Vk.VkDescriptorSet set;
@@ -210,10 +210,10 @@ internal sealed unsafe partial class VulkanCompactDevice
         {
             count = Volatile.Read(ref ActiveSamplers);
             if (count >= PhysicalProperties.limits.maxSamplerAllocationCount)
-                throw VulkanBackend.CreationFailure(Error.Unsupported, "Vulkan Compact has reached its limit of live native samplers.");
+                throw Backend.VkCreationFailure(Error.Unsupported, "Vulkan Compact has reached its limit of live native samplers.");
         } while (Interlocked.CompareExchange(ref ActiveSamplers, count + 1, count) != count);
 
-        Vk.VkSamplerCreateInfo samplerInfo = VulkanBackend.SamplerInfo(desc);
+        Vk.VkSamplerCreateInfo samplerInfo = Backend.BuildVkSamplerInfo(desc);
         Vk.VkResult result = Api.vkCreateSampler(&samplerInfo, null, out Vk.VkSampler sampler);
         if (result != Vk.VkResult.Success)
         {
@@ -235,7 +235,7 @@ internal sealed unsafe class VulkanCompactTextureDescriptorHeap : GPUTextureDesc
     internal readonly VulkanCompactDevice Owner;
     internal readonly Vk.VkDescriptorSet SampledSet;
     internal readonly Vk.VkDescriptorSet StorageSet;
-    internal readonly BackingBuffer FormatTagBuffer;
+    internal readonly VulkanCompactBackingBuffer FormatTagBuffer;
     private readonly Vk.VkDescriptorPool Pool;
     private readonly VulkanCompactDescriptor** Slots;
 
@@ -251,8 +251,8 @@ internal sealed unsafe class VulkanCompactTextureDescriptorHeap : GPUTextureDesc
         if (!owner.StorageImageReadWithoutFormat)
         {
             FormatTagBuffer = owner.CreateBackingBuffer((ulong)capacity * sizeof(uint),
-                Vk.VkBufferUsageFlags.ShaderDeviceAddress, Backend.CpuVisibleMemoryProperties, 0);
-            NativeMemory.Clear(FormatTagBuffer.mapped, (nuint)capacity * sizeof(uint));
+                Vk.VkBufferUsageFlags.ShaderDeviceAddress, VulkanCompactBackend.CpuVisibleMemoryProperties, 0);
+            NativeMemory.Clear(FormatTagBuffer.Mapped, (nuint)capacity * sizeof(uint));
         }
     }
 
@@ -261,7 +261,7 @@ internal sealed unsafe class VulkanCompactTextureDescriptorHeap : GPUTextureDesc
     {
         if (!FormatTagBuffer.Memory.IsNull)
         {
-            if (FormatTagBuffer.mapped != null) Owner.Api.vkUnmapMemory(FormatTagBuffer.Memory);
+            if (FormatTagBuffer.Mapped != null) Owner.Api.vkUnmapMemory(FormatTagBuffer.Memory);
             Owner.Api.vkDestroyBuffer(FormatTagBuffer.Buffer, null);
             Owner.Api.vkFreeMemory(FormatTagBuffer.Memory, null);
         }
@@ -276,11 +276,12 @@ internal sealed unsafe class VulkanCompactTextureDescriptorHeap : GPUTextureDesc
     /// <param name="desc">The texture view description.</param>
     public override void WriteTextureDescriptor(uint index, GPUTexture texture, TextureDescriptorType type, TextureDescriptorDesc desc)
     {
-        VulkanTexture vulkanTexture = (VulkanTexture)texture;
+        VulkanCompactTexture vulkanTexture = (VulkanCompactTexture)texture;
         Debug.Assert(index < Capacity && vulkanTexture.Owner == Owner && vulkanTexture.Swapchain == null);
         Debug.Assert(type is TextureDescriptorType.Sampled or TextureDescriptorType.Storage);
         Vk.VkImageViewUsageCreateInfo usage;
-        Vk.VkImageViewCreateInfo viewInfo = VulkanBackend.TextureDescriptorView(vulkanTexture, type, desc, &usage);
+        Vk.VkImageViewCreateInfo viewInfo = Backend.BuildVkTextureDescriptorView(
+            vulkanTexture.Image, vulkanTexture.Type, vulkanTexture.Format, type, desc, &usage);
         Backend.CheckVk(Owner.Api.vkCreateImageView(&viewInfo, null, out Vk.VkImageView view), "vkCreateImageView (heap descriptor)");
 
         bool storage = type == TextureDescriptorType.Storage;
@@ -321,7 +322,7 @@ internal sealed unsafe class VulkanCompactTextureDescriptorHeap : GPUTextureDesc
         if (!Owner.StorageImageReadWithoutFormat)
         {
             Format resolvedFormat = desc.Format == Format.Undefined ? vulkanTexture.Format : desc.Format;
-            ((uint*)FormatTagBuffer.mapped)[index] = storage ? SpirvCompactBindings.StorageImageFormatId(resolvedFormat) : 0u;
+            ((uint*)FormatTagBuffer.Mapped)[index] = storage ? SpirvCompactBindings.StorageImageFormatId(resolvedFormat) : 0u;
         }
     }
 
@@ -346,7 +347,7 @@ internal sealed unsafe class VulkanCompactTextureDescriptorHeap : GPUTextureDesc
         if (!Owner.StorageImageReadWithoutFormat && count != 0 && !(this == target && sourceIndex == destinationIndex))
         {
             nuint byteCount = (nuint)count * sizeof(uint);
-            System.Buffer.MemoryCopy((uint*)FormatTagBuffer.mapped + sourceIndex, (uint*)target.FormatTagBuffer.mapped + destinationIndex,
+            System.Buffer.MemoryCopy((uint*)FormatTagBuffer.Mapped + sourceIndex, (uint*)target.FormatTagBuffer.Mapped + destinationIndex,
                 byteCount, byteCount);
         }
     }

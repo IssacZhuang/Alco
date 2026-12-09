@@ -51,8 +51,8 @@ public sealed class ShaderCompiler : IDisposable
         : this(
             TargetForBackend((device ?? throw new ArgumentNullException(nameof(device))).ActiveBackend),
             options,
-            device is VulkanDeviceBase vulkanDevice && device.ActiveBackend == GraphicsBackend.VulkanCompact
-                ? vulkanDevice.CompactCompat
+            device is VulkanCompactDevice compactDevice
+                ? compactDevice.CompactCompat
                 : CompactShaderCompat.None)
     {
     }

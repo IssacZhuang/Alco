@@ -1,10 +1,8 @@
-// Vulkan 1.0/1.2 render pass, framebuffer, and MSAA resolve fallback when VK_KHR_dynamic_rendering is unavailable.
+// Vulkan 1.0/1.2 render pass, framebuffer, and MSAA resolve fallback for Vulkan Compact when VK_KHR_dynamic_rendering is unavailable.
 
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Vk = Vulkan;
-
-using Alco.Graphics;
 
 namespace Alco.Graphics.LowLevel;
 
@@ -133,7 +131,7 @@ internal struct VkLegacyImageResolve
     public Vk.VkExtent3D extent;
 }
 
-internal readonly struct PendingColorResolve(
+internal readonly struct VulkanCompactPendingColorResolve(
     Vk.VkImage srcImage,
     uint srcMipLevel,
     uint srcSlice,
@@ -153,7 +151,7 @@ internal readonly struct PendingColorResolve(
     public readonly uint Height = height;
 }
 
-internal readonly struct RenderPassKey(
+internal readonly struct VulkanCompactRenderPassKey(
     byte colorCount,
     byte sampleCount,
     Format depthStencilFormat,
@@ -162,7 +160,7 @@ internal readonly struct RenderPassKey(
     byte stencilLoadOp,
     byte stencilStoreOp,
     ulong colorFormatsPacked,
-    ulong colorLoadStorePacked) : IEquatable<RenderPassKey>
+    ulong colorLoadStorePacked) : IEquatable<VulkanCompactRenderPassKey>
 {
     public readonly byte ColorCount = colorCount;
     public readonly byte SampleCount = sampleCount;
@@ -174,7 +172,7 @@ internal readonly struct RenderPassKey(
     public readonly ulong ColorFormatsPacked = colorFormatsPacked;
     public readonly ulong ColorLoadStorePacked = colorLoadStorePacked;
 
-    internal static RenderPassKey ForPipeline(ReadOnlySpan<ColorTargetDesc> colorTargets, Format depthFormat, Format stencilFormat, uint sampleCount)
+    internal static VulkanCompactRenderPassKey ForPipeline(ReadOnlySpan<ColorTargetDesc> colorTargets, Format depthFormat, Format stencilFormat, uint sampleCount)
     {
         ulong formatsPacked = 0;
         ulong loadStorePacked = 0;
@@ -185,7 +183,7 @@ internal readonly struct RenderPassKey(
             loadStorePacked |= (ulong)loadStoreDefault << (index * 8);
         }
         Format depthStencilFormat = depthFormat != Format.Undefined ? depthFormat : stencilFormat;
-        return new RenderPassKey(
+        return new VulkanCompactRenderPassKey(
             (byte)colorTargets.Length,
             (byte)sampleCount,
             depthStencilFormat,
@@ -197,7 +195,7 @@ internal readonly struct RenderPassKey(
             loadStorePacked);
     }
 
-    public bool Equals(RenderPassKey other) =>
+    public bool Equals(VulkanCompactRenderPassKey other) =>
         ColorCount == other.ColorCount &&
         SampleCount == other.SampleCount &&
         DepthStencilFormat == other.DepthStencilFormat &&
@@ -208,7 +206,7 @@ internal readonly struct RenderPassKey(
         ColorFormatsPacked == other.ColorFormatsPacked &&
         ColorLoadStorePacked == other.ColorLoadStorePacked;
 
-    public override bool Equals(object? obj) => obj is RenderPassKey other && Equals(other);
+    public override bool Equals(object? obj) => obj is VulkanCompactRenderPassKey other && Equals(other);
 
     public override int GetHashCode()
     {
@@ -226,7 +224,7 @@ internal readonly struct RenderPassKey(
     }
 }
 
-internal sealed unsafe class VulkanRenderPassCache(VulkanDeviceBase owner)
+internal sealed unsafe class VulkanCompactRenderPassCache(VulkanCompactDevice owner)
 {
     private const uint SubpassExternal = ~0u;
     private const uint StageEarlyFragmentTests = 0x00000100u;
@@ -240,11 +238,11 @@ internal sealed unsafe class VulkanRenderPassCache(VulkanDeviceBase owner)
     private const uint AccessMemoryRead = 0x00008000u;
     private const uint AccessMemoryWrite = 0x00010000u;
 
-    private readonly VulkanDeviceBase _owner = owner;
+    private readonly VulkanCompactDevice _owner = owner;
     private readonly Lock _sync = new();
-    private readonly Dictionary<RenderPassKey, Vk.VkRenderPass> _passes = new();
+    private readonly Dictionary<VulkanCompactRenderPassKey, Vk.VkRenderPass> _passes = new();
 
-    internal Vk.VkRenderPass GetOrCreate(in RenderPassKey key)
+    internal Vk.VkRenderPass GetOrCreate(in VulkanCompactRenderPassKey key)
     {
         lock (_sync)
         {
@@ -381,13 +379,13 @@ internal sealed unsafe class VulkanRenderPassCache(VulkanDeviceBase owner)
     }
 }
 
-internal static unsafe partial class VulkanBackend
+internal static unsafe partial class VulkanCompactBackend
 {
     private const Vk.VkPipelineStageFlags2 AllTransferStage = (Vk.VkPipelineStageFlags2)0x1000UL;
 
-    internal static void BeginLegacyRenderPass(VulkanCommandBuffer commands, GPURenderingDesc desc, RenderingFlags flags, VulkanRenderView areaView)
+    internal static void BeginLegacyRenderPass(VulkanCompactCommandBuffer commands, GPURenderingDesc desc, RenderingFlags flags, VulkanCompactRenderView areaView)
     {
-        VulkanDeviceBase device = commands.Owner;
+        VulkanCompactDevice device = commands.Owner;
         int maxAttachments = (int)Backend.MaxColorAttachments + 1;
         Vk.VkImageView* attachmentViews = stackalloc Vk.VkImageView[maxAttachments];
         Vk.VkClearValue* clearValues = stackalloc Vk.VkClearValue[maxAttachments];
@@ -402,8 +400,8 @@ internal static unsafe partial class VulkanBackend
         for (int index = 0; index < colorCount; ++index)
         {
             GPUColorAttachment attachment = desc.Colors[index];
-            VulkanRenderView view = (VulkanRenderView)attachment.RenderView!;
-            VulkanRenderView? resolveView = (VulkanRenderView?)attachment.ResolveView;
+            VulkanCompactRenderView view = (VulkanCompactRenderView)attachment.RenderView!;
+            VulkanCompactRenderView? resolveView = (VulkanCompactRenderView?)attachment.ResolveView;
             LoadOp loadOp = resuming ? LoadOp.Load : attachment.Load;
             StoreOp storeOp = (suspending || resolveView != null) ? StoreOp.Store : attachment.Store;
 
@@ -421,8 +419,8 @@ internal static unsafe partial class VulkanBackend
 
             if (resolveView != null)
             {
-                commands.PendingResolves ??= new PendingColorResolve[(int)Backend.MaxColorAttachments];
-                commands.PendingResolves[commands.PendingResolveCount++] = new PendingColorResolve(
+                commands.PendingResolves ??= new VulkanCompactPendingColorResolve[(int)Backend.MaxColorAttachments];
+                commands.PendingResolves[commands.PendingResolveCount++] = new VulkanCompactPendingColorResolve(
                     view.Source.Image,
                     view.MipLevel,
                     view.Slice,
@@ -434,9 +432,9 @@ internal static unsafe partial class VulkanBackend
             }
         }
 
-        VulkanRenderView? depthView = (VulkanRenderView?)desc.Depth.RenderView;
-        VulkanRenderView? stencilView = (VulkanRenderView?)desc.Stencil.RenderView;
-        VulkanRenderView? depthStencilView = depthView ?? stencilView;
+        VulkanCompactRenderView? depthView = (VulkanCompactRenderView?)desc.Depth.RenderView;
+        VulkanCompactRenderView? stencilView = (VulkanCompactRenderView?)desc.Stencil.RenderView;
+        VulkanCompactRenderView? depthStencilView = depthView ?? stencilView;
         Debug.Assert(depthView == null || stencilView == null || depthView.Source == stencilView.Source);
 
         uint attachmentCount = colorCount;
@@ -460,7 +458,7 @@ internal static unsafe partial class VulkanBackend
             ++attachmentCount;
         }
 
-        RenderPassKey key = new(
+        VulkanCompactRenderPassKey key = new(
             colorCount,
             (byte)areaView.SampleCount,
             depthStencilFormat,
@@ -497,9 +495,9 @@ internal static unsafe partial class VulkanBackend
         device.Dispatch.CmdBeginRenderPass(commands.Handle, &beginInfo, 0);
     }
 
-    internal static void EndLegacyRenderPass(VulkanCommandBuffer commands)
+    internal static void EndLegacyRenderPass(VulkanCompactCommandBuffer commands)
     {
-        VulkanDeviceBase device = commands.Owner;
+        VulkanCompactDevice device = commands.Owner;
         device.Dispatch.CmdEndRenderPass(commands.Handle);
         if (commands.PendingResolveCount == 0)
             return;
@@ -516,7 +514,7 @@ internal static unsafe partial class VulkanBackend
 
         for (int index = 0; index < commands.PendingResolveCount; ++index)
         {
-            PendingColorResolve resolve = commands.PendingResolves![index];
+            VulkanCompactPendingColorResolve resolve = commands.PendingResolves![index];
             VkLegacyImageResolve region = new()
             {
                 srcSubresource = new Vk.VkImageSubresourceLayers

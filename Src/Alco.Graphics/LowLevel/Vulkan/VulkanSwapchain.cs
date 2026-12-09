@@ -1,14 +1,12 @@
-﻿// Per-surface Vulkan swapchains, presentation contexts, image retirement, and acquire/present transitions.
+﻿// Per-surface Vulkan 1.4 swapchains backed by VK_KHR_swapchain_maintenance1 / VK_EXT_swapchain_maintenance1.
 
 using System.Diagnostics;
 using Vk = Vulkan;
 using static global::Alco.Graphics.LowLevel.VulkanBackend;
 
-using Alco.Graphics;
-
 namespace Alco.Graphics.LowLevel;
 
-internal sealed class PresentContext
+internal sealed class VulkanPresentContext
 {
     internal Vk.VkSemaphore Acquired;
     internal Vk.VkSemaphore Rendered;
@@ -19,7 +17,7 @@ internal sealed class PresentContext
     internal bool PresentPending;
 }
 
-internal sealed class RetiredSwapchain
+internal sealed class VulkanRetiredSwapchain
 {
     internal Vk.VkSwapchainKHR Handle;
     internal Vk.VkImageView[] Views = new Vk.VkImageView[Backend.MaxSwapchainImages];
@@ -27,12 +25,11 @@ internal sealed class RetiredSwapchain
     internal ulong RetirementValue;
 }
 
-/// <summary>A Vulkan presentation surface and its independently acquired images.</summary>
 internal sealed unsafe class VulkanSwapchain : GPUSwapchain
 {
     private const Vk.VkImageUsageFlags ImageUsage = Vk.VkImageUsageFlags.ColorAttachment | Vk.VkImageUsageFlags.TransferSrc | Vk.VkImageUsageFlags.TransferDst;
 
-    internal VulkanDeviceBase? Owner;
+    internal VulkanDevice? Owner;
     internal Vk.VkSurfaceKHR Surface;
     internal Vk.VkSwapchainKHR Handle;
     internal Vk.VkImage[] Images = new Vk.VkImage[Backend.MaxSwapchainImages];
@@ -43,7 +40,7 @@ internal sealed unsafe class VulkanSwapchain : GPUSwapchain
     internal uint ImageIndex;
     internal uint Width;
     internal uint Height;
-    internal PresentContext? Context;
+    internal VulkanPresentContext? Context;
     internal VulkanCommandBuffer? AcquireCommands;
     internal bool Acquired;
     internal bool AcquireWaitPending;
@@ -54,9 +51,8 @@ internal sealed unsafe class VulkanSwapchain : GPUSwapchain
     internal ulong CompletedRetirement;
     internal string? InitializationFailure;
 
-    private PresentContext[] PresentContexts = [];
-    private RetiredSwapchain[] RetiredSwapchains = [];
-    private Vk.VkSemaphore[]? ImageRendered;
+    private VulkanPresentContext[] PresentContexts = [];
+    private VulkanRetiredSwapchain[] RetiredSwapchains = [];
     private Vk.VkCommandPool TailPool;
     private uint NextPresentContext;
     private uint RetiredCount;
@@ -70,8 +66,6 @@ internal sealed unsafe class VulkanSwapchain : GPUSwapchain
     private Vk.VkPresentModeKHR PresentMode;
     private Vk.VkSurfaceTransformFlagsKHR Transform;
     private Vk.VkCompositeAlphaFlagsKHR CompositeAlpha;
-
-    internal Vk.VkSemaphore CurrentRenderedSemaphore => Owner!.SwapchainMaintenance1 ? Context!.Rendered : ImageRendered![ImageIndex];
 
     private struct Configuration
     {
@@ -89,7 +83,7 @@ internal sealed unsafe class VulkanSwapchain : GPUSwapchain
     {
         get
         {
-            VulkanDeviceBase device = Owner!;
+            VulkanDevice device = Owner!;
             Debug.Assert(device != null);
             if (SurfaceLost)
                 return default;
@@ -122,9 +116,6 @@ internal sealed unsafe class VulkanSwapchain : GPUSwapchain
     public override bool VSync => VSyncEnabled;
 
     /// <summary>Changes the drawable size, cancelling an acquired frame after its GPU use has completed.</summary>
-    /// <param name="extent">The requested size; a zero dimension suspends acquisition.</param>
-    /// <param name="error">None on success, or the configuration error.</param>
-    /// <returns>true if the swapchain was reconfigured; otherwise false.</returns>
     public override bool TryResize(Extent2D extent, out Error error)
     {
         error = Configure(extent, RequestedFormat, PresentationColorSpace, VSyncEnabled);
@@ -132,10 +123,6 @@ internal sealed unsafe class VulkanSwapchain : GPUSwapchain
     }
 
     /// <summary>Changes the presentation format, cancelling an acquired frame after its GPU use has completed.</summary>
-    /// <param name="format">The requested format, or Undefined to select the default non-sRGB presentation format for the color space.</param>
-    /// <param name="colorSpace">The presentation color space.</param>
-    /// <param name="error">None on success, or the configuration error without changing an unsupported configuration.</param>
-    /// <returns>true if the configuration was applied; otherwise false.</returns>
     public override bool TrySetFormat(Format format, ColorSpace colorSpace, out Error error)
     {
         error = Configure(RequestedExtent, format, colorSpace, VSyncEnabled);
@@ -143,9 +130,6 @@ internal sealed unsafe class VulkanSwapchain : GPUSwapchain
     }
 
     /// <summary>Changes vertical synchronization; unsupported unsynchronized modes leave the current configuration unchanged.</summary>
-    /// <param name="enabled">Whether vertical synchronization is enabled.</param>
-    /// <param name="error">None on success, or the configuration error.</param>
-    /// <returns>true if the mode was applied; otherwise false.</returns>
     public override bool TrySetVSync(bool enabled, out Error error)
     {
         error = Configure(RequestedExtent, RequestedFormat, PresentationColorSpace, enabled);
@@ -154,7 +138,7 @@ internal sealed unsafe class VulkanSwapchain : GPUSwapchain
 
     internal Error Initialize(in SwapchainDesc desc)
     {
-        VulkanDeviceBase device = Owner!;
+        VulkanDevice device = Owner!;
         DesiredImageCount = desc.DesiredImageCount;
         Error error = CreateSurface(desc.Surface);
         if (error != Error.None)
@@ -170,12 +154,12 @@ internal sealed unsafe class VulkanSwapchain : GPUSwapchain
             return Error.Unsupported;
         }
 
-        PresentContexts = new PresentContext[DesiredImageCount];
+        PresentContexts = new VulkanPresentContext[DesiredImageCount];
         for (int index = 0; index < PresentContexts.Length; ++index)
-            PresentContexts[index] = new PresentContext();
-        RetiredSwapchains = new RetiredSwapchain[Backend.MaxSwapchainImages];
+            PresentContexts[index] = new VulkanPresentContext();
+        RetiredSwapchains = new VulkanRetiredSwapchain[Backend.MaxSwapchainImages];
         for (int index = 0; index < RetiredSwapchains.Length; ++index)
-            RetiredSwapchains[index] = new RetiredSwapchain();
+            RetiredSwapchains[index] = new VulkanRetiredSwapchain();
 
         Vk.VkSemaphoreTypeCreateInfo typeInfo = new() { semaphoreType = Vk.VkSemaphoreType.Timeline };
         Vk.VkSemaphoreCreateInfo retirementInfo = new() { pNext = &typeInfo };
@@ -200,20 +184,9 @@ internal sealed unsafe class VulkanSwapchain : GPUSwapchain
         error = CheckResult(device.Api.vkAllocateCommandBuffers(&allocateInfo, tails), "vkAllocateCommandBuffers (presentation tail)");
         if (error != Error.None)
             return error;
-        if (!device.SwapchainMaintenance1)
-        {
-            ImageRendered = new Vk.VkSemaphore[Backend.MaxSwapchainImages];
-            Vk.VkSemaphoreCreateInfo imageSemaphoreInfo = new();
-            for (int index = 0; index < ImageRendered.Length; ++index)
-            {
-                error = CheckResult(device.Api.vkCreateSemaphore(&imageSemaphoreInfo, null, out ImageRendered[index]), "vkCreateSemaphore (present image)");
-                if (error != Error.None)
-                    return error;
-            }
-        }
         for (int index = 0; index < PresentContexts.Length; ++index)
         {
-            PresentContext context = PresentContexts[index];
+            VulkanPresentContext context = PresentContexts[index];
             context.Tail = tails[index];
             Vk.VkSemaphoreCreateInfo semaphoreInfo = new();
             error = CheckResult(device.Api.vkCreateSemaphore(&semaphoreInfo, null, out context.Acquired), "vkCreateSemaphore (acquire)");
@@ -222,13 +195,10 @@ internal sealed unsafe class VulkanSwapchain : GPUSwapchain
             error = CheckResult(device.Api.vkCreateSemaphore(&semaphoreInfo, null, out context.Rendered), "vkCreateSemaphore (render)");
             if (error != Error.None)
                 return error;
-            if (device.SwapchainMaintenance1)
-            {
-                Vk.VkFenceCreateInfo fenceInfo = new();
-                error = CheckResult(device.Api.vkCreateFence(&fenceInfo, null, out context.Presented), "vkCreateFence (present)");
-                if (error != Error.None)
-                    return error;
-            }
+            Vk.VkFenceCreateInfo fenceInfo = new();
+            error = CheckResult(device.Api.vkCreateFence(&fenceInfo, null, out context.Presented), "vkCreateFence (present)");
+            if (error != Error.None)
+                return error;
         }
         error = Configure(desc.Extent, desc.Format, desc.ColorSpace, desc.VSync);
         if (error != Error.None)
@@ -240,7 +210,7 @@ internal sealed unsafe class VulkanSwapchain : GPUSwapchain
 
     private Error CreateSurface(SurfaceSource source)
     {
-        VulkanDeviceBase device = Owner!;
+        VulkanDevice device = Owner!;
         switch (source.Kind)
         {
             case SurfaceKind.Win32 when device.Win32SurfaceEnabled && device.InstanceApi.vkCreateWin32SurfaceKHR_ptr != default:
@@ -248,7 +218,7 @@ internal sealed unsafe class VulkanSwapchain : GPUSwapchain
                 Debug.Assert(source.Handle != 0);
                 Vk.VkWin32SurfaceCreateInfoKHR info = new()
                 {
-                    hinstance = source.Display != 0 ? source.Display : GetModuleHandleW(0),
+                    hinstance = source.Display != 0 ? source.Display : Backend.GetModuleHandleW(0),
                     hwnd = source.Handle,
                 };
                 return CheckResult(device.InstanceApi.vkCreateWin32SurfaceKHR(&info, null, out Surface), "vkCreateWin32SurfaceKHR");
@@ -339,7 +309,7 @@ internal sealed unsafe class VulkanSwapchain : GPUSwapchain
 
     private Error PrepareConfiguration(Extent2D extent, Format format, ColorSpace colorSpace, bool vsync, out Configuration configuration)
     {
-        VulkanDeviceBase device = Owner!;
+        VulkanDevice device = Owner!;
         configuration = default;
         if (colorSpace != ColorSpace.Srgb && (colorSpace != ColorSpace.ExtendedSrgbLinear || !device.SwapchainColorSpaceEnabled))
             return UnsupportedConfiguration("The requested Vulkan presentation color space is unsupported.");
@@ -399,27 +369,15 @@ internal sealed unsafe class VulkanSwapchain : GPUSwapchain
         if (!found)
             return UnsupportedConfiguration("The requested Vulkan presentation mode is unsupported on this surface.");
 
-        Vk.VkSurfaceCapabilitiesKHR capabilities;
-        if (device.SwapchainMaintenance1)
-        {
-            Vk.VkSurfacePresentModeKHR presentModeInfo = new() { presentMode = selectedMode };
-            Vk.VkPhysicalDeviceSurfaceInfo2KHR surfaceInfo = new() { pNext = &presentModeInfo, surface = Surface };
-            Vk.VkSurfaceCapabilities2KHR capabilitiesInfo = new();
-            error = CheckSurfaceResult(
-                device.InstanceApi.vkGetPhysicalDeviceSurfaceCapabilities2KHR(device.PhysicalDevice, &surfaceInfo, &capabilitiesInfo),
-                "vkGetPhysicalDeviceSurfaceCapabilities2KHR");
-            if (error != Error.None)
-                return error;
-            capabilities = capabilitiesInfo.surfaceCapabilities;
-        }
-        else
-        {
-            error = CheckSurfaceResult(
-                device.InstanceApi.vkGetPhysicalDeviceSurfaceCapabilitiesKHR(device.PhysicalDevice, Surface, out capabilities),
-                "vkGetPhysicalDeviceSurfaceCapabilitiesKHR");
-            if (error != Error.None)
-                return error;
-        }
+        Vk.VkSurfacePresentModeKHR presentModeInfo = new() { presentMode = selectedMode };
+        Vk.VkPhysicalDeviceSurfaceInfo2KHR surfaceInfo = new() { pNext = &presentModeInfo, surface = Surface };
+        Vk.VkSurfaceCapabilities2KHR capabilitiesInfo = new();
+        error = CheckSurfaceResult(
+            device.InstanceApi.vkGetPhysicalDeviceSurfaceCapabilities2KHR(device.PhysicalDevice, &surfaceInfo, &capabilitiesInfo),
+            "vkGetPhysicalDeviceSurfaceCapabilities2KHR");
+        if (error != Error.None)
+            return error;
+        Vk.VkSurfaceCapabilitiesKHR capabilities = capabilitiesInfo.surfaceCapabilities;
         Vk.VkCompositeAlphaFlagsKHR alpha = ChooseCompositeAlpha(capabilities.supportedCompositeAlpha);
         if ((capabilities.supportedUsageFlags & ImageUsage) != ImageUsage || alpha == 0)
             return UnsupportedConfiguration("The Vulkan surface requires color-attachment and bidirectional transfer usage with supported composite alpha.");
@@ -443,7 +401,7 @@ internal sealed unsafe class VulkanSwapchain : GPUSwapchain
 
     internal Error Configure(Extent2D extent, Format format, ColorSpace colorSpace, bool vsync)
     {
-        VulkanDeviceBase device = Owner!;
+        VulkanDevice device = Owner!;
         Debug.Assert(device != null);
         if (SurfaceLost)
             return Error.DriverError;
@@ -454,7 +412,6 @@ internal sealed unsafe class VulkanSwapchain : GPUSwapchain
         if (SurfaceLost)
             return Error.DriverError;
         bool suspended = configuration.Extent.width == 0 || configuration.Extent.height == 0;
-        // A suspended surface keeps its native swapchain association until restoration can supply oldSwapchain.
         if (!suspended && (Handle.IsNull || RecreateRequired || Width != configuration.Extent.width || Height != configuration.Extent.height ||
             ActualFormat != configuration.Format || PresentationColorSpace != colorSpace || PresentMode != configuration.PresentMode ||
             Transform != configuration.Transform || CompositeAlpha != configuration.CompositeAlpha))
@@ -463,7 +420,7 @@ internal sealed unsafe class VulkanSwapchain : GPUSwapchain
             Vk.VkSwapchainPresentModesCreateInfoKHR presentModesInfo = new() { presentModeCount = 1, pPresentModes = &presentMode };
             Vk.VkSwapchainCreateInfoKHR createInfo = new()
             {
-                pNext = device.SwapchainMaintenance1 ? &presentModesInfo : null,
+                pNext = &presentModesInfo,
                 surface = Surface,
                 minImageCount = configuration.ImageCount,
                 imageFormat = Backend.ToVk(configuration.Format),
@@ -480,7 +437,6 @@ internal sealed unsafe class VulkanSwapchain : GPUSwapchain
             error = CheckSurfaceResult(device.Api.vkCreateSwapchainKHR(&createInfo, null, out Vk.VkSwapchainKHR replacement), "vkCreateSwapchainKHR");
             if (error != Error.None)
             {
-                // Passing oldSwapchain retires it even when creation fails; retain the previous requested configuration for retry.
                 RetireCurrentHandle();
                 RecreateRequired = true;
                 return error;
@@ -571,7 +527,7 @@ internal sealed unsafe class VulkanSwapchain : GPUSwapchain
         return Error.None;
     }
 
-    internal PresentContext? BeginAcquire()
+    internal VulkanPresentContext? BeginAcquire()
     {
         if (SurfaceLost)
             return null;
@@ -585,7 +541,7 @@ internal sealed unsafe class VulkanSwapchain : GPUSwapchain
                 return null;
         }
         CollectRetired();
-        PresentContext context = PresentContexts[NextPresentContext];
+        VulkanPresentContext context = PresentContexts[NextPresentContext];
         WaitRenderRetirement(context.RetirementValue);
         WaitPresentContext(context);
         return context;
@@ -623,7 +579,7 @@ internal sealed unsafe class VulkanSwapchain : GPUSwapchain
         CompletedRetirement = value;
     }
 
-    private void WaitPresentContext(PresentContext context)
+    private void WaitPresentContext(VulkanPresentContext context)
     {
         if (!context.PresentPending)
             return;
@@ -638,7 +594,7 @@ internal sealed unsafe class VulkanSwapchain : GPUSwapchain
         PollRenderRetirement();
         if (RetiredCount == 0)
             return;
-        foreach (PresentContext context in PresentContexts)
+        foreach (VulkanPresentContext context in PresentContexts)
         {
             if (!context.PresentPending)
                 continue;
@@ -649,19 +605,19 @@ internal sealed unsafe class VulkanSwapchain : GPUSwapchain
             context.PresentPending = false;
             context.Swapchain = default;
         }
-        foreach (RetiredSwapchain retired in RetiredSwapchains)
+        foreach (VulkanRetiredSwapchain retired in RetiredSwapchains)
         {
             if (retired.Handle.IsNull || retired.RetirementValue > CompletedRetirement)
                 continue;
             bool pending = false;
-            foreach (PresentContext context in PresentContexts)
+            foreach (VulkanPresentContext context in PresentContexts)
                 pending |= context.PresentPending && context.Swapchain == retired.Handle;
             if (!pending)
                 DestroyRetired(retired);
         }
     }
 
-    private void DestroyRetired(RetiredSwapchain retired)
+    private void DestroyRetired(VulkanRetiredSwapchain retired)
     {
         for (uint index = 0; index < retired.ViewCount; ++index)
         {
@@ -680,14 +636,9 @@ internal sealed unsafe class VulkanSwapchain : GPUSwapchain
         Debug.Assert(!Acquired);
         if (Handle.IsNull)
             return;
-        if (!Owner!.SwapchainMaintenance1)
-        {
-            Backend.RequireVk(Owner.Dispatch.QueueWaitIdle(Owner.Queues![0].Handle), "vkQueueWaitIdle (retire swapchain)");
-            PollRenderRetirement();
-        }
         CollectRetired();
-        RetiredSwapchain? available = null;
-        foreach (RetiredSwapchain retired in RetiredSwapchains)
+        VulkanRetiredSwapchain? available = null;
+        foreach (VulkanRetiredSwapchain retired in RetiredSwapchains)
         {
             if (retired.Handle.IsNull)
             {
@@ -698,13 +649,13 @@ internal sealed unsafe class VulkanSwapchain : GPUSwapchain
         if (available == null)
         {
             available = RetiredSwapchains[0];
-            foreach (RetiredSwapchain retired in RetiredSwapchains)
+            foreach (VulkanRetiredSwapchain retired in RetiredSwapchains)
             {
                 if (retired.RetirementValue < available.RetirementValue)
                     available = retired;
             }
             WaitRenderRetirement(available.RetirementValue);
-            foreach (PresentContext context in PresentContexts)
+            foreach (VulkanPresentContext context in PresentContexts)
             {
                 if (context.PresentPending && context.Swapchain == available.Handle)
                     WaitPresentContext(context);
@@ -734,11 +685,10 @@ internal sealed unsafe class VulkanSwapchain : GPUSwapchain
     {
         if (!Acquired)
             return;
-        VulkanDeviceBase device = Owner!;
-        PresentContext context = Context!;
+        VulkanDevice device = Owner!;
+        VulkanPresentContext context = Context!;
         if (AcquireWaitPending)
         {
-            // A cancelled, unsubmitted acquisition still owns a pending binary semaphore signal.
             ulong value = NextRetirementValue();
             Vk.VkSemaphoreSubmitInfo wait = new() { semaphore = context.Acquired, stageMask = Vk.VkPipelineStageFlags2.AllCommands };
             Vk.VkSemaphoreSubmitInfo signal = new()
@@ -754,27 +704,19 @@ internal sealed unsafe class VulkanSwapchain : GPUSwapchain
                 signalSemaphoreInfoCount = 1,
                 pSignalSemaphoreInfos = &signal,
             };
-            Backend.RequireVk(device.Dispatch.QueueSubmit2(device.Queues![0].Handle, 1, &submit, default), "vkQueueSubmit2 (cancel acquire)");
+            Backend.RequireVk(device.Api.vkQueueSubmit2(device.Queues![0].Handle, 1, &submit, default), "vkQueueSubmit2 (cancel acquire)");
             context.RetirementValue = value;
             WaitRenderRetirement(value);
             AcquireWaitPending = false;
         }
         uint imageIndex = ImageIndex;
-        if (device.SwapchainMaintenance1)
-        {
-            Vk.VkReleaseSwapchainImagesInfoKHR releaseInfo = new() { swapchain = Handle, imageIndexCount = 1, pImageIndices = &imageIndex };
-            Vk.VkResult result = device.KhrSwapchainMaintenance1 ? device.Api.vkReleaseSwapchainImagesKHR(&releaseInfo) :
-                device.Api.vkReleaseSwapchainImagesEXT(&releaseInfo);
-            if (result == Vk.VkResult.ErrorSurfaceLostKHR)
-                _ = CheckSurfaceResult(result, "vkReleaseSwapchainImages");
-            else
-                Backend.RequireVk(result, "vkReleaseSwapchainImages");
-        }
+        Vk.VkReleaseSwapchainImagesInfoKHR releaseInfo = new() { swapchain = Handle, imageIndexCount = 1, pImageIndices = &imageIndex };
+        Vk.VkResult result = device.KhrSwapchainMaintenance1 ? device.Api.vkReleaseSwapchainImagesKHR(&releaseInfo) :
+            device.Api.vkReleaseSwapchainImagesEXT(&releaseInfo);
+        if (result == Vk.VkResult.ErrorSurfaceLostKHR)
+            _ = CheckSurfaceResult(result, "vkReleaseSwapchainImages");
         else
-        {
-            Backend.RequireVk(device.Dispatch.QueueWaitIdle(device.Queues![0].Handle), "vkQueueWaitIdle (cancel acquire)");
-            RecreateRequired = true;
-        }
+            Backend.RequireVk(result, "vkReleaseSwapchainImages");
         Initialized[imageIndex] = false;
         if (AcquireCommands != null)
             AcquireCommands.Swapchain = null;
@@ -786,7 +728,7 @@ internal sealed unsafe class VulkanSwapchain : GPUSwapchain
 
     internal void RecordTail()
     {
-        VulkanDeviceBase device = Owner!;
+        VulkanDevice device = Owner!;
         Vk.VkCommandBuffer tail = Context!.Tail;
         Backend.RequireVk(device.Api.vkResetCommandBuffer(tail, 0), "vkResetCommandBuffer (presentation tail)");
         Vk.VkCommandBufferBeginInfo beginInfo = new() { flags = Vk.VkCommandBufferUsageFlags.OneTimeSubmit };
@@ -797,8 +739,8 @@ internal sealed unsafe class VulkanSwapchain : GPUSwapchain
             srcAccessMask = Vk.VkAccessFlags2.MemoryWrite,
             oldLayout = Vk.VkImageLayout.General,
             newLayout = Vk.VkImageLayout.PresentSrcKHR,
-            srcQueueFamilyIndex = VkQueueFamilyIgnored,
-            dstQueueFamilyIndex = VkQueueFamilyIgnored,
+            srcQueueFamilyIndex = Backend.VkQueueFamilyIgnored,
+            dstQueueFamilyIndex = Backend.VkQueueFamilyIgnored,
             image = Images[ImageIndex],
             subresourceRange = new Vk.VkImageSubresourceRange
             {
@@ -813,21 +755,17 @@ internal sealed unsafe class VulkanSwapchain : GPUSwapchain
 
     internal void Present()
     {
-        VulkanDeviceBase device = Owner!;
-        PresentContext context = Context!;
-        Vk.VkSwapchainPresentFenceInfoKHR fenceInfo = default;
+        VulkanDevice device = Owner!;
+        VulkanPresentContext context = Context!;
         Vk.VkFence fence = context.Presented;
-        if (device.SwapchainMaintenance1)
-        {
-            Backend.RequireVk(device.Api.vkResetFences(1, &fence), "vkResetFences (present)");
-            fenceInfo = new Vk.VkSwapchainPresentFenceInfoKHR { swapchainCount = 1, pFences = &fence };
-        }
-        Vk.VkSemaphore rendered = CurrentRenderedSemaphore;
+        Backend.RequireVk(device.Api.vkResetFences(1, &fence), "vkResetFences (present)");
+        Vk.VkSwapchainPresentFenceInfoKHR fenceInfo = new() { swapchainCount = 1, pFences = &fence };
+        Vk.VkSemaphore rendered = context.Rendered;
         Vk.VkSwapchainKHR handle = Handle;
         uint imageIndex = ImageIndex;
         Vk.VkPresentInfoKHR presentInfo = new()
         {
-            pNext = device.SwapchainMaintenance1 ? &fenceInfo : null,
+            pNext = &fenceInfo,
             waitSemaphoreCount = 1,
             pWaitSemaphores = &rendered,
             swapchainCount = 1,
@@ -838,11 +776,8 @@ internal sealed unsafe class VulkanSwapchain : GPUSwapchain
         if (result != Vk.VkResult.Success && result != Vk.VkResult.SuboptimalKHR && result != Vk.VkResult.ErrorOutOfDateKHR &&
             result != Vk.VkResult.ErrorSurfaceLostKHR)
             Backend.AbortVkFailure(result, "vkQueuePresentKHR");
-        if (device.SwapchainMaintenance1)
-        {
-            context.PresentPending = true;
-            context.Swapchain = Handle;
-        }
+        context.PresentPending = true;
+        context.Swapchain = Handle;
         Initialized[imageIndex] = true;
         Context = null;
         Acquired = false;
@@ -857,28 +792,17 @@ internal sealed unsafe class VulkanSwapchain : GPUSwapchain
     /// <summary>Releases this surface after all recorded and submitted image uses have finished; an acquired frame is cancelled.</summary>
     public override void Destroy()
     {
-        VulkanDeviceBase device = Owner!;
+        VulkanDevice device = Owner!;
         Debug.Assert(device != null);
         CancelAcquired();
         WaitRenderRetirement(RetirementValue);
-        foreach (PresentContext context in PresentContexts)
+        foreach (VulkanPresentContext context in PresentContexts)
             WaitPresentContext(context);
-        if (!device.SwapchainMaintenance1)
-            Backend.RequireVk(device.Dispatch.QueueWaitIdle(device.Queues![0].Handle), "vkQueueWaitIdle (destroy swapchain)");
         RetireCurrentHandle();
         CollectRetired();
-        foreach (RetiredSwapchain retired in RetiredSwapchains)
+        foreach (VulkanRetiredSwapchain retired in RetiredSwapchains)
             Debug.Assert(retired.Handle.IsNull);
-        if (ImageRendered != null)
-        {
-            foreach (Vk.VkSemaphore semaphore in ImageRendered)
-            {
-                if (!semaphore.IsNull)
-                    device.Api.vkDestroySemaphore(semaphore, null);
-            }
-            ImageRendered = null;
-        }
-        foreach (PresentContext context in PresentContexts)
+        foreach (VulkanPresentContext context in PresentContexts)
         {
             if (!context.Acquired.IsNull) device.Api.vkDestroySemaphore(context.Acquired, null);
             if (!context.Rendered.IsNull) device.Api.vkDestroySemaphore(context.Rendered, null);
@@ -892,18 +816,16 @@ internal sealed unsafe class VulkanSwapchain : GPUSwapchain
     }
 }
 
-internal abstract unsafe partial class VulkanDeviceBase
+internal sealed unsafe partial class VulkanDevice
 {
     /// <summary>Creates an independent swapchain for the supplied native surface.</summary>
-    /// <param name="desc">The surface and presentation configuration.</param>
-    /// <returns>The swapchain.</returns>
     public override GPUSwapchain CreateSwapchain(in SwapchainDesc desc)
     {
         if (!PresentationEnabled)
-            throw CreationFailure(Error.Unsupported, "Create a Vulkan device with Headless=false before creating swapchains.");
+            throw Backend.VkCreationFailure(Error.Unsupported, "Create a Vulkan device with Headless=false before creating swapchains.");
         Debug.Assert(desc.DesiredImageCount != 0 && desc.DesiredImageCount <= Backend.MaxSwapchainImages);
         if (desc.DesiredImageCount == 0 || desc.DesiredImageCount > Backend.MaxSwapchainImages)
-            throw CreationFailure(Error.Unsupported, "The requested Vulkan swapchain image count is unsupported.");
+            throw Backend.VkCreationFailure(Error.Unsupported, "The requested Vulkan swapchain image count is unsupported.");
         VulkanSwapchain swapchain = new() { Owner = this };
         Error error;
         bool initialized = false;
@@ -918,15 +840,13 @@ internal abstract unsafe partial class VulkanDeviceBase
         }
         if (error != Error.None)
         {
-            throw CreationFailure(error, swapchain.InitializationFailure ??
+            throw Backend.VkCreationFailure(error, swapchain.InitializationFailure ??
                 "The requested Vulkan swapchain surface, format, image count, or presentation mode is unsupported.");
         }
         return swapchain;
     }
 
     /// <summary>Submits work on queue 0 and presents one acquired swapchain image.</summary>
-    /// <param name="desc">The commands, explicit waits, and required completion point; commands may be empty after earlier submissions.</param>
-    /// <param name="swapchain">The acquired swapchain to present.</param>
     public override void SubmitAndPresent(SubmitDesc desc, GPUSwapchain swapchain)
     {
         VulkanSwapchain target = (VulkanSwapchain)swapchain;
@@ -944,11 +864,9 @@ internal abstract unsafe partial class VulkanDeviceBase
     }
 }
 
-internal abstract unsafe partial class VulkanCommandBuffer
+internal sealed unsafe partial class VulkanCommandBuffer
 {
     /// <summary>Acquires one image for recording on queue 0; the render view is null while the swapchain is suspended.</summary>
-    /// <param name="swapchain">The swapchain to acquire.</param>
-    /// <returns>The acquired image and its actual extent, or an empty frame while unavailable.</returns>
     public override SwapchainFrame Acquire(GPUSwapchain swapchain)
     {
         VulkanSwapchain target = (VulkanSwapchain)swapchain;
@@ -958,7 +876,7 @@ internal abstract unsafe partial class VulkanCommandBuffer
         Debug.Assert(Swapchain == null && !target.Acquired);
         for (;;)
         {
-            PresentContext? context = target.BeginAcquire();
+            VulkanPresentContext? context = target.BeginAcquire();
             if (context == null)
                 return default;
             Vk.VkResult result = Owner.Api.vkAcquireNextImageKHR(target.Handle, ulong.MaxValue, context.Acquired, default, out uint imageIndex);
@@ -991,8 +909,8 @@ internal abstract unsafe partial class VulkanCommandBuffer
                 dstAccessMask = Vk.VkAccessFlags2.MemoryRead | Vk.VkAccessFlags2.MemoryWrite,
                 oldLayout = target.Initialized[imageIndex] ? Vk.VkImageLayout.PresentSrcKHR : Vk.VkImageLayout.Undefined,
                 newLayout = Vk.VkImageLayout.General,
-                srcQueueFamilyIndex = VkQueueFamilyIgnored,
-                dstQueueFamilyIndex = VkQueueFamilyIgnored,
+                srcQueueFamilyIndex = Backend.VkQueueFamilyIgnored,
+                dstQueueFamilyIndex = Backend.VkQueueFamilyIgnored,
                 image = target.Images[imageIndex],
                 subresourceRange = new Vk.VkImageSubresourceRange
                 {

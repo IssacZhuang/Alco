@@ -1,20 +1,48 @@
-﻿// Vulkan command recording and allocation-free submission, including independently acquired swapchain waits.
+﻿// Vulkan 1.4 command recording using descriptor heaps, mesh shaders, optional device-address commands, and allocation-free submission.
 
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Vk = Vulkan;
 using static global::Alco.Graphics.LowLevel.VulkanBackend;
-
-using Alco.Graphics;
 
 namespace Alco.Graphics.LowLevel;
 
 internal static unsafe partial class VulkanBackend
 {
-    internal static void SubmitCommands(VulkanDeviceBase device, SubmitDesc desc, uint queueIndex, VulkanSwapchain? present = null)
+    internal static void RecordImageBarriers(VulkanDevice state, Vk.VkCommandBuffer commandBuffer, ReadOnlySpan<Vk.VkImageMemoryBarrier2> barriers)
+    {
+        Debug.Assert(state != null && !commandBuffer.IsNull && barriers.Length != 0);
+        fixed (Vk.VkImageMemoryBarrier2* pointer = barriers)
+        {
+            Vk.VkDependencyInfo dependency = new()
+            {
+                imageMemoryBarrierCount = (uint)barriers.Length,
+                pImageMemoryBarriers = pointer,
+            };
+            state.Api.vkCmdPipelineBarrier2(commandBuffer, &dependency);
+        }
+    }
+
+    internal static void MakeHeapBindInfo(GPURange heap, ulong reservedAlignment, ulong reservedSize, ref Vk.VkBindHeapInfoEXT output)
+    {
+        ulong reservedOffset = Backend.AlignUp(heap.Size, reservedAlignment);
+        output = new Vk.VkBindHeapInfoEXT
+        {
+            heapRange = new Vk.VkDeviceAddressRangeKHR
+            {
+                address = ((VulkanGpuHeapOwner)heap.Buffer!).Backing.Address + heap.Offset,
+                size = reservedOffset + reservedSize,
+            },
+            reservedRangeOffset = reservedOffset,
+            reservedRangeSize = reservedSize,
+        };
+    }
+
+    internal static void SubmitCommands(VulkanDevice device, SubmitDesc desc, uint queueIndex, VulkanSwapchain? present = null)
     {
         Debug.Assert(queueIndex < device.QueueCount);
-        Queue queue = device.Queues![queueIndex];
+        VulkanQueue queue = device.Queues![queueIndex];
         VulkanTimelineSemaphore? completion = (VulkanTimelineSemaphore?)desc.Completion.Semaphore;
         Debug.Assert(completion != null && completion.Owner == device);
         uint commandCount = (uint)desc.Commands.Length + (present != null ? 1u : 0u);
@@ -86,7 +114,7 @@ internal static unsafe partial class VulkanBackend
             };
             signals[signalCount++] = new Vk.VkSemaphoreSubmitInfo
             {
-                semaphore = present.CurrentRenderedSemaphore,
+                semaphore = present.Context.Rendered,
                 stageMask = Vk.VkPipelineStageFlags2.AllCommands,
             };
             ulong value = present.NextRetirementValue();
@@ -107,7 +135,7 @@ internal static unsafe partial class VulkanBackend
             signalSemaphoreInfoCount = signalCount,
             pSignalSemaphoreInfos = signals,
         };
-        Backend.RequireVk(device.Dispatch.QueueSubmit2(queue.Handle, 1, &submitInfo, default), "vkQueueSubmit2");
+        Backend.RequireVk(device.Api.vkQueueSubmit2(queue.Handle, 1, &submitInfo, default), "vkQueueSubmit2");
         for (int index = 0; index < desc.Commands.Length; ++index)
         {
             VulkanCommandBuffer commands = (VulkanCommandBuffer)desc.Commands[index];
@@ -122,20 +150,17 @@ internal static unsafe partial class VulkanBackend
 
     internal static Vk.VkDeviceMemoryImageCopyKHR MakeTextureCopyRegion(VulkanTexture texture, TextureCopyDesc copy, GPURange memory)
     {
-        uint mipWidth = texture.Width >> (int)copy.MipLevel;
-        uint mipHeight = texture.Height >> (int)copy.MipLevel;
-        uint mipDepth = texture.Depth >> (int)copy.MipLevel;
-        if (mipWidth == 0) mipWidth = 1;
-        if (mipHeight == 0) mipHeight = 1;
-        if (mipDepth == 0) mipDepth = 1;
+        uint mipWidth = Math.Max(texture.Width >> (int)copy.MipLevel, 1u);
+        uint mipHeight = Math.Max(texture.Height >> (int)copy.MipLevel, 1u);
+        uint mipDepth = Math.Max(texture.Depth >> (int)copy.MipLevel, 1u);
         Backend.AssertTextureCopyRegion(texture.Format, new Extent3D(mipWidth, mipHeight, mipDepth), copy.Offset, copy.Extent);
 
         uint width = copy.Extent.X == 0 ? mipWidth - copy.Offset.X : copy.Extent.X;
         TextureFormatInfo formatInfo = Gpu.GetTextureFormatInfo(texture.Format);
-        ulong RowPitch = copy.RowPitchBytes == 0
-                              ? Backend.DivideUp(width, formatInfo.BlockExtent.X) * formatInfo.BytesPerBlock
-                              : copy.RowPitchBytes;
-        Debug.Assert((copy.SlicePitchBytes == 0 || RowPitch != 0), "slice pitch conversion requires a non-zero row pitch");
+        ulong rowPitch = copy.RowPitchBytes == 0
+            ? Backend.DivideUp(width, formatInfo.BlockExtent.X) * formatInfo.BytesPerBlock
+            : copy.RowPitchBytes;
+        Debug.Assert(copy.SlicePitchBytes == 0 || rowPitch != 0, "slice pitch conversion requires a non-zero row pitch");
         return new Vk.VkDeviceMemoryImageCopyKHR
         {
             addressRange = new()
@@ -143,9 +168,9 @@ internal static unsafe partial class VulkanBackend
                 address = ((VulkanGpuHeapOwner)memory.Buffer!).Backing.Address + memory.Offset,
                 size = memory.Size,
             },
-            addressFlags = Backend.AddressFlags,
+            addressFlags = AddressFlags,
             addressRowLength = (uint)(copy.RowPitchBytes / formatInfo.BytesPerBlock * formatInfo.BlockExtent.X),
-            addressImageHeight = copy.SlicePitchBytes == 0 ? 0u : (uint)(copy.SlicePitchBytes / RowPitch * formatInfo.BlockExtent.Y),
+            addressImageHeight = copy.SlicePitchBytes == 0 ? 0u : (uint)(copy.SlicePitchBytes / rowPitch * formatInfo.BlockExtent.Y),
             imageSubresource = new()
             {
                 aspectMask = Backend.ImageAspects(texture.Format),
@@ -171,60 +196,104 @@ internal static unsafe partial class VulkanBackend
         imageOffset = region.imageOffset,
         imageExtent = region.imageExtent,
     };
-
-    internal static void BindIndices(VulkanCommandBuffer commands, GPURange indices, IndexType type)
-    {
-        if (commands.HasIndexBinding && commands.BoundIndices.Buffer == indices.Buffer && commands.BoundIndices.Offset == indices.Offset &&
-            commands.BoundIndices.Size == indices.Size && commands.BoundIndexType == type) return;
-        VulkanGpuHeapOwner buffer = (VulkanGpuHeapOwner)indices.Buffer!;
-        commands.BindIndexRange(buffer, indices, type);
-        commands.BoundIndices = indices;
-        commands.BoundIndexType = type;
-        commands.HasIndexBinding = true;
-    }
-
-    internal static void BindRoot(VulkanCommandBuffer commands, GPURange root)
-    {
-        if (root.Buffer == null) return;
-        Debug.Assert((root.Offset & 15) == 0);
-        ulong address = ((VulkanGpuHeapOwner)root.Buffer).Backing.Address + root.Offset;
-        commands.PushAddress(0, address);
-    }
-
 }
 
-internal abstract unsafe partial class VulkanDeviceBase
+internal sealed unsafe partial class VulkanDevice
 {
-    internal abstract VulkanCommandBuffer AllocateCommands();
-
     /// <summary>Submits recorded command buffers without presenting.</summary>
-    /// <param name="desc">The resource or operation description.</param>
-    /// <param name="queueIndex">The queue index.</param>
     public override void Submit(SubmitDesc desc, uint queueIndex = 0)
     {
-        Debug.Assert(queueIndex < this.QueueCount, "submit requires an available queue index");
+        Debug.Assert(queueIndex < QueueCount, "submit requires an available queue index");
         SubmitCommands(this, desc, queueIndex);
     }
 }
 
-internal abstract unsafe partial class VulkanCommandBuffer
+internal sealed unsafe partial class VulkanCommandBuffer
 {
-    internal abstract void PushAddress(uint offset, ulong address);
-    internal abstract void BindIndexRange(VulkanGpuHeapOwner buffer, GPURange indices, IndexType type);
-    internal virtual void ResetRayQuery() { }
-    internal virtual void DestroyRayQuery() { }
+    internal void PushAddress(uint offset, ulong address)
+    {
+        Vk.VkPushDataInfoEXT info = new()
+        {
+            offset = offset,
+            data = new() { address = &address, size = sizeof(ulong) },
+        };
+        Owner.Api.vkCmdPushDataEXT(Handle, &info);
+    }
+
+    private void BindIndices(GPURange indices, IndexType type)
+    {
+        if (HasIndexBinding && BoundIndices.Buffer == indices.Buffer && BoundIndices.Offset == indices.Offset &&
+            BoundIndices.Size == indices.Size && BoundIndexType == type)
+            return;
+        VulkanGpuHeapOwner buffer = (VulkanGpuHeapOwner)indices.Buffer!;
+        if (!Owner.AddressCommands)
+        {
+            Owner.Api.vkCmdBindIndexBuffer2(Handle, buffer.Backing.Buffer, indices.Offset, indices.Size, (Vk.VkIndexType)type);
+        }
+        else
+        {
+            Vk.VkBindIndexBuffer3InfoKHR info = new()
+            {
+                addressRange = new()
+                {
+                    address = buffer.Backing.Address + indices.Offset,
+                    size = indices.Size,
+                },
+                addressFlags = AddressFlags,
+                indexType = (Vk.VkIndexType)type,
+            };
+            Owner.Api.vkCmdBindIndexBuffer3KHR(Handle, &info);
+        }
+        BoundIndices = indices;
+        BoundIndexType = type;
+        HasIndexBinding = true;
+    }
+
+    private void BindRoot(GPURange root)
+    {
+        if (root.Buffer == null) return;
+        Debug.Assert((root.Offset & 15) == 0);
+        ulong address = ((VulkanGpuHeapOwner)root.Buffer).Backing.Address + root.Offset;
+        PushAddress(0, address);
+    }
+
+    /// <summary>Binds the texture descriptor heap subsequent draws read bindless slots from.</summary>
+    public override void SetTextureDescriptorHeap(GPUTextureDescriptorHeap heap)
+    {
+        VulkanTextureDescriptorHeap vulkanHeap = (VulkanTextureDescriptorHeap)heap;
+        Debug.Assert(vulkanHeap != null && Owner == vulkanHeap.Owner);
+        ref readonly Vk.VkPhysicalDeviceDescriptorHeapPropertiesEXT properties = ref Owner.HeapProperties;
+        Vk.VkBindHeapInfoEXT bindInfo = new();
+        MakeHeapBindInfo(
+            vulkanHeap.Storage.Range.GPURange,
+            properties.imageDescriptorAlignment > properties.bufferDescriptorAlignment
+                ? properties.imageDescriptorAlignment
+                : properties.bufferDescriptorAlignment,
+            properties.minResourceHeapReservedRange,
+            ref bindInfo);
+        Owner.Api.vkCmdBindResourceHeapEXT(Handle, &bindInfo);
+    }
+
+    /// <summary>Binds the sampler descriptor heap subsequent draws read bindless slots from.</summary>
+    public override void SetSamplerDescriptorHeap(GPUSamplerDescriptorHeap heap)
+    {
+        VulkanSamplerDescriptorHeap vulkanHeap = (VulkanSamplerDescriptorHeap)heap;
+        Debug.Assert(vulkanHeap != null && Owner == vulkanHeap.Owner);
+        ref readonly Vk.VkPhysicalDeviceDescriptorHeapPropertiesEXT properties = ref Owner.HeapProperties;
+        Vk.VkBindHeapInfoEXT bindInfo = new();
+        MakeHeapBindInfo(vulkanHeap.Storage.Range.GPURange, properties.samplerDescriptorAlignment, properties.minSamplerHeapReservedRange, ref bindInfo);
+        Owner.Api.vkCmdBindSamplerHeapEXT(Handle, &bindInfo);
+    }
 
     /// <summary>Binds a pipeline for subsequent draws and dispatches.</summary>
-    /// <param name="pipeline">The pipeline to bind.</param>
     public override void BindPipeline(GPUPipeline pipeline)
     {
         VulkanPso vulkanPso = (VulkanPso)pipeline;
         Debug.Assert(vulkanPso != null);
-        this.Owner.Api.vkCmdBindPipeline(this.Handle, vulkanPso.BindPoint, vulkanPso.Pipeline);
+        Owner.Api.vkCmdBindPipeline(Handle, vulkanPso.BindPoint, vulkanPso.Pipeline);
     }
 
     /// <summary>Sets the top-left framebuffer viewport for upward-positive clip Y.</summary>
-    /// <param name="viewport">The viewport rectangle and depth range.</param>
     public override void SetViewport(Viewport viewport)
     {
         Vk.VkViewport vkViewport = new()
@@ -236,47 +305,42 @@ internal abstract unsafe partial class VulkanCommandBuffer
             minDepth = viewport.MinDepth,
             maxDepth = viewport.MaxDepth,
         };
-        this.Owner.Dispatch.CmdSetViewportWithCount(this.Handle, 1, &vkViewport);
+        Owner.Api.vkCmdSetViewportWithCount(Handle, 1, &vkViewport);
     }
 
     /// <summary>Sets the scissor rectangle.</summary>
-    /// <param name="scissor">The scissor rectangle.</param>
     public override void SetScissor(Scissor scissor)
     {
         Vk.VkRect2D vkScissor = new(scissor.X, scissor.Y, scissor.Width, scissor.Height);
-        this.Owner.Dispatch.CmdSetScissorWithCount(this.Handle, 1, &vkScissor);
+        Owner.Api.vkCmdSetScissorWithCount(Handle, 1, &vkScissor);
     }
 
     /// <summary>Sets depth and stencil tests for the current render pass.</summary>
-    /// <param name="state">The depth and stencil state.</param>
     public override void SetDepthStencil(DepthStencilState state)
     {
-
-        this.Owner.Dispatch.CmdSetDepthTestEnable(this.Handle, state.DepthTest);
+        Owner.Api.vkCmdSetDepthTestEnable(Handle, state.DepthTest);
         if (state.DepthTest)
         {
-            this.Owner.Dispatch.CmdSetDepthWriteEnable(this.Handle, state.DepthWrite);
-            this.Owner.Dispatch.CmdSetDepthCompareOp(this.Handle, (Vk.VkCompareOp)state.DepthCompare);
+            Owner.Api.vkCmdSetDepthWriteEnable(Handle, state.DepthWrite);
+            Owner.Api.vkCmdSetDepthCompareOp(Handle, (Vk.VkCompareOp)state.DepthCompare);
         }
-        this.Owner.Dispatch.CmdSetStencilTestEnable(this.Handle, state.StencilTest);
+        Owner.Api.vkCmdSetStencilTestEnable(Handle, state.StencilTest);
         if (!state.StencilTest)
             return;
 
-        this.Owner.Dispatch.CmdSetStencilOp(this.Handle, Vk.VkStencilFaceFlags.Front,
-                                           (Vk.VkStencilOp)state.Front.Fail, (Vk.VkStencilOp)state.Front.Pass,
-                                           (Vk.VkStencilOp)state.Front.DepthFail, (Vk.VkCompareOp)state.Front.Compare);
-        this.Owner.Dispatch.CmdSetStencilOp(this.Handle, Vk.VkStencilFaceFlags.Back,
-                                           (Vk.VkStencilOp)state.Back.Fail, (Vk.VkStencilOp)state.Back.Pass,
-                                           (Vk.VkStencilOp)state.Back.DepthFail, (Vk.VkCompareOp)state.Back.Compare);
-        this.Owner.Api.vkCmdSetStencilCompareMask(this.Handle, Vk.VkStencilFaceFlags.FrontAndBack, state.StencilReadMask);
-        this.Owner.Api.vkCmdSetStencilWriteMask(this.Handle, Vk.VkStencilFaceFlags.FrontAndBack, state.StencilWriteMask);
-        this.Owner.Api.vkCmdSetStencilReference(this.Handle, Vk.VkStencilFaceFlags.Front, state.Front.Reference);
-        this.Owner.Api.vkCmdSetStencilReference(this.Handle, Vk.VkStencilFaceFlags.Back, state.Back.Reference);
+        Owner.Api.vkCmdSetStencilOp(Handle, Vk.VkStencilFaceFlags.Front,
+            (Vk.VkStencilOp)state.Front.Fail, (Vk.VkStencilOp)state.Front.Pass,
+            (Vk.VkStencilOp)state.Front.DepthFail, (Vk.VkCompareOp)state.Front.Compare);
+        Owner.Api.vkCmdSetStencilOp(Handle, Vk.VkStencilFaceFlags.Back,
+            (Vk.VkStencilOp)state.Back.Fail, (Vk.VkStencilOp)state.Back.Pass,
+            (Vk.VkStencilOp)state.Back.DepthFail, (Vk.VkCompareOp)state.Back.Compare);
+        Owner.Api.vkCmdSetStencilCompareMask(Handle, Vk.VkStencilFaceFlags.FrontAndBack, state.StencilReadMask);
+        Owner.Api.vkCmdSetStencilWriteMask(Handle, Vk.VkStencilFaceFlags.FrontAndBack, state.StencilWriteMask);
+        Owner.Api.vkCmdSetStencilReference(Handle, Vk.VkStencilFaceFlags.Front, state.Front.Reference);
+        Owner.Api.vkCmdSetStencilReference(Handle, Vk.VkStencilFaceFlags.Back, state.Back.Reference);
     }
 
-    /// <summary>Begins a render pass with the given attachments.</summary>
-    /// <param name="desc">The resource or operation description.</param>
-    /// <param name="flags">The rendering behavior flags.</param>
+    /// <summary>Begins a dynamic render pass with the given attachments.</summary>
     public override void BeginRenderPass(GPURenderingDesc desc, RenderingFlags flags = RenderingFlags.None)
     {
         Debug.Assert(desc.Colors.Length <= Backend.MaxColorAttachments);
@@ -284,13 +348,14 @@ internal abstract unsafe partial class VulkanCommandBuffer
         VulkanRenderView? stencilView = (VulkanRenderView?)desc.Stencil.RenderView;
         VulkanRenderView? areaView = desc.Colors.Length != 0
             ? (VulkanRenderView?)desc.Colors[0].RenderView
-            : (depthView != null ? depthView : stencilView);
+            : depthView ?? stencilView;
         Debug.Assert(areaView != null, "beginRenderPass requires an attachment to determine the render area");
 
+        Vk.VkRenderingAttachmentInfo* colorAttachments = stackalloc Vk.VkRenderingAttachmentInfo[(int)Backend.MaxColorAttachments];
         for (int index = 0; index < desc.Colors.Length; ++index)
         {
             GPUColorAttachment attachment = desc.Colors[index];
-            VulkanRenderView? view = (VulkanRenderView?)attachment.RenderView;
+            VulkanRenderView view = (VulkanRenderView)attachment.RenderView!;
             Debug.Assert(view != null);
             VulkanRenderView? resolveView = (VulkanRenderView?)attachment.ResolveView;
             if (resolveView != null)
@@ -305,134 +370,91 @@ internal abstract unsafe partial class VulkanCommandBuffer
                     resolveView.Width == areaView.Width && resolveView.Height == areaView.Height, "resolve views match the render area");
                 Debug.Assert(flags == RenderingFlags.None, "color resolve does not support pass continuation");
             }
-        }
-
-        if (this.Owner.DynamicRendering)
-        {
-            Vk.VkRenderingAttachmentInfo* colorAttachments = stackalloc Vk.VkRenderingAttachmentInfo[(int)Backend.MaxColorAttachments];
-            for (int index = 0; index < desc.Colors.Length; ++index)
+            Vk.VkClearColorValue clear = new();
+            clear.float32[0] = attachment.Clear.X;
+            clear.float32[1] = attachment.Clear.Y;
+            clear.float32[2] = attachment.Clear.Z;
+            clear.float32[3] = attachment.Clear.W;
+            colorAttachments[index] = new Vk.VkRenderingAttachmentInfo
             {
-                GPUColorAttachment attachment = desc.Colors[index];
-                VulkanRenderView view = (VulkanRenderView)attachment.RenderView!;
-                VulkanRenderView? resolveView = (VulkanRenderView?)attachment.ResolveView;
-                Vk.VkClearColorValue clear = new();
-                clear.float32[0] = attachment.Clear.X;
-                clear.float32[1] = attachment.Clear.Y;
-                clear.float32[2] = attachment.Clear.Z;
-                clear.float32[3] = attachment.Clear.W;
-                colorAttachments[index] = new Vk.VkRenderingAttachmentInfo
-                {
-                    imageView = view.View,
-                    imageLayout = Vk.VkImageLayout.General,
-                    resolveMode = resolveView != null ? Vk.VkResolveModeFlags.Average : Vk.VkResolveModeFlags.None,
-                    resolveImageView = resolveView != null ? resolveView.View : default,
-                    resolveImageLayout = Vk.VkImageLayout.General,
-                    loadOp = (Vk.VkAttachmentLoadOp)attachment.Load,
-                    storeOp = (Vk.VkAttachmentStoreOp)attachment.Store,
-                    clearValue = new Vk.VkClearValue { color = clear },
-                };
-            }
-
-            Vk.VkRenderingAttachmentInfo depthAttachment = new()
-            {
-                imageView = depthView != null ? depthView.View : default,
+                imageView = view.View,
                 imageLayout = Vk.VkImageLayout.General,
-                loadOp = (Vk.VkAttachmentLoadOp)desc.Depth.Load,
-                storeOp = (Vk.VkAttachmentStoreOp)desc.Depth.Store,
-                clearValue = new Vk.VkClearValue { depthStencil = new Vk.VkClearDepthStencilValue(desc.Depth.Clear, 0) },
+                resolveMode = resolveView != null ? Vk.VkResolveModeFlags.Average : Vk.VkResolveModeFlags.None,
+                resolveImageView = resolveView != null ? resolveView.View : default,
+                resolveImageLayout = Vk.VkImageLayout.General,
+                loadOp = (Vk.VkAttachmentLoadOp)attachment.Load,
+                storeOp = (Vk.VkAttachmentStoreOp)attachment.Store,
+                clearValue = new Vk.VkClearValue { color = clear },
             };
-            Vk.VkRenderingAttachmentInfo stencilAttachment = new()
-            {
-                imageView = stencilView != null ? stencilView.View : default,
-                imageLayout = Vk.VkImageLayout.General,
-                loadOp = (Vk.VkAttachmentLoadOp)desc.Stencil.Load,
-                storeOp = (Vk.VkAttachmentStoreOp)desc.Stencil.Store,
-                clearValue = new Vk.VkClearValue { depthStencil = new Vk.VkClearDepthStencilValue(0, desc.Stencil.Clear) },
-            };
-            Vk.VkRenderingInfo renderingInfo = new()
-            {
-                flags = (Vk.VkRenderingFlags)flags,
-                renderArea = new Vk.VkRect2D(0, 0, areaView.Width, areaView.Height),
-                layerCount = 1,
-                colorAttachmentCount = (uint)desc.Colors.Length,
-                pColorAttachments = colorAttachments,
-                pDepthAttachment = depthView != null ? &depthAttachment : null,
-                pStencilAttachment = stencilView != null ? &stencilAttachment : null,
-            };
-            this.Owner.Dispatch.CmdBeginRendering(this.Handle, &renderingInfo);
-        }
-        else
-        {
-            BeginLegacyRenderPass(this, desc, flags, areaView);
         }
 
-        Viewport viewport = new()
+        Vk.VkRenderingAttachmentInfo depthAttachment = new()
         {
-            Width = areaView.Width,
-            Height = areaView.Height,
+            imageView = depthView != null ? depthView.View : default,
+            imageLayout = Vk.VkImageLayout.General,
+            loadOp = (Vk.VkAttachmentLoadOp)desc.Depth.Load,
+            storeOp = (Vk.VkAttachmentStoreOp)desc.Depth.Store,
+            clearValue = new Vk.VkClearValue { depthStencil = new Vk.VkClearDepthStencilValue(desc.Depth.Clear, 0) },
         };
-        SetViewport(viewport);
-        Scissor scissor = default;
-        scissor.Width = areaView.Width;
-        scissor.Height = areaView.Height;
-        SetScissor(scissor);
+        Vk.VkRenderingAttachmentInfo stencilAttachment = new()
+        {
+            imageView = stencilView != null ? stencilView.View : default,
+            imageLayout = Vk.VkImageLayout.General,
+            loadOp = (Vk.VkAttachmentLoadOp)desc.Stencil.Load,
+            storeOp = (Vk.VkAttachmentStoreOp)desc.Stencil.Store,
+            clearValue = new Vk.VkClearValue { depthStencil = new Vk.VkClearDepthStencilValue(0, desc.Stencil.Clear) },
+        };
+        Vk.VkRenderingInfo renderingInfo = new()
+        {
+            flags = (Vk.VkRenderingFlags)flags,
+            renderArea = new Vk.VkRect2D(0, 0, areaView.Width, areaView.Height),
+            layerCount = 1,
+            colorAttachmentCount = (uint)desc.Colors.Length,
+            pColorAttachments = colorAttachments,
+            pDepthAttachment = depthView != null ? &depthAttachment : null,
+            pStencilAttachment = stencilView != null ? &stencilAttachment : null,
+        };
+        Owner.Api.vkCmdBeginRendering(Handle, &renderingInfo);
+
+        SetViewport(new Viewport { Width = areaView.Width, Height = areaView.Height });
+        SetScissor(new Scissor { Width = areaView.Width, Height = areaView.Height });
         SetDepthStencil(default);
     }
 
     /// <summary>Ends the current render pass.</summary>
     public override void EndRenderPass()
     {
-        if (this.Owner.DynamicRendering)
-            this.Owner.Dispatch.CmdEndRendering(this.Handle);
-        else
-            EndLegacyRenderPass(this);
+        Owner.Api.vkCmdEndRendering(Handle);
     }
 
     /// <summary>Records a non-indexed draw.</summary>
-    /// <param name="root">Root range with a 16-byte-aligned offset, retained until GPU completion; default preserves the binding.</param>
-    /// <param name="vertexCount">Number of vertices per instance.</param>
-    /// <param name="instanceCount">Number of instances.</param>
-    /// <param name="firstVertex">Index of the first vertex.</param>
-    /// <param name="firstInstance">Index of the first instance.</param>
     public override void Draw(GPURange root, uint vertexCount, uint instanceCount = 1, uint firstVertex = 0, uint firstInstance = 0)
     {
-        BindRoot(this, root);
-        this.Owner.Api.vkCmdDraw(this.Handle, vertexCount, instanceCount, firstVertex, firstInstance);
+        BindRoot(root);
+        Owner.Api.vkCmdDraw(Handle, vertexCount, instanceCount, firstVertex, firstInstance);
     }
 
     /// <summary>Records an indexed draw.</summary>
-    /// <param name="root">Root range with a 16-byte-aligned offset, retained until GPU completion; default preserves the binding.</param>
-    /// <param name="indices">GPU index-buffer range.</param>
-    /// <param name="type">Index element type.</param>
-    /// <param name="indexCount">Number of indices per instance.</param>
-    /// <param name="instanceCount">Number of instances.</param>
-    /// <param name="firstIndex">Index of the first index-buffer element.</param>
-    /// <param name="vertexOffset">Offset added to each fetched index.</param>
-    /// <param name="firstInstance">Index of the first instance.</param>
     public override void DrawIndexed(GPURange root, GPURange indices, IndexType type, uint indexCount, uint instanceCount = 1,
-                            uint firstIndex = 0, int vertexOffset = 0, uint firstInstance = 0)
+                                     uint firstIndex = 0, int vertexOffset = 0, uint firstInstance = 0)
     {
-        Debug.Assert(this.Owner != null);
-        BindRoot(this, root);
-        BindIndices(this, indices, type);
-        this.Owner.Api.vkCmdDrawIndexed(this.Handle, indexCount, instanceCount, firstIndex, vertexOffset, firstInstance);
+        Debug.Assert(Owner != null);
+        BindRoot(root);
+        BindIndices(indices, type);
+        Owner.Api.vkCmdDrawIndexed(Handle, indexCount, instanceCount, firstIndex, vertexOffset, firstInstance);
     }
 
     /// <summary>Records draws with arguments read from GPU memory.</summary>
-    /// <param name="root">Root range with a 16-byte-aligned offset, retained until GPU completion; default preserves the binding.</param>
-    /// <param name="arguments">GPU range containing indirect draw arguments.</param>
-    /// <param name="drawCount">Number of draw argument records.</param>
-    /// <param name="stride">Argument stride in bytes; zero selects tightly packed records.</param>
     public override void DrawIndirect(GPURange root, GPURange arguments, uint drawCount = 1, uint stride = 0)
     {
         if (drawCount == 0) return;
-        Debug.Assert(this.Owner != null);
-        BindRoot(this, root);
-        if (!this.Owner.AddressCommands)
+        Debug.Assert(Owner != null);
+        BindRoot(root);
+        if (!Owner.AddressCommands)
         {
             Vk.VkBuffer buffer = ((VulkanGpuHeapOwner)arguments.Buffer!).Backing.Buffer;
-            this.Owner.Api.vkCmdDrawIndirect(this.Handle, buffer, arguments.Offset, drawCount,
-                                                stride == 0 ? (uint)sizeof(Vk.VkDrawIndirectCommand) : stride);
+            Owner.Api.vkCmdDrawIndirect(Handle, buffer, arguments.Offset, drawCount,
+                stride == 0 ? (uint)sizeof(Vk.VkDrawIndirectCommand) : stride);
             return;
         }
         Vk.VkDrawIndirect2InfoKHR info = new()
@@ -443,30 +465,24 @@ internal abstract unsafe partial class VulkanCommandBuffer
                 size = arguments.Size,
                 stride = stride == 0 ? (ulong)sizeof(Vk.VkDrawIndirectCommand) : stride,
             },
-            addressFlags = Backend.AddressFlags,
+            addressFlags = AddressFlags,
             drawCount = drawCount,
         };
-        this.Owner.Api.vkCmdDrawIndirect2KHR(this.Handle, &info);
+        Owner.Api.vkCmdDrawIndirect2KHR(Handle, &info);
     }
 
     /// <summary>Records indexed draws with arguments read from GPU memory.</summary>
-    /// <param name="root">Root range with a 16-byte-aligned offset, retained until GPU completion; default preserves the binding.</param>
-    /// <param name="indices">GPU index-buffer range.</param>
-    /// <param name="type">Index element type.</param>
-    /// <param name="arguments">GPU range containing indirect indexed-draw arguments.</param>
-    /// <param name="drawCount">Number of draw argument records.</param>
-    /// <param name="stride">Argument stride in bytes; zero selects tightly packed records.</param>
     public override void DrawIndexedIndirect(GPURange root, GPURange indices, IndexType type, GPURange arguments, uint drawCount = 1, uint stride = 0)
     {
         if (drawCount == 0) return;
-        Debug.Assert(this.Owner != null);
-        BindRoot(this, root);
-        BindIndices(this, indices, type);
-        if (!this.Owner.AddressCommands)
+        Debug.Assert(Owner != null);
+        BindRoot(root);
+        BindIndices(indices, type);
+        if (!Owner.AddressCommands)
         {
             Vk.VkBuffer buffer = ((VulkanGpuHeapOwner)arguments.Buffer!).Backing.Buffer;
-            this.Owner.Api.vkCmdDrawIndexedIndirect(this.Handle, buffer, arguments.Offset, drawCount,
-                                                       stride == 0 ? (uint)sizeof(Vk.VkDrawIndexedIndirectCommand) : stride);
+            Owner.Api.vkCmdDrawIndexedIndirect(Handle, buffer, arguments.Offset, drawCount,
+                stride == 0 ? (uint)sizeof(Vk.VkDrawIndexedIndirectCommand) : stride);
             return;
         }
         Vk.VkDrawIndirect2InfoKHR info = new()
@@ -477,32 +493,63 @@ internal abstract unsafe partial class VulkanCommandBuffer
                 size = arguments.Size,
                 stride = stride == 0 ? (ulong)sizeof(Vk.VkDrawIndexedIndirectCommand) : stride,
             },
-            addressFlags = Backend.AddressFlags,
+            addressFlags = AddressFlags,
             drawCount = drawCount,
         };
-        this.Owner.Api.vkCmdDrawIndexedIndirect2KHR(this.Handle, &info);
+        Owner.Api.vkCmdDrawIndexedIndirect2KHR(Handle, &info);
+    }
+
+    /// <summary>Records a task/mesh-shading draw.</summary>
+    public override void DrawMeshlets(GPURange root, Extent3D groupCount)
+    {
+        Debug.Assert(Owner != null);
+        BindRoot(root);
+        Owner.Api.vkCmdDrawMeshTasksEXT(Handle, groupCount.X, groupCount.Y, groupCount.Z);
+    }
+
+    /// <summary>Records indirect mesh-shading draws; requires <see cref="DeviceCaps.IndirectMeshDraw"/>.</summary>
+    public override void DrawMeshletsIndirect(GPURange root, GPURange arguments, uint drawCount = 1, uint stride = 0)
+    {
+        Debug.Assert(Owner != null);
+        Debug.Assert(Owner.Capabilities.IndirectMeshDraw);
+        BindRoot(root);
+        if (!Owner.AddressCommands)
+        {
+            Vk.VkBuffer buffer = ((VulkanGpuHeapOwner)arguments.Buffer!).Backing.Buffer;
+            Owner.Api.vkCmdDrawMeshTasksIndirectEXT(Handle, buffer, arguments.Offset, drawCount,
+                stride == 0 ? (uint)sizeof(Vk.VkDrawMeshTasksIndirectCommandEXT) : stride);
+            return;
+        }
+        Vk.VkDrawIndirect2InfoKHR info = new()
+        {
+            addressRange = new()
+            {
+                address = ((VulkanGpuHeapOwner)arguments.Buffer!).Backing.Address + arguments.Offset,
+                size = arguments.Size,
+                stride = stride == 0 ? (ulong)sizeof(Vk.VkDrawMeshTasksIndirectCommandEXT) : stride,
+            },
+            addressFlags = AddressFlags,
+            drawCount = drawCount,
+        };
+        Owner.Api.vkCmdDrawMeshTasksIndirect2EXT(Handle, &info);
     }
 
     /// <summary>Records a compute dispatch.</summary>
-    /// <param name="root">Root range with a 16-byte-aligned offset, retained until GPU completion; default preserves the binding.</param>
-    /// <param name="groupCount">Number of workgroups in each dimension.</param>
     public override void Dispatch(GPURange root, Extent3D groupCount)
     {
-        BindRoot(this, root);
-        this.Owner.Api.vkCmdDispatch(this.Handle, groupCount.X, groupCount.Y, groupCount.Z);
+        BindRoot(root);
+        Owner.Api.vkCmdDispatch(Handle, groupCount.X, groupCount.Y, groupCount.Z);
     }
 
     /// <summary>Records a compute dispatch with arguments read from GPU memory.</summary>
-    /// <param name="root">Root range with a 16-byte-aligned offset, retained until GPU completion; default preserves the binding.</param>
-    /// <param name="arguments">GPU range containing three 32-bit workgroup counts.</param>
     public override void DispatchIndirect(GPURange root, GPURange arguments)
     {
-        Debug.Assert(this.Owner != null);
-        BindRoot(this, root);
-        if (!this.Owner.AddressCommands)
+        Debug.Assert(Owner != null);
+        BindRoot(root);
+        if (!Owner.AddressCommands)
         {
             Vk.VkBuffer buffer = ((VulkanGpuHeapOwner)arguments.Buffer!).Backing.Buffer;
-            this.Owner.Api.vkCmdDispatchIndirect(this.Handle, buffer, arguments.Offset);
+            Owner.Api.vkCmdDispatchIndirect(Handle, buffer, arguments.Offset);
             return;
         }
         Vk.VkDispatchIndirect2InfoKHR info = new()
@@ -512,18 +559,16 @@ internal abstract unsafe partial class VulkanCommandBuffer
                 address = ((VulkanGpuHeapOwner)arguments.Buffer!).Backing.Address + arguments.Offset,
                 size = arguments.Size,
             },
-            addressFlags = Backend.AddressFlags,
+            addressFlags = AddressFlags,
         };
-        this.Owner.Api.vkCmdDispatchIndirect2KHR(this.Handle, &info);
+        Owner.Api.vkCmdDispatchIndirect2KHR(Handle, &info);
     }
 
     /// <summary>Records a linear GPU-memory copy.</summary>
-    /// <param name="source">The source resource or memory range.</param>
-    /// <param name="destination">The destination resource or memory range.</param>
     public override void CopyMemory(GPURange source, GPURange destination)
     {
-        Debug.Assert(this.Owner != null);
-        if (!this.Owner.AddressCommands)
+        Debug.Assert(Owner != null);
+        if (!Owner.AddressCommands)
         {
             Vk.VkBufferCopy2 region = new()
             {
@@ -538,7 +583,7 @@ internal abstract unsafe partial class VulkanCommandBuffer
                 regionCount = 1,
                 pRegions = &region,
             };
-            this.Owner.Dispatch.CmdCopyBuffer2(this.Handle, &info);
+            Owner.Api.vkCmdCopyBuffer2(Handle, &info);
             return;
         }
         Vk.VkDeviceMemoryCopyKHR memoryRegion = new()
@@ -548,32 +593,29 @@ internal abstract unsafe partial class VulkanCommandBuffer
                 address = ((VulkanGpuHeapOwner)source.Buffer!).Backing.Address + source.Offset,
                 size = source.Size,
             },
-            srcFlags = Backend.AddressFlags,
+            srcFlags = AddressFlags,
             dstRange = new()
             {
                 address = ((VulkanGpuHeapOwner)destination.Buffer!).Backing.Address + destination.Offset,
                 size = destination.Size,
             },
-            dstFlags = Backend.AddressFlags,
+            dstFlags = AddressFlags,
         };
         Vk.VkCopyDeviceMemoryInfoKHR memoryInfo = new()
         {
             regionCount = 1,
             pRegions = &memoryRegion,
         };
-        this.Owner.Api.vkCmdCopyMemoryKHR(this.Handle, &memoryInfo);
+        Owner.Api.vkCmdCopyMemoryKHR(Handle, &memoryInfo);
     }
 
     /// <summary>Records an upload into a texture region.</summary>
-    /// <param name="source">The source resource or memory range.</param>
-    /// <param name="destination">The destination resource or memory range.</param>
-    /// <param name="copy">The texture region and memory pitches.</param>
     public override void CopyMemoryToTexture(GPURange source, GPUTexture destination, TextureCopyDesc copy = default)
     {
         VulkanTexture vulkanDestination = (VulkanTexture)destination;
-        Debug.Assert(this.Owner == vulkanDestination.Owner && (vulkanDestination.Swapchain == null || this.QueueIndex == 0));
+        Debug.Assert(Owner == vulkanDestination.Owner && (vulkanDestination.Swapchain == null || QueueIndex == 0));
         Vk.VkDeviceMemoryImageCopyKHR region = MakeTextureCopyRegion(vulkanDestination, copy, source);
-        if (!this.Owner.AddressCommands)
+        if (!Owner.AddressCommands)
         {
             Vk.VkBufferImageCopy2 bufferRegion = BufferTextureCopyRegion(in region, source.Offset);
             Vk.VkCopyBufferToImageInfo2 info = new()
@@ -584,7 +626,7 @@ internal abstract unsafe partial class VulkanCommandBuffer
                 regionCount = 1,
                 pRegions = &bufferRegion,
             };
-            this.Owner.Dispatch.CmdCopyBufferToImage2(this.Handle, &info);
+            Owner.Api.vkCmdCopyBufferToImage2(Handle, &info);
             return;
         }
         Vk.VkCopyDeviceMemoryImageInfoKHR deviceMemoryInfo = new()
@@ -593,19 +635,16 @@ internal abstract unsafe partial class VulkanCommandBuffer
             regionCount = 1,
             pRegions = &region,
         };
-        this.Owner.Api.vkCmdCopyMemoryToImageKHR(this.Handle, &deviceMemoryInfo);
+        Owner.Api.vkCmdCopyMemoryToImageKHR(Handle, &deviceMemoryInfo);
     }
 
     /// <summary>Records a readback from a texture region.</summary>
-    /// <param name="source">The source resource or memory range.</param>
-    /// <param name="destination">The destination resource or memory range.</param>
-    /// <param name="copy">The texture region and memory pitches.</param>
     public override void CopyTextureToMemory(GPUTexture source, GPURange destination, TextureCopyDesc copy = default)
     {
         VulkanTexture vulkanSource = (VulkanTexture)source;
-        Debug.Assert(this.Owner == vulkanSource.Owner && (vulkanSource.Swapchain == null || this.QueueIndex == 0));
+        Debug.Assert(Owner == vulkanSource.Owner && (vulkanSource.Swapchain == null || QueueIndex == 0));
         Vk.VkDeviceMemoryImageCopyKHR region = MakeTextureCopyRegion(vulkanSource, copy, destination);
-        if (!this.Owner.AddressCommands)
+        if (!Owner.AddressCommands)
         {
             Vk.VkBufferImageCopy2 bufferRegion = BufferTextureCopyRegion(in region, destination.Offset);
             Vk.VkCopyImageToBufferInfo2 info = new()
@@ -616,7 +655,7 @@ internal abstract unsafe partial class VulkanCommandBuffer
                 regionCount = 1,
                 pRegions = &bufferRegion,
             };
-            this.Owner.Dispatch.CmdCopyImageToBuffer2(this.Handle, &info);
+            Owner.Api.vkCmdCopyImageToBuffer2(Handle, &info);
             return;
         }
         Vk.VkCopyDeviceMemoryImageInfoKHR deviceMemoryInfo = new()
@@ -625,19 +664,16 @@ internal abstract unsafe partial class VulkanCommandBuffer
             regionCount = 1,
             pRegions = &region,
         };
-        this.Owner.Api.vkCmdCopyImageToMemoryKHR(this.Handle, &deviceMemoryInfo);
+        Owner.Api.vkCmdCopyImageToMemoryKHR(Handle, &deviceMemoryInfo);
     }
 
-    /// <summary>Records a non-overlapping texture copy outside render passes; formats, texture types and selected mip extents must match.</summary>
-    /// <param name="source">The initialized transfer-source texture; combined depth/stencil formats are not supported.</param>
-    /// <param name="destination">The initialized transfer-destination texture.</param>
-    /// <param name="copy">The source and destination regions; synchronization remains explicit.</param>
+    /// <summary>Records a non-overlapping texture copy outside render passes.</summary>
     public override void CopyTexture(GPUTexture source, GPUTexture destination, TextureRegionCopyDesc copy = default)
     {
         VulkanTexture vulkanSource = (VulkanTexture)source;
         VulkanTexture vulkanDestination = (VulkanTexture)destination;
-        Debug.Assert(vulkanSource.Owner == this.Owner && vulkanDestination.Owner == this.Owner);
-        Debug.Assert((vulkanSource.Swapchain == null && vulkanDestination.Swapchain == null) || this.QueueIndex == 0);
+        Debug.Assert(vulkanSource.Owner == Owner && vulkanDestination.Owner == Owner);
+        Debug.Assert((vulkanSource.Swapchain == null && vulkanDestination.Swapchain == null) || QueueIndex == 0);
         Debug.Assert(vulkanSource.Format == vulkanDestination.Format && vulkanSource.Type == vulkanDestination.Type);
         Extent3D mipExtent = new()
         {
@@ -685,16 +721,96 @@ internal abstract unsafe partial class VulkanCommandBuffer
             regionCount = 1,
             pRegions = &region,
         };
-        this.Owner.Dispatch.CmdCopyImage2(this.Handle, &info);
+        Owner.Api.vkCmdCopyImage2(Handle, &info);
     }
 
     /// <summary>Inserts an execution and memory dependency between two command scopes.</summary>
-    /// <param name="before">The source pipeline stages.</param>
-    /// <param name="beforeAccess">The source memory accesses.</param>
-    /// <param name="after">The destination pipeline stages.</param>
-    /// <param name="afterAccess">The destination memory accesses.</param>
     public override void Barrier(Stage before, Access beforeAccess, Stage after, Access afterAccess)
     {
-        RecordBarrier(this.Owner, this.Handle, before, beforeAccess, after, afterAccess);
+        bool inlineRayQuery = Owner.Capabilities.InlineRayQuery;
+        Vk.VkMemoryBarrier2 memoryBarrier = new()
+        {
+            srcStageMask = ToVkStage(before, inlineRayQuery),
+            srcAccessMask = ToVkAccess(beforeAccess, inlineRayQuery),
+            dstStageMask = ToVkStage(after, inlineRayQuery),
+            dstAccessMask = ToVkAccess(afterAccess, inlineRayQuery),
+        };
+        Vk.VkDependencyInfo dependency = new()
+        {
+            memoryBarrierCount = 1,
+            pMemoryBarriers = &memoryBarrier,
+        };
+        Owner.Api.vkCmdPipelineBarrier2(Handle, &dependency);
+    }
+
+    /// <summary>Records a timestamp that is written to the first span element once the stage completes.</summary>
+    public override void WriteTimestamp(Span<ulong> destination, Stage stage = Stage.AllCommands)
+    {
+        Debug.Assert(Owner != null);
+        if (TimestampPool.IsNull) return;
+        Debug.Assert(TimestampCount < Owner.TimestampQueryCount);
+        Debug.Assert(!destination.IsEmpty);
+        TimestampDestinations![TimestampCount] = (ulong*)Unsafe.AsPointer(ref MemoryMarshal.GetReference(destination));
+        Owner.Api.vkCmdWriteTimestamp2(Handle, ToVkStage(stage), TimestampPool, TimestampCount++);
+    }
+
+    /// <summary>Initializes a newly placed texture for rendering use.</summary>
+    public override void InitializeTexture(GPUTexture texture)
+    {
+        VulkanTexture vulkanTexture = (VulkanTexture)texture;
+        Debug.Assert(vulkanTexture != null && Owner == vulkanTexture.Owner && vulkanTexture.Swapchain == null);
+        Vk.VkImageMemoryBarrier2 imageBarrier = new()
+        {
+            srcStageMask = Vk.VkPipelineStageFlags2.AllCommands,
+            dstStageMask = Vk.VkPipelineStageFlags2.AllCommands,
+            dstAccessMask = Vk.VkAccessFlags2.MemoryRead | Vk.VkAccessFlags2.MemoryWrite,
+            oldLayout = Vk.VkImageLayout.Undefined,
+            newLayout = Vk.VkImageLayout.General,
+            srcQueueFamilyIndex = Backend.VkQueueFamilyIgnored,
+            dstQueueFamilyIndex = Backend.VkQueueFamilyIgnored,
+            image = vulkanTexture.Image,
+            subresourceRange = new Vk.VkImageSubresourceRange
+            {
+                aspectMask = Backend.ImageAspects(vulkanTexture.Format),
+                levelCount = Backend.VkRemainingMipLevels,
+                layerCount = Backend.VkRemainingArrayLayers,
+            },
+        };
+        RecordImageBarriers(Owner, Handle, new ReadOnlySpan<Vk.VkImageMemoryBarrier2>(in imageBarrier));
+    }
+
+    /// <summary>Opens a named debug group nesting all commands until the matching end.</summary>
+    public override void BeginDebugGroup(ReadOnlySpan<char> name)
+    {
+        if (!Owner.DebugMarkers) return;
+        int capacity = System.Text.Encoding.UTF8.GetMaxByteCount(name.Length) + 1;
+        byte* utf8 = stackalloc byte[capacity];
+        utf8[System.Text.Encoding.UTF8.GetBytes(name, new Span<byte>(utf8, capacity - 1))] = 0;
+        Vk.VkDebugUtilsLabelEXT info = new() { pLabelName = utf8 };
+        Owner.InstanceApi.vkCmdBeginDebugUtilsLabelEXT(Handle, &info);
+    }
+
+    /// <summary>Closes the innermost open debug group.</summary>
+    public override void EndDebugGroup()
+    {
+        if (!Owner.DebugMarkers) return;
+        Owner.InstanceApi.vkCmdEndDebugUtilsLabelEXT(Handle);
+    }
+
+    /// <summary>Inserts a standalone debug marker at the current position.</summary>
+    public override void InsertDebugMarker(ReadOnlySpan<char> name)
+    {
+        if (!Owner.DebugMarkers) return;
+        int capacity = System.Text.Encoding.UTF8.GetMaxByteCount(name.Length) + 1;
+        byte* utf8 = stackalloc byte[capacity];
+        utf8[System.Text.Encoding.UTF8.GetBytes(name, new Span<byte>(utf8, capacity - 1))] = 0;
+        Vk.VkDebugUtilsLabelEXT info = new() { pLabelName = utf8 };
+        Owner.InstanceApi.vkCmdInsertDebugUtilsLabelEXT(Handle, &info);
+    }
+
+    /// <summary>Finishes recording for submission through GPUDevice.Submit or GPUDevice.SubmitAndPresent.</summary>
+    public override void EndCommands()
+    {
+        Backend.RequireVk(Owner.Api.vkEndCommandBuffer(Handle), "vkEndCommandBuffer");
     }
 }

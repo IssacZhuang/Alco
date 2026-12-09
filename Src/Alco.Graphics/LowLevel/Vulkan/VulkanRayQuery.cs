@@ -12,9 +12,9 @@ internal static unsafe partial class VulkanBackend
         Vk.VkBufferUsageFlags.AccelerationStructureStorageKHR | Vk.VkBufferUsageFlags.ShaderDeviceAddress;
 
     private const Vk.VkBufferUsageFlags RayQueryBuildInputBufferUsage =
-        Backend.UniversalBufferUsage | Vk.VkBufferUsageFlags.AccelerationStructureBuildInputReadOnlyKHR;
+        UniversalBufferUsage | Vk.VkBufferUsageFlags.AccelerationStructureBuildInputReadOnlyKHR;
 
-    internal static bool HasRayQueryEntryPoints(VulkanDeviceBase device)
+    internal static bool HasRayQueryEntryPoints(VulkanDevice device)
     {
         Vk.VkDeviceApi api = device.Api;
         return api.vkResetQueryPool_ptr != default &&
@@ -28,10 +28,10 @@ internal static unsafe partial class VulkanBackend
             api.vkCmdCopyAccelerationStructureKHR_ptr != default;
     }
 
-    internal static bool SupportsRayQueryHeapMemory(VulkanDeviceBase device)
+    internal static bool SupportsRayQueryHeapMemory(VulkanDevice device)
     {
         Vk.VkMemoryRequirements inputReqs = BufferMemoryRequirements(device, RayQueryBuildInputBufferUsage);
-        if (!device.FindMemoryType(inputReqs.memoryTypeBits, Backend.CpuVisibleMemoryProperties, 0, inputReqs.size, out _) ||
+        if (!device.FindMemoryType(inputReqs.memoryTypeBits, CpuVisibleMemoryProperties, 0, inputReqs.size, out _) ||
             !device.FindMemoryType(inputReqs.memoryTypeBits, Vk.VkMemoryPropertyFlags.DeviceLocal, 0, inputReqs.size, out _,
                 Vk.VkMemoryPropertyFlags.HostVisible))
         {
@@ -68,7 +68,7 @@ internal sealed unsafe partial class VulkanDevice
     private readonly Lock RayQueryStorageLock = new();
     private GPUHeapPool? RayQueryStoragePool;
 
-    internal override void DestroyRayQuery()
+    internal void DestroyRayQuery()
     {
         lock (RayQueryStorageLock)
         {
@@ -308,7 +308,7 @@ internal sealed unsafe partial class VulkanDevice
     internal uint GetMinScratchAlignment() => Math.Max(RayQueryProperties.minAccelerationStructureScratchOffsetAlignment, 16u);
 }
 
-internal sealed unsafe partial class VulkanHeapCommandBuffer
+internal sealed unsafe partial class VulkanCommandBuffer
 {
     private const uint CompactedSizePoolCapacity = 64;
 
@@ -316,7 +316,7 @@ internal sealed unsafe partial class VulkanHeapCommandBuffer
     private List<Vk.VkQueryPool>? CompactedSizePools;
     private uint CompactedSizeCursor;
 
-    internal override void ResetRayQuery()
+    internal void ResetRayQuery()
     {
         InstanceStaging.Reset();
         if (CompactedSizePools != null && CompactedSizeCursor != 0)
@@ -332,7 +332,7 @@ internal sealed unsafe partial class VulkanHeapCommandBuffer
         }
     }
 
-    internal override void DestroyRayQuery()
+    internal void DestroyRayQuery()
     {
         InstanceStaging.Destroy();
         if (CompactedSizePools != null)
@@ -371,7 +371,6 @@ internal sealed unsafe partial class VulkanHeapCommandBuffer
         Debug.Assert(dst != null && dst.Owner == Owner);
         Debug.Assert(src == null || src.Owner == Owner);
 
-        VulkanDevice heapDevice = (VulkanDevice)Owner;
         Vk.VkBuildAccelerationStructureFlagsKHR nativeFlags =
             VulkanDevice.MapBuildFlags(flags, Vk.VkBuildAccelerationStructureFlagsKHR.PreferFastTrace, Owner.Capabilities);
 
@@ -389,14 +388,14 @@ internal sealed unsafe partial class VulkanHeapCommandBuffer
         fixed (uint* counts = countsSpan)
         fixed (Vk.VkAccelerationStructureBuildRangeInfoKHR* ranges = rangesSpan)
         {
-            heapDevice.FillTriangleBuildInputs(geometries, nativeGeometries, counts);
+            Owner.FillTriangleBuildInputs(geometries, nativeGeometries, counts);
             for (int i = 0; i < geometries.Length; ++i)
                 ranges[i] = new Vk.VkAccelerationStructureBuildRangeInfoKHR { primitiveCount = counts[i] };
 
             VulkanGpuHeapOwner scratchOwner = (VulkanGpuHeapOwner)scratch.Buffer!;
             Debug.Assert(scratchOwner != null && scratchOwner.Device == Owner);
             ulong scratchAddress = scratchOwner.Backing.Address + scratch.Offset;
-            Debug.Assert(scratchAddress % heapDevice.GetMinScratchAlignment() == 0,
+            Debug.Assert(scratchAddress % Owner.GetMinScratchAlignment() == 0,
                 "Scratch address violates minAccelerationStructureScratchOffsetAlignment.");
 
             Vk.VkAccelerationStructureBuildGeometryInfoKHR buildInfo = new()
@@ -462,11 +461,10 @@ internal sealed unsafe partial class VulkanHeapCommandBuffer
             },
         };
 
-        VulkanDevice heapDevice = (VulkanDevice)Owner;
         VulkanGpuHeapOwner scratchOwner = (VulkanGpuHeapOwner)scratch.Buffer!;
         Debug.Assert(scratchOwner != null && scratchOwner.Device == Owner);
         ulong scratchAddress = scratchOwner.Backing.Address + scratch.Offset;
-        Debug.Assert(scratchAddress % heapDevice.GetMinScratchAlignment() == 0,
+        Debug.Assert(scratchAddress % Owner.GetMinScratchAlignment() == 0,
             "Scratch address violates minAccelerationStructureScratchOffsetAlignment.");
 
         Vk.VkAccelerationStructureBuildGeometryInfoKHR buildInfo = new()
@@ -485,7 +483,7 @@ internal sealed unsafe partial class VulkanHeapCommandBuffer
         Owner.Api.vkCmdBuildAccelerationStructuresKHR(Handle, 1, &buildInfo, &rangePtr);
     }
 
-    private static Vk.VkAccelerationStructureKHR NativeAsHandle(GPUAccelerationStructure structure, VulkanDeviceBase owner)
+    private static Vk.VkAccelerationStructureKHR NativeAsHandle(GPUAccelerationStructure structure, VulkanDevice owner)
     {
         if (structure is VulkanBlas blas)
         {
@@ -537,7 +535,7 @@ internal sealed unsafe partial class VulkanHeapCommandBuffer
             dstStageMask = Vk.VkPipelineStageFlags2.Copy,
         };
         Vk.VkDependencyInfo dep = new() { memoryBarrierCount = 1, pMemoryBarriers = &queryBarrier };
-        Owner.Dispatch.CmdPipelineBarrier2(Handle, &dep);
+        Owner.Api.vkCmdPipelineBarrier2(Handle, &dep);
 
         Owner.Api.vkCmdCopyQueryPoolResults(Handle, pool, queryIndex, 1, dstOwner.Backing.Buffer, destination.Offset,
             sizeof(ulong), Vk.VkQueryResultFlags.Bit64 | Vk.VkQueryResultFlags.Wait);

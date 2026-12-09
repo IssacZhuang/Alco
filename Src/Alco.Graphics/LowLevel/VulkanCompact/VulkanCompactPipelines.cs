@@ -1,10 +1,8 @@
-﻿// Vulkan 1.2 pipelines using shader modules and a shared descriptor-set layout.
+﻿// Vulkan 1.2 pipelines using shader modules, a shared descriptor-set layout, and optional legacy render-pass fallback.
 
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Vk = Vulkan;
-using static global::Alco.Graphics.LowLevel.VulkanBackend;
-
-using Alco.Graphics;
 
 namespace Alco.Graphics.LowLevel;
 
@@ -22,8 +20,8 @@ internal sealed unsafe partial class VulkanCompactDevice
         {
             bool hasPixel = !desc.Pixel.Code.IsEmpty;
             if (hasPixel) stages[1] = CreateStage(desc.Pixel, Vk.VkShaderStageFlags.Fragment);
-            return CreateRasterPso(this, stages, hasPixel ? 2u : 1u, null, desc.ColorTargets, desc.DepthFormat,
-                desc.StencilFormat, desc.Rasterization, desc.Topology, false, desc.SampleCount);
+            return CreateRasterPso(stages, hasPixel ? 2u : 1u, desc.ColorTargets, desc.DepthFormat,
+                desc.StencilFormat, desc.Rasterization, desc.Topology, desc.SampleCount);
         }
         finally
         {
@@ -54,7 +52,7 @@ internal sealed unsafe partial class VulkanCompactDevice
         {
             Backend.CheckVk(Api.vkCreateComputePipelines(PipelineCache, 1, &info, null, &pipeline), "vkCreateComputePipelines");
             if (!PipelineCache.IsNull) Volatile.Write(ref PipelineCacheDirty, true);
-            VulkanPso result = new() { Owner = this, Pipeline = pipeline, BindPoint = Vk.VkPipelineBindPoint.Compute };
+            VulkanCompactPso result = new() { Owner = this, Pipeline = pipeline, BindPoint = Vk.VkPipelineBindPoint.Compute };
             pipeline = default;
             return result;
         }
@@ -65,9 +63,139 @@ internal sealed unsafe partial class VulkanCompactDevice
         }
     }
 
+    private VulkanCompactPso CreateRasterPso(Vk.VkPipelineShaderStageCreateInfo* stages, uint stageCount,
+        ReadOnlySpan<ColorTargetDesc> colorTargets, Format depthFormat, Format stencilFormat,
+        RasterizationState rasterizationState, PrimitiveTopology topology, uint sampleCount)
+    {
+        Backend.RequireRasterSamples(sampleCount, colorTargets, depthFormat, stencilFormat);
+        Debug.Assert(colorTargets.Length <= Backend.MaxColorAttachments);
+
+        Vk.VkPipelineVertexInputStateCreateInfo vertexInput = new();
+        Vk.VkPipelineInputAssemblyStateCreateInfo inputAssembly = new()
+        {
+            topology = Backend.ToVk(topology),
+            primitiveRestartEnable = topology is PrimitiveTopology.LineStrip or PrimitiveTopology.TriangleStrip,
+        };
+        Vk.VkPipelineViewportStateCreateInfo viewportState = new();
+        Vk.VkPipelineRasterizationStateCreateInfo rasterization = new()
+        {
+            polygonMode = rasterizationState.Fill == FillMode.Wireframe ? Vk.VkPolygonMode.Line : Vk.VkPolygonMode.Fill,
+            cullMode = rasterizationState.Cull switch
+            {
+                CullMode.Clockwise => Vk.VkCullModeFlags.Back,
+                CullMode.CounterClockwise => Vk.VkCullModeFlags.Front,
+                _ => Vk.VkCullModeFlags.None,
+            },
+            frontFace = Vk.VkFrontFace.CounterClockwise,
+            depthBiasEnable = rasterizationState.DepthBiasConstant != 0.0f ||
+                              rasterizationState.DepthBiasClamp != 0.0f ||
+                              rasterizationState.DepthBiasSlope != 0.0f,
+            depthBiasConstantFactor = rasterizationState.DepthBiasConstant,
+            depthBiasClamp = rasterizationState.DepthBiasClamp,
+            depthBiasSlopeFactor = rasterizationState.DepthBiasSlope,
+            lineWidth = 1.0f,
+        };
+        Vk.VkPipelineMultisampleStateCreateInfo multisample = new()
+        {
+            rasterizationSamples = (Vk.VkSampleCountFlags)sampleCount,
+        };
+        Vk.VkPipelineDepthStencilStateCreateInfo depthStencil = new();
+        Vk.VkPipelineColorBlendAttachmentState* colorAttachments = stackalloc Vk.VkPipelineColorBlendAttachmentState[(int)Backend.MaxColorAttachments];
+        for (int index = 0; index < colorTargets.Length; ++index)
+        {
+            ColorTargetDesc target = colorTargets[index];
+            colorAttachments[index] = new Vk.VkPipelineColorBlendAttachmentState
+            {
+                blendEnable = target.Blend.Enabled,
+                srcColorBlendFactor = Backend.ToVk(target.Blend.Color.Source),
+                dstColorBlendFactor = Backend.ToVk(target.Blend.Color.Destination),
+                colorBlendOp = (Vk.VkBlendOp)target.Blend.Color.Operation,
+                srcAlphaBlendFactor = Backend.ToVk(target.Blend.Alpha.Source),
+                dstAlphaBlendFactor = Backend.ToVk(target.Blend.Alpha.Destination),
+                alphaBlendOp = (Vk.VkBlendOp)target.Blend.Alpha.Operation,
+                colorWriteMask = (Vk.VkColorComponentFlags)target.WriteMask,
+            };
+        }
+        Vk.VkPipelineColorBlendStateCreateInfo colorBlend = new()
+        {
+            attachmentCount = (uint)colorTargets.Length,
+            pAttachments = colorTargets.Length != 0 ? colorAttachments : null,
+        };
+        Vk.VkDynamicState* dynamicStates = stackalloc Vk.VkDynamicState[10]
+        {
+            Vk.VkDynamicState.ViewportWithCount,
+            Vk.VkDynamicState.ScissorWithCount,
+            Vk.VkDynamicState.DepthTestEnable,
+            Vk.VkDynamicState.DepthWriteEnable,
+            Vk.VkDynamicState.DepthCompareOp,
+            Vk.VkDynamicState.StencilTestEnable,
+            Vk.VkDynamicState.StencilOp,
+            Vk.VkDynamicState.StencilCompareMask,
+            Vk.VkDynamicState.StencilWriteMask,
+            Vk.VkDynamicState.StencilReference,
+        };
+        Vk.VkPipelineDynamicStateCreateInfo dynamicState = new()
+        {
+            dynamicStateCount = 10,
+            pDynamicStates = dynamicStates,
+        };
+        Vk.VkFormat* colorFormats = stackalloc Vk.VkFormat[(int)Backend.MaxColorAttachments];
+        for (int index = 0; index < colorTargets.Length; ++index)
+            colorFormats[index] = Backend.ToVk(colorTargets[index].Format);
+        Vk.VkPipelineRenderingCreateInfo renderingInfo = new()
+        {
+            colorAttachmentCount = (uint)colorTargets.Length,
+            pColorAttachmentFormats = colorTargets.Length != 0 ? colorFormats : null,
+            depthAttachmentFormat = Backend.ToVk(depthFormat),
+            stencilAttachmentFormat = Backend.ToVk(stencilFormat),
+        };
+        Vk.VkRenderPass legacyRenderPass = default;
+        if (!DynamicRendering)
+        {
+            VulkanCompactRenderPassKey passKey = VulkanCompactRenderPassKey.ForPipeline(colorTargets, depthFormat, stencilFormat, sampleCount);
+            legacyRenderPass = RenderPassCache!.GetOrCreate(in passKey);
+        }
+        Vk.VkGraphicsPipelineCreateInfo psoInfo = new()
+        {
+            pNext = DynamicRendering ? &renderingInfo : null,
+            stageCount = stageCount,
+            pStages = stages,
+            pVertexInputState = &vertexInput,
+            pInputAssemblyState = &inputAssembly,
+            pViewportState = &viewportState,
+            pRasterizationState = &rasterization,
+            pMultisampleState = &multisample,
+            pDepthStencilState = &depthStencil,
+            pColorBlendState = &colorBlend,
+            pDynamicState = &dynamicState,
+            layout = ShaderLayout,
+            renderPass = legacyRenderPass,
+            subpass = 0,
+            basePipelineIndex = -1,
+        };
+        VulkanCompactPso result = new()
+        {
+            Owner = this,
+            BindPoint = Vk.VkPipelineBindPoint.Graphics,
+        };
+        Vk.VkPipeline pipeline = default;
+        try
+        {
+            Backend.CheckVk(Api.vkCreateGraphicsPipelines(PipelineCache, 1, &psoInfo, null, &pipeline), "vkCreateGraphicsPipelines");
+            if (!PipelineCache.IsNull) Volatile.Write(ref PipelineCacheDirty, true);
+            result.Pipeline = pipeline;
+            pipeline = default;
+            return result;
+        }
+        finally
+        {
+            if (!pipeline.IsNull) Api.vkDestroyPipeline(pipeline, null);
+        }
+    }
+
     private Vk.VkPipelineShaderStageCreateInfo CreateStage(ShaderStage stage, Vk.VkShaderStageFlags kind)
     {
-        AssertSpirv(stage.Code);
+        Backend.AssertSpirv(stage.Code);
         fixed (byte* code = stage.Code)
         {
             uint* words = (uint*)code;

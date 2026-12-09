@@ -16,8 +16,8 @@ internal static unsafe class VulkanPipelineCacheTests
     private const string LegacyName = "vulkan-v1-00ab-00cd-0012abcd.bin";
     private const BindingFlags InstanceMembers = BindingFlags.Instance | BindingFlags.NonPublic;
     private static readonly Type DeviceType = typeof(GPUDevice).Assembly.GetType("Alco.Graphics.LowLevel.VulkanDevice", true)!;
-    private static readonly MethodInfo Initialize = DeviceType.BaseType!.GetMethod("InitializePipelineCache", InstanceMembers)!;
-    private static readonly MethodInfo Destroy = DeviceType.BaseType!.GetMethod("DestroyPipelineCache", InstanceMembers)!;
+    private static readonly MethodInfo Initialize = DeviceType.GetMethod("InitializePipelineCache", InstanceMembers)!;
+    private static readonly MethodInfo Destroy = DeviceType.GetMethod("DestroyPipelineCache", InstanceMembers)!;
     private static readonly byte[] Payload = CreatePayload();
     private static readonly byte[] Captured = new byte[256];
     private static byte[] NativeData = Payload;

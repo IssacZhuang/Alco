@@ -9,7 +9,7 @@ using Alco.Graphics;
 
 namespace Alco.Graphics.LowLevel;
 
-internal abstract unsafe partial class VulkanDeviceBase
+internal sealed unsafe partial class VulkanDevice
 {
     private const int PipelineCacheHeaderSize = 16 + SHA256.HashSizeInBytes;
     private string? PipelineCachePath;
