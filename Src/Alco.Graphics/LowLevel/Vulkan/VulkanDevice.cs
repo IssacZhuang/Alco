@@ -160,7 +160,6 @@ internal sealed class VulkanFeatureSupport
     public bool Synchronization2;
     public bool DynamicRendering;
     public bool Maintenance4;
-    public bool StorageImageArrayNonUniformIndexing;
     public bool Maintenance5;
     public bool DescriptorHeap;
     public bool DeviceAddressCommands;
@@ -667,7 +666,6 @@ internal static unsafe partial class VulkanBackend
             Synchronization2 = vulkan13.synchronization2,
             DynamicRendering = vulkan13.dynamicRendering,
             Maintenance4 = vulkan13.maintenance4,
-            StorageImageArrayNonUniformIndexing = vulkan12.shaderStorageImageArrayNonUniformIndexing,
             Maintenance5 = vulkan14.maintenance5,
             DescriptorHeap = descriptorHeap.descriptorHeap,
             DeviceAddressCommands = addressCommands.deviceAddressCommands,
@@ -786,7 +784,6 @@ internal static unsafe partial class VulkanBackend
             features.Maintenance4 &&
             (features.TextureCompressionBc || features.TextureCompressionAstc) &&
             (!presentation || features.SwapchainMaintenance1) &&
-            features.StorageImageArrayNonUniformIndexing &&
             features.ShaderInt16 &&
             features.StorageBuffer16 &&
             features.StoragePushConstant16 &&

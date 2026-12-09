@@ -59,87 +59,89 @@ internal static unsafe partial class Vulkan
     {
         lock (s_initLock)
         {
-            if (s_initialized)
-                return VkResult.Success;
-            VkResult result = vkInitialize();
-            if (result == VkResult.Success)
-                s_initialized = true;
-            return result;
+            return s_initialized ? VkResult.Success : vkInitialize();
         }
     }
 
     /// <summary>Loads the Vulkan library and verifies its required global entry points.</summary>
     public static VkResult vkInitialize(string? libraryName = default)
     {
-        if (OperatingSystem.IsWindows())
+        lock (s_initLock)
         {
-            if (!string.IsNullOrEmpty(libraryName))
-                s_vulkanModule = LoadNativeLibrary(libraryName);
-
-            if (s_vulkanModule == 0)
-                s_vulkanModule = LoadNativeLibrary("vulkan-1.dll");
-        }
-        else if (RuntimeInformation.IsOSPlatform(OSPlatform.OSX))
-        {
-            if (!string.IsNullOrEmpty(libraryName))
-                s_vulkanModule = LoadNativeLibrary(libraryName);
-
-            if (s_vulkanModule == 0)
+            if (OperatingSystem.IsWindows())
             {
-                s_vulkanModule = LoadNativeLibrary("libvulkan.dylib");
+                if (!string.IsNullOrEmpty(libraryName))
+                    s_vulkanModule = LoadNativeLibrary(libraryName);
+
                 if (s_vulkanModule == 0)
-                    s_vulkanModule = LoadNativeLibrary("libvulkan.1.dylib");
-                if (s_vulkanModule == 0)
-                    s_vulkanModule = LoadNativeLibrary("libMoltenVK.dylib");
-                if (s_vulkanModule == 0)
-                    s_vulkanModule = LoadNativeLibrary("vulkan.framework/vulkan");
-                if (s_vulkanModule == 0)
-                    s_vulkanModule = LoadNativeLibrary("MoltenVK.framework/MoltenVK");
+                    s_vulkanModule = LoadNativeLibrary("vulkan-1.dll");
             }
-        }
-        else
-        {
-            if (!string.IsNullOrEmpty(libraryName))
-                s_vulkanModule = LoadNativeLibrary(libraryName);
+            else if (RuntimeInformation.IsOSPlatform(OSPlatform.OSX))
+            {
+                if (!string.IsNullOrEmpty(libraryName))
+                    s_vulkanModule = LoadNativeLibrary(libraryName);
+
+                if (s_vulkanModule == 0)
+                {
+                    s_vulkanModule = LoadNativeLibrary("libvulkan.dylib");
+                    if (s_vulkanModule == 0)
+                        s_vulkanModule = LoadNativeLibrary("libvulkan.1.dylib");
+                    if (s_vulkanModule == 0)
+                        s_vulkanModule = LoadNativeLibrary("libMoltenVK.dylib");
+                    if (s_vulkanModule == 0)
+                        s_vulkanModule = LoadNativeLibrary("vulkan.framework/vulkan");
+                    if (s_vulkanModule == 0)
+                        s_vulkanModule = LoadNativeLibrary("MoltenVK.framework/MoltenVK");
+                }
+            }
+            else
+            {
+                if (!string.IsNullOrEmpty(libraryName))
+                    s_vulkanModule = LoadNativeLibrary(libraryName);
+
+                if (s_vulkanModule == 0)
+                {
+                    s_vulkanModule = LoadNativeLibrary("libvulkan.so.1");
+                    if (s_vulkanModule == 0)
+                        s_vulkanModule = LoadNativeLibrary("libvulkan.so");
+                }
+            }
 
             if (s_vulkanModule == 0)
+                return VkResult.ErrorIncompatibleDriver;
+            if (!NativeLibrary.TryGetExport(s_vulkanModule, nameof(vkGetInstanceProcAddr), out nint getInstanceProcAddr))
             {
-                s_vulkanModule = LoadNativeLibrary("libvulkan.so.1");
-                if (s_vulkanModule == 0)
-                    s_vulkanModule = LoadNativeLibrary("libvulkan.so");
+                vkShutdown();
+                return VkResult.ErrorIncompatibleDriver;
             }
-        }
 
-        if (s_vulkanModule == 0)
-            return VkResult.ErrorIncompatibleDriver;
-        if (!NativeLibrary.TryGetExport(s_vulkanModule, nameof(vkGetInstanceProcAddr), out nint getInstanceProcAddr))
-        {
-            vkShutdown();
-            return VkResult.ErrorIncompatibleDriver;
+            vkGetInstanceProcAddr_ptr = (delegate* unmanaged<VkInstance, byte*, PFN_vkVoidFunction>)getInstanceProcAddr;
+            vkCreateInstance_ptr = vkGetGlobalProcAddr("vkCreateInstance"u8);
+            vkEnumerateInstanceExtensionProperties_ptr = vkGetGlobalProcAddr("vkEnumerateInstanceExtensionProperties"u8);
+            vkEnumerateInstanceLayerProperties_ptr = vkGetGlobalProcAddr("vkEnumerateInstanceLayerProperties"u8);
+            vkEnumerateInstanceVersion_ptr = vkGetGlobalProcAddr("vkEnumerateInstanceVersion"u8);
+            if (vkCreateInstance_ptr == default || vkEnumerateInstanceExtensionProperties_ptr == default ||
+                vkEnumerateInstanceLayerProperties_ptr == default)
+            {
+                vkShutdown();
+                return VkResult.ErrorIncompatibleDriver;
+            }
+            s_initialized = true;
+            return VkResult.Success;
         }
-
-        vkGetInstanceProcAddr_ptr = (delegate* unmanaged<VkInstance, byte*, PFN_vkVoidFunction>)getInstanceProcAddr;
-        vkCreateInstance_ptr = vkGetGlobalProcAddr("vkCreateInstance"u8);
-        vkEnumerateInstanceExtensionProperties_ptr = vkGetGlobalProcAddr("vkEnumerateInstanceExtensionProperties"u8);
-        vkEnumerateInstanceLayerProperties_ptr = vkGetGlobalProcAddr("vkEnumerateInstanceLayerProperties"u8);
-        vkEnumerateInstanceVersion_ptr = vkGetGlobalProcAddr("vkEnumerateInstanceVersion"u8);
-        if (vkCreateInstance_ptr == default || vkEnumerateInstanceExtensionProperties_ptr == default ||
-            vkEnumerateInstanceLayerProperties_ptr == default)
-        {
-            vkShutdown();
-            return VkResult.ErrorIncompatibleDriver;
-        }
-        return VkResult.Success;
     }
 
     public static void vkShutdown()
     {
-        if (s_vulkanModule != 0)
+        lock (s_initLock)
         {
-            NativeLibrary.Free(s_vulkanModule);
-            s_vulkanModule = 0;
+            if (s_vulkanModule != 0)
+            {
+                NativeLibrary.Free(s_vulkanModule);
+                s_vulkanModule = 0;
+            }
+            s_initialized = false;
         }
-        s_initialized = false;
     }
 
     public static VkInstanceApi GetApi(VkInstance instance) =>
