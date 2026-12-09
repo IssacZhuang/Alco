@@ -1,3 +1,4 @@
+using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
@@ -75,7 +76,12 @@ public static unsafe class ImageUtility
                 optionReal.Format,
                 optionReal.Usage,
                 optionReal.MipLevels);
-            return WrapOwnedTexture(texture, optionReal, sprites);
+            Image image = WrapOwnedTexture(texture, optionReal, sprites);
+            if (optionReal.ComputeMeanColor)
+            {
+                image.SetMeanRgb(ComputeRgba8MeanRgb(pixels, checked(width * height), TextureUtility.IsSrgbFormat(optionReal.Format)));
+            }
+            return image;
         }
         finally
         {
@@ -136,7 +142,12 @@ public static unsafe class ImageUtility
                     optionReal.Format,
                     optionReal.Usage,
                     optionReal.MipLevels);
-                return WrapOwnedTexture(fallbackTexture, optionReal, sprites);
+                Image image = WrapOwnedTexture(fallbackTexture, optionReal, sprites);
+                if (optionReal.ComputeMeanColor)
+                {
+                    image.SetMeanRgb(ComputeRgba8MeanRgb(pixels, checked(width * height), srgb));
+                }
+                return image;
             }
             finally
             {
@@ -159,7 +170,12 @@ public static unsafe class ImageUtility
         try
         {
             UploadDdsMipChain(system, texture, fileBytes, dataOffset, width, height, mipLevels, blockBytes);
-            return new Image(texture, optionReal, sprites, ownsResource: true);
+            Image image = new(texture, optionReal, sprites, ownsResource: true);
+            if (optionReal.ComputeMeanColor)
+            {
+                ApplyDdsMeanRgb(image, fileBytes, dataOffset, family, width, height, mipLevels, srgb);
+            }
+            return image;
         }
         catch
         {
@@ -262,7 +278,7 @@ public static unsafe class ImageUtility
 
         if (DdsDecoder.IsDds(fileBytes))
         {
-            UploadDdsContent(system, image, target, fileBytes, srgb);
+            UploadDdsContent(system, image, target, fileBytes, srgb, optionReal.ComputeMeanColor);
             return;
         }
 
@@ -276,10 +292,17 @@ public static unsafe class ImageUtility
         byte* pixels = DecodeRgbaPixels(fileBytes, optionReal.PremultiplyAlpha, out int width, out int height);
         try
         {
+            Vector3? meanRgb = optionReal.ComputeMeanColor
+                ? ComputeRgba8MeanRgb(pixels, checked(width * height), srgb)
+                : null;
             lock (image.UploadLock)
             {
                 ObjectDisposedException.ThrowIf(image.IsDisposed, image);
                 TextureUtility.UploadTextureData(system, target, new ReadOnlySpan<byte>(pixels, checked(width * height * 4)));
+                if (meanRgb.HasValue)
+                {
+                    image.SetMeanRgb(meanRgb.Value);
+                }
                 image.MarkContentLoaded();
             }
         }
@@ -294,7 +317,8 @@ public static unsafe class ImageUtility
         Image image,
         Texture target,
         ReadOnlySpan<byte> fileBytes,
-        bool srgb)
+        bool srgb,
+        bool computeMeanColor)
     {
         DdsDecoder.Decode(
             fileBytes,
@@ -318,10 +342,17 @@ public static unsafe class ImageUtility
             byte* fallbackPixels = BcDecoder.DecodeLevel(fileBytes, dataOffset, family, width, height, level: 0);
             try
             {
+                Vector3? meanRgb = computeMeanColor
+                    ? ComputeRgba8MeanRgb(fallbackPixels, checked(width * height), srgb)
+                    : null;
                 lock (image.UploadLock)
                 {
                     ObjectDisposedException.ThrowIf(image.IsDisposed, image);
                     TextureUtility.UploadTextureData(system, target, new ReadOnlySpan<byte>(fallbackPixels, checked(width * height * 4)));
+                    if (meanRgb.HasValue)
+                    {
+                        image.SetMeanRgb(meanRgb.Value);
+                    }
                     image.MarkContentLoaded();
                 }
             }
@@ -338,6 +369,11 @@ public static unsafe class ImageUtility
             throw new ImageDecodeException(
                 $"DDS specification {width}x{height} {format} x{mipLevels} does not match the target image " +
                 $"{image.Width}x{image.Height} {image.Format} x{image.MipLevels}.");
+        }
+
+        if (computeMeanColor)
+        {
+            ApplyDdsMeanRgb(image, fileBytes, dataOffset, family, width, height, mipLevels, srgb);
         }
 
         lock (image.UploadLock)
@@ -540,6 +576,93 @@ public static unsafe class ImageUtility
             p[0] = (byte)((p[0] * a + 128) / 255);
             p[1] = (byte)((p[1] * a + 128) / 255);
             p[2] = (byte)((p[2] * a + 128) / 255);
+        }
+    }
+
+    private static readonly float[] SrgbToLinearLut = BuildSrgbToLinearLut();
+
+    private static float[] BuildSrgbToLinearLut()
+    {
+        float[] lut = new float[256];
+        for (int i = 0; i < 256; i++)
+        {
+            float c = i / 255f;
+            lut[i] = c <= 0.04045f ? c / 12.92f : MathF.Pow((c + 0.055f) / 1.055f, 2.4f);
+        }
+        return lut;
+    }
+
+    internal static Vector3 ComputeRgba8MeanRgb(byte* pixels, int pixelCount, bool srgb)
+    {
+        if (pixels == null || pixelCount <= 0)
+        {
+            return new Vector3(0.5f, 0.5f, 0.5f);
+        }
+
+        int totalBytes = checked(pixelCount * 4);
+        if (srgb)
+        {
+            double sumR = 0.0;
+            double sumG = 0.0;
+            double sumB = 0.0;
+            float[] lut = SrgbToLinearLut;
+            for (int i = 0; i < totalBytes; i += 4)
+            {
+                sumR += lut[pixels[i + 0]];
+                sumG += lut[pixels[i + 1]];
+                sumB += lut[pixels[i + 2]];
+            }
+
+            double invCount = 1.0 / pixelCount;
+            return new Vector3((float)(sumR * invCount), (float)(sumG * invCount), (float)(sumB * invCount));
+        }
+
+        ulong rawR = 0;
+        ulong rawG = 0;
+        ulong rawB = 0;
+        for (int i = 0; i < totalBytes; i += 4)
+        {
+            rawR += pixels[i + 0];
+            rawG += pixels[i + 1];
+            rawB += pixels[i + 2];
+        }
+
+        double denom = pixelCount * 255.0;
+        return new Vector3((float)(rawR / denom), (float)(rawG / denom), (float)(rawB / denom));
+    }
+
+    internal static void ApplyDdsMeanRgb(
+        Image image,
+        ReadOnlySpan<byte> fileBytes,
+        int dataOffset,
+        DdsDecoder.BcFamily family,
+        int width,
+        int height,
+        int mipLevels,
+        bool srgb)
+    {
+        if (mipLevels <= 0 || width <= 0 || height <= 0)
+        {
+            return;
+        }
+
+        if (family is not (DdsDecoder.BcFamily.BC1 or DdsDecoder.BcFamily.BC2 or DdsDecoder.BcFamily.BC3 or DdsDecoder.BcFamily.BC5))
+        {
+            Log.Warning($"ComputeMeanColor is not supported for {family} DDS image '{image.Name}'.");
+            return;
+        }
+
+        int lowestLevel = mipLevels - 1;
+        int mipWidth = Math.Max(1, width >> lowestLevel);
+        int mipHeight = Math.Max(1, height >> lowestLevel);
+        byte* mipPixels = BcDecoder.DecodeLevel(fileBytes, dataOffset, family, width, height, lowestLevel);
+        try
+        {
+            image.SetMeanRgb(ComputeRgba8MeanRgb(mipPixels, checked(mipWidth * mipHeight), srgb));
+        }
+        finally
+        {
+            NativeMemory.Free(mipPixels);
         }
     }
 }

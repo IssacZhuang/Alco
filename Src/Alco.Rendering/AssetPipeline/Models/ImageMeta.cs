@@ -55,6 +55,12 @@ public class ImageMeta : Meta
     /// </summary>
     public bool? PremultiplyAlpha { get; set; }
 
+    /// <summary>
+    /// Whether to compute and cache the average RGB color on the loaded <see cref="Image"/>.
+    /// Null means inherit from directory option or engine default.
+    /// </summary>
+    public bool? ComputeMeanColor { get; set; }
+
     /// <summary>The named sprite rectangles defined in image pixel coordinates.</summary>
     public Dictionary<string, Rect> Sprites { get; set; } = new();
 }

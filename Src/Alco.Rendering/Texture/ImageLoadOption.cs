@@ -24,6 +24,7 @@ public struct ImageLoadOption
         AddressMode = AddressMode.Repeat,
         SlicePadding = Padding.Zero,
         PremultiplyAlpha = false,
+        ComputeMeanColor = false,
         Name = "unnamed_texture"
     };
 
@@ -102,4 +103,9 @@ public struct ImageLoadOption
     /// Whether to convert the image from straight alpha to premultiplied alpha during loading.
     /// </summary>
     public bool PremultiplyAlpha { get; init; } = false;
+
+    /// <summary>
+    /// Whether to compute and cache the average RGB color on the loaded <see cref="Image"/>.
+    /// </summary>
+    public bool ComputeMeanColor { get; init; } = false;
 }

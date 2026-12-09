@@ -110,6 +110,7 @@ public class ImageOptionCache : DirectoryOptionCache<ImageMeta>
                 Anisotropy = importOption.Anisotropy ?? option.Anisotropy,
                 SlicePadding = importOption.SlicePadding ?? option.SlicePadding,
                 PremultiplyAlpha = importOption.PremultiplyAlpha ?? option.PremultiplyAlpha,
+                ComputeMeanColor = importOption.ComputeMeanColor ?? option.ComputeMeanColor,
             };
         }
 
@@ -135,6 +136,7 @@ public class ImageOptionCache : DirectoryOptionCache<ImageMeta>
             Anisotropy = overrides.Anisotropy ?? baseMeta.Anisotropy,
             SlicePadding = overrides.SlicePadding ?? baseMeta.SlicePadding,
             PremultiplyAlpha = overrides.PremultiplyAlpha ?? baseMeta.PremultiplyAlpha,
+            ComputeMeanColor = overrides.ComputeMeanColor ?? baseMeta.ComputeMeanColor,
         };
     }
 }

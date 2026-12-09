@@ -326,6 +326,11 @@ public sealed unsafe class ImageUploadQueue : AutoDisposable
                             $"{image.Width}x{image.Height} {image.Format} x{image.MipLevels}.");
                     }
 
+                    if (option.ComputeMeanColor)
+                    {
+                        ImageUtility.ApplyDdsMeanRgb(image, fileBytes, dataOffset, family, width, height, mipLevels, srgb);
+                    }
+
                     pending = PendingUpload.CreateFromFileHandle(
                         image,
                         arrival,
@@ -351,6 +356,10 @@ public sealed unsafe class ImageUploadQueue : AutoDisposable
                     byte* fallbackPixels = BcDecoder.DecodeLevel(fileBytes, dataOffset, family, width, height, level: 0);
                     try
                     {
+                        if (option.ComputeMeanColor)
+                        {
+                            image.SetMeanRgb(ImageUtility.ComputeRgba8MeanRgb(fallbackPixels, checked(width * height), srgb));
+                        }
                         pending = PendingUpload.CreateFromNativePixels(image, arrival, (uint)width, (uint)height, fallbackPixels);
                         fallbackPixels = null;
                     }
@@ -378,6 +387,10 @@ public sealed unsafe class ImageUploadQueue : AutoDisposable
                     if (option.PremultiplyAlpha)
                     {
                         ImageUtility.PremultiplyAlpha(pixels, width * height);
+                    }
+                    if (option.ComputeMeanColor)
+                    {
+                        image.SetMeanRgb(ImageUtility.ComputeRgba8MeanRgb(pixels, checked(width * height), TextureUtility.IsSrgbFormat(option.Format)));
                     }
                     pending = PendingUpload.CreateFromNativePixels(image, arrival, (uint)width, (uint)height, pixels);
                     pixels = null;

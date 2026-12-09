@@ -1,5 +1,6 @@
 using System.Collections.Frozen;
 using System.Diagnostics.CodeAnalysis;
+using System.Numerics;
 using Alco.Graphics;
 
 namespace Alco.Rendering;
@@ -16,6 +17,8 @@ public sealed class Image : AutoDisposable
 
     private volatile Task? _contentUpload;
     private volatile int _contentPresent;
+    private Vector3 _meanRgb;
+    private int _hasMeanRgb;
 
     internal readonly Lock UploadLock = new();
 
@@ -122,6 +125,27 @@ public sealed class Image : AutoDisposable
     internal void MarkContentLoaded()
     {
         _contentPresent = 1;
+    }
+
+    internal void SetMeanRgb(Vector3 meanRgb)
+    {
+        _meanRgb = meanRgb;
+        Volatile.Write(ref _hasMeanRgb, 1);
+    }
+
+    /// <summary>Gets the image's average RGB color when computed during loading.</summary>
+    /// <param name="meanRgb">The computed mean RGB color in GPU sampling space when available.</param>
+    /// <returns><see langword="true"/> if the mean color was computed; otherwise <see langword="false"/>.</returns>
+    public bool TryGetMeanRgb(out Vector3 meanRgb)
+    {
+        if (Volatile.Read(ref _hasMeanRgb) == 0)
+        {
+            meanRgb = default;
+            return false;
+        }
+
+        meanRgb = _meanRgb;
+        return true;
     }
 
     /// <summary>Gets the sprite with the given name, returning false when it does not exist.</summary>
