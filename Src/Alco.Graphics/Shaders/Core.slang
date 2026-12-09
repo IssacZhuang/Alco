@@ -48,7 +48,29 @@ public struct GPUSamplerId
 public struct GPURootAttribute {};
 
 [[vk::binding(0, 0)]] ByteAddressBuffer gpu_root_storage : register(t0);
+#ifdef ALCO_GRAPHICS_VULKAN_COMPACT_NO_INT64
+[[vk::binding(3, 0)]] StructuredBuffer<uint2> gpu_buffer_table : register(t3);
+
+[ForceInline]
+uint2 gpu_add_u64_u32(uint2 base, uint add)
+{
+    uint lo = base.x + add;
+    uint hi = base.y + (lo < base.x ? 1u : 0u);
+    return uint2(lo, hi);
+}
+
+[ForceInline]
+Ptr<T> gpu_bitcast_ptr<T>(uint2 addr)
+{
+    return spirv_asm
+    {
+        OpCapability PhysicalStorageBufferAddresses;
+        result:$$Ptr<T> = OpBitcast $addr;
+    };
+}
+#else
 [[vk::binding(3, 0)]] StructuredBuffer<uint64_t> gpu_buffer_table : register(t3);
+#endif
 #ifndef ALCO_GRAPHICS_VULKAN_COMPACT
 [[vk::binding(5, 0)]] public RaytracingAccelerationStructure gpu_ray_query_scene : register(t5);
 #endif
@@ -64,9 +86,14 @@ public T gpu_load<T>(GPUBufferView view, uint elementIndex = 0)
 {
     __target_switch
     {
+#ifdef ALCO_GRAPHICS_VULKAN_COMPACT_NO_INT64
+    case spirv:
+        return *gpu_bitcast_ptr<T>(gpu_add_u64_u32(gpu_add_u64_u32(gpu_buffer_table[view.Index], view.Offset), uint(sizeof(T)) * elementIndex));
+#else
     case metal:
     case spirv:
         return ((T*)(gpu_buffer_table[view.Index] + uint64_t(view.Offset)))[elementIndex];
+#endif
     default:
         ByteAddressBuffer buffer = getDescriptorFromHandle(DescriptorHandle<ByteAddressBuffer>(uint2(view.Index, 0)));
         return buffer.Load<T>(view.Offset + uint(sizeof(T)) * elementIndex);
@@ -78,10 +105,16 @@ public void gpu_store<T>(GPUBufferView view, uint elementIndex, T value)
 {
     __target_switch
     {
+#ifdef ALCO_GRAPHICS_VULKAN_COMPACT_NO_INT64
+    case spirv:
+        *gpu_bitcast_ptr<T>(gpu_add_u64_u32(gpu_add_u64_u32(gpu_buffer_table[view.Index], view.Offset), uint(sizeof(T)) * elementIndex)) = value;
+        return;
+#else
     case metal:
     case spirv:
         ((T*)(gpu_buffer_table[view.Index] + uint64_t(view.Offset)))[elementIndex] = value;
         return;
+#endif
     default:
         RWByteAddressBuffer buffer = getDescriptorFromHandle(DescriptorHandle<RWByteAddressBuffer>(uint2(view.Index, 0)));
         buffer.Store<T>(view.Offset + uint(sizeof(T)) * elementIndex, value);
@@ -97,9 +130,14 @@ public uint gpu_atomic_add_u32(GPUBufferView view, uint value)
     uint previous;
     __target_switch
     {
+#ifdef ALCO_GRAPHICS_VULKAN_COMPACT_NO_INT64
+    case spirv:
+        InterlockedAdd(*gpu_bitcast_ptr<uint>(gpu_add_u64_u32(gpu_buffer_table[view.Index], view.Offset)), value, previous);
+#else
     case metal:
     case spirv:
         InterlockedAdd(*((uint*)(gpu_buffer_table[view.Index] + uint64_t(view.Offset))), value, previous);
+#endif
     default:
         RWByteAddressBuffer buffer = getDescriptorFromHandle(DescriptorHandle<RWByteAddressBuffer>(uint2(view.Index, 0)));
         buffer.InterlockedAdd(view.Offset, value, previous);
@@ -113,9 +151,14 @@ public uint gpu_atomic_max_u32(GPUBufferView view, uint value)
     uint previous;
     __target_switch
     {
+#ifdef ALCO_GRAPHICS_VULKAN_COMPACT_NO_INT64
+    case spirv:
+        InterlockedMax(*gpu_bitcast_ptr<uint>(gpu_add_u64_u32(gpu_buffer_table[view.Index], view.Offset)), value, previous);
+#else
     case metal:
     case spirv:
         InterlockedMax(*((uint*)(gpu_buffer_table[view.Index] + uint64_t(view.Offset))), value, previous);
+#endif
     default:
         RWByteAddressBuffer buffer = getDescriptorFromHandle(DescriptorHandle<RWByteAddressBuffer>(uint2(view.Index, 0)));
         buffer.InterlockedMax(view.Offset, value, previous);
@@ -129,9 +172,14 @@ public uint gpu_atomic_min_u32(GPUBufferView view, uint value)
     uint previous;
     __target_switch
     {
+#ifdef ALCO_GRAPHICS_VULKAN_COMPACT_NO_INT64
+    case spirv:
+        InterlockedMin(*gpu_bitcast_ptr<uint>(gpu_add_u64_u32(gpu_buffer_table[view.Index], view.Offset)), value, previous);
+#else
     case metal:
     case spirv:
         InterlockedMin(*((uint*)(gpu_buffer_table[view.Index] + uint64_t(view.Offset))), value, previous);
+#endif
     default:
         RWByteAddressBuffer buffer = getDescriptorFromHandle(DescriptorHandle<RWByteAddressBuffer>(uint2(view.Index, 0)));
         buffer.InterlockedMin(view.Offset, value, previous);
@@ -145,9 +193,14 @@ public uint gpu_atomic_or_u32(GPUBufferView view, uint value)
     uint previous;
     __target_switch
     {
+#ifdef ALCO_GRAPHICS_VULKAN_COMPACT_NO_INT64
+    case spirv:
+        InterlockedOr(*gpu_bitcast_ptr<uint>(gpu_add_u64_u32(gpu_buffer_table[view.Index], view.Offset)), value, previous);
+#else
     case metal:
     case spirv:
         InterlockedOr(*((uint*)(gpu_buffer_table[view.Index] + uint64_t(view.Offset))), value, previous);
+#endif
     default:
         RWByteAddressBuffer buffer = getDescriptorFromHandle(DescriptorHandle<RWByteAddressBuffer>(uint2(view.Index, 0)));
         buffer.InterlockedOr(view.Offset, value, previous);
@@ -161,9 +214,14 @@ public uint gpu_atomic_exchange_u32(GPUBufferView view, uint value)
     uint previous;
     __target_switch
     {
+#ifdef ALCO_GRAPHICS_VULKAN_COMPACT_NO_INT64
+    case spirv:
+        InterlockedExchange(*gpu_bitcast_ptr<uint>(gpu_add_u64_u32(gpu_buffer_table[view.Index], view.Offset)), value, previous);
+#else
     case metal:
     case spirv:
         InterlockedExchange(*((uint*)(gpu_buffer_table[view.Index] + uint64_t(view.Offset))), value, previous);
+#endif
     default:
         RWByteAddressBuffer buffer = getDescriptorFromHandle(DescriptorHandle<RWByteAddressBuffer>(uint2(view.Index, 0)));
         buffer.InterlockedExchange(view.Offset, value, previous);
@@ -171,6 +229,7 @@ public uint gpu_atomic_exchange_u32(GPUBufferView view, uint value)
     return previous;
 }
 
+#ifdef ALCO_GRAPHICS_METAL
 // Only the Metal branch calls this helper. Retry spurious failures, not mismatches.
 [ForceInline]
 uint gpu_atomic_metal_cas_u32(uint64_t address, uint expected, uint desired)
@@ -186,6 +245,7 @@ inline uint alco_atomic_cas_u32(ulong address, uint expected, uint desired)
 )");
     __intrinsic_asm "alco_atomic_cas_u32($0, $1, $2)";
 }
+#endif
 
 /// Strong compare-and-swap: stores desired only if the observed value equals expected.
 [ForceInline]
@@ -194,10 +254,16 @@ public uint gpu_atomic_cas_u32(GPUBufferView view, uint expected, uint desired)
     uint previous;
     __target_switch
     {
+#ifdef ALCO_GRAPHICS_METAL
     case metal:
         return gpu_atomic_metal_cas_u32(gpu_buffer_table[view.Index] + uint64_t(view.Offset), expected, desired);
+#endif
     case spirv:
+#ifdef ALCO_GRAPHICS_VULKAN_COMPACT_NO_INT64
+        InterlockedCompareExchange(*gpu_bitcast_ptr<uint>(gpu_add_u64_u32(gpu_buffer_table[view.Index], view.Offset)), expected, desired, previous);
+#else
         InterlockedCompareExchange(*((uint*)(gpu_buffer_table[view.Index] + uint64_t(view.Offset))), expected, desired, previous);
+#endif
         break;
     default:
         RWByteAddressBuffer buffer = getDescriptorFromHandle(DescriptorHandle<RWByteAddressBuffer>(uint2(view.Index, 0)));

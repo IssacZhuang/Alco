@@ -70,9 +70,13 @@ internal sealed unsafe partial class VulkanCompactDevice
         AssertSpirv(stage.Code);
         fixed (byte* code = stage.Code)
         {
-            if (stage.Code.Length < 5 * sizeof(uint) || ((uint*)code)[1] > 0x00010500)
+            uint* words = (uint*)code;
+            int wordCount = stage.Code.Length / sizeof(uint);
+            if (wordCount < 5 || words[1] > 0x00010500)
                 throw new GPUException(Error.Unsupported, "vulkan-compact requires Vulkan 1.2 SPIR-V (1.5 or earlier).");
-            Vk.VkShaderModuleCreateInfo info = new() { codeSize = (nuint)stage.Code.Length, pCode = (uint*)code };
+            if (!ShaderInt64 || !StorageImageReadWithoutFormat || !StorageImageArrayNonUniformIndexing)
+                AssertSupportedCapabilities(words, wordCount);
+            Vk.VkShaderModuleCreateInfo info = new() { codeSize = (nuint)stage.Code.Length, pCode = words };
             Backend.CheckVk(Api.vkCreateShaderModule(&info, null, out Vk.VkShaderModule module), "vkCreateShaderModule");
             return new Vk.VkPipelineShaderStageCreateInfo
             {
@@ -80,6 +84,27 @@ internal sealed unsafe partial class VulkanCompactDevice
                 stage = kind,
                 pName = Backend.AllocateUtf8(stage.EntryPoint),
             };
+        }
+    }
+
+    private void AssertSupportedCapabilities(uint* words, int wordCount)
+    {
+        int index = 5;
+        while (index < wordCount)
+        {
+            uint header = words[index];
+            int count = (int)(header >> 16);
+            ushort opcode = (ushort)header;
+            if (count == 0 || index + count > wordCount || opcode != 17)
+                break;
+            uint capability = words[index + 1];
+            if (capability == 11 && !ShaderInt64)
+                throw new GPUException(Error.Unsupported, "Shader requires SPIR-V Int64 capability, which this device does not support.");
+            if (capability == 55 && !StorageImageReadWithoutFormat)
+                throw new GPUException(Error.Unsupported, "Shader requires StorageImageReadWithoutFormat capability, which this device does not support.");
+            if (capability == 5309 && !StorageImageArrayNonUniformIndexing)
+                throw new GPUException(Error.Unsupported, "Shader requires StorageImageArrayNonUniformIndexing capability, which this device does not support.");
+            index += count;
         }
     }
 

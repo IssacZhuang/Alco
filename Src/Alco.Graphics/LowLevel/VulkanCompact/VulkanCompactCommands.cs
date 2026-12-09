@@ -32,6 +32,8 @@ internal sealed unsafe class VulkanCompactCommandBuffer : VulkanCommandBuffer
         Debug.Assert(textures.Owner == Owner);
         Vk.VkDescriptorSet* sets = stackalloc Vk.VkDescriptorSet[2] { textures.SampledSet, textures.StorageSet };
         BindSets(1, 2, sets);
+        if (!Owner.StorageImageReadWithoutFormat)
+            PushAddress(2 * sizeof(ulong), textures.FormatTagBuffer.Address);
     }
 
     /// <summary>Binds the sampler descriptor heap for subsequent draws and dispatches.</summary>

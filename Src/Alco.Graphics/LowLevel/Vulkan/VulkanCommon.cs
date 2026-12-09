@@ -251,6 +251,7 @@ internal sealed unsafe partial class VulkanCommandPool
             commands.Submitted = false;
             commands.TimestampCount = 0;
             commands.ResetRayQuery();
+            commands.DestroyTransientFramebuffers();
         }
         Backend.AssertVk(this.Owner.Api.vkResetCommandPool(this.Handle, Vk.VkCommandPoolResetFlags.None));
         this.NextBuffer = this.First;

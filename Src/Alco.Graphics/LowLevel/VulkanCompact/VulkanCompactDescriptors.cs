@@ -5,6 +5,7 @@ using System.Runtime.InteropServices;
 using Vk = Vulkan;
 
 using Alco.Graphics;
+using Alco.Graphics.Slang;
 
 namespace Alco.Graphics.LowLevel;
 
@@ -13,7 +14,7 @@ internal sealed unsafe partial class VulkanCompactDevice
     internal const Vk.VkShaderStageFlags BindingStages = Vk.VkShaderStageFlags.Vertex | Vk.VkShaderStageFlags.Fragment | Vk.VkShaderStageFlags.Compute;
     internal const uint SampledBinding = 2;
     internal const uint StorageBinding = 3;
-    private const uint PushConstantBytes = 2 * sizeof(ulong);
+    private uint PushConstantBytes => StorageImageReadWithoutFormat ? 2u * sizeof(ulong) : 3u * sizeof(ulong);
 
     private Vk.VkDescriptorSetLayout EmptySetLayout;
     private Vk.VkDescriptorSetLayout SampledSetLayout;
@@ -99,7 +100,14 @@ internal sealed unsafe partial class VulkanCompactDevice
 
     private Vk.VkDescriptorSetLayout CreateBindingLayout(uint bindingIndex, Vk.VkDescriptorType type, ref uint capacity)
     {
-        Vk.VkDescriptorSetLayoutBinding binding = new() { binding = bindingIndex, descriptorType = type, descriptorCount = 1, stageFlags = BindingStages };
+        uint queryCount = Math.Min(capacity, Backend.BindlessTextureDescriptorCapacity);
+        Vk.VkDescriptorSetLayoutBinding binding = new()
+        {
+            binding = bindingIndex,
+            descriptorType = type,
+            descriptorCount = queryCount,
+            stageFlags = BindingStages,
+        };
         Vk.VkDescriptorBindingFlags flags = Vk.VkDescriptorBindingFlags.UpdateAfterBind | Vk.VkDescriptorBindingFlags.UpdateUnusedWhilePending |
             Vk.VkDescriptorBindingFlags.PartiallyBound | Vk.VkDescriptorBindingFlags.VariableDescriptorCount;
         Vk.VkDescriptorSetLayoutBindingFlagsCreateInfo bindingFlags = new() { bindingCount = 1, pBindingFlags = &flags };
@@ -113,9 +121,17 @@ internal sealed unsafe partial class VulkanCompactDevice
         Vk.VkDescriptorSetVariableDescriptorCountLayoutSupport variableSupport = new();
         Vk.VkDescriptorSetLayoutSupport support = new() { pNext = &variableSupport };
         Api.vkGetDescriptorSetLayoutSupport(&layoutInfo, &support);
+        if (!support.supported && variableSupport.maxVariableDescriptorCount > 0 && variableSupport.maxVariableDescriptorCount < queryCount)
+        {
+            queryCount = variableSupport.maxVariableDescriptorCount;
+            binding.descriptorCount = queryCount;
+            variableSupport = new();
+            support = new() { pNext = &variableSupport };
+            Api.vkGetDescriptorSetLayoutSupport(&layoutInfo, &support);
+        }
         if (!support.supported || variableSupport.maxVariableDescriptorCount == 0)
             throw VulkanBackend.CreationFailure(Error.Unsupported, $"Vulkan Compact cannot create a variable-count {type} descriptor set layout.");
-        capacity = Math.Min(capacity, variableSupport.maxVariableDescriptorCount);
+        capacity = Math.Min(queryCount, variableSupport.maxVariableDescriptorCount);
         binding.descriptorCount = capacity;
         Backend.CheckVk(Api.vkCreateDescriptorSetLayout(&layoutInfo, null, out Vk.VkDescriptorSetLayout layout), "vkCreateDescriptorSetLayout (heap)");
         return layout;
@@ -219,6 +235,7 @@ internal sealed unsafe class VulkanCompactTextureDescriptorHeap : GPUTextureDesc
     internal readonly VulkanCompactDevice Owner;
     internal readonly Vk.VkDescriptorSet SampledSet;
     internal readonly Vk.VkDescriptorSet StorageSet;
+    internal readonly BackingBuffer FormatTagBuffer;
     private readonly Vk.VkDescriptorPool Pool;
     private readonly VulkanCompactDescriptor** Slots;
 
@@ -231,11 +248,23 @@ internal sealed unsafe class VulkanCompactTextureDescriptorHeap : GPUTextureDesc
         SampledSet = sampledSet;
         StorageSet = storageSet;
         Slots = (VulkanCompactDescriptor**)NativeMemory.AllocZeroed(capacity, (nuint)sizeof(VulkanCompactDescriptor*));
+        if (!owner.StorageImageReadWithoutFormat)
+        {
+            FormatTagBuffer = owner.CreateBackingBuffer((ulong)capacity * sizeof(uint),
+                Vk.VkBufferUsageFlags.ShaderDeviceAddress, Backend.CpuVisibleMemoryProperties, 0);
+            NativeMemory.Clear(FormatTagBuffer.mapped, (nuint)capacity * sizeof(uint));
+        }
     }
 
     /// <summary>Releases the heap and its references to texture views.</summary>
     public override void Destroy()
     {
+        if (!FormatTagBuffer.Memory.IsNull)
+        {
+            if (FormatTagBuffer.mapped != null) Owner.Api.vkUnmapMemory(FormatTagBuffer.Memory);
+            Owner.Api.vkDestroyBuffer(FormatTagBuffer.Buffer, null);
+            Owner.Api.vkFreeMemory(FormatTagBuffer.Memory, null);
+        }
         Owner.Api.vkDestroyDescriptorPool(Pool, null);
         VulkanCompactDescriptor.ReleaseSlots(Owner, Slots, Capacity);
     }
@@ -289,6 +318,11 @@ internal sealed unsafe class VulkanCompactTextureDescriptorHeap : GPUTextureDesc
         }
         Slots[index] = current;
         VulkanCompactDescriptor.Release(Owner, previous);
+        if (!Owner.StorageImageReadWithoutFormat)
+        {
+            Format resolvedFormat = desc.Format == Format.Undefined ? vulkanTexture.Format : desc.Format;
+            ((uint*)FormatTagBuffer.mapped)[index] = storage ? SpirvCompactBindings.StorageImageFormatId(resolvedFormat) : 0u;
+        }
     }
 
     /// <summary>Copies texture descriptors between heaps, allowing overlapping ranges.</summary>
@@ -309,6 +343,12 @@ internal sealed unsafe class VulkanCompactTextureDescriptorHeap : GPUTextureDesc
                     dstBinding = VulkanCompactDevice.StorageBinding },
         };
         VulkanCompactDescriptor.Copy(Owner, Slots, target.Slots, sourceIndex, destinationIndex, count, copies, 2);
+        if (!Owner.StorageImageReadWithoutFormat && count != 0 && !(this == target && sourceIndex == destinationIndex))
+        {
+            nuint byteCount = (nuint)count * sizeof(uint);
+            System.Buffer.MemoryCopy((uint*)FormatTagBuffer.mapped + sourceIndex, (uint*)target.FormatTagBuffer.mapped + destinationIndex,
+                byteCount, byteCount);
+        }
     }
 }
 

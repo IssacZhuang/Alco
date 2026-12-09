@@ -297,15 +297,20 @@ internal static unsafe partial class Backend
         _ => Vk.VkImageViewType.Image2D,
     };
 
-    public static Vk.VkFormatFeatureFlags2 RequiredFormatFeatures(TextureUsage usage)
+    public static Vk.VkFormatFeatureFlags2 RequiredFormatFeatures(TextureUsage usage,
+        bool requireStorageReadWithoutFormat = true, bool requireStorageWriteWithoutFormat = true)
     {
         Vk.VkFormatFeatureFlags2 result = 0;
         if (HasFlag(usage, TextureUsage.Sampled))
             result |= Vk.VkFormatFeatureFlags2.SampledImage;
         if (HasFlag(usage, TextureUsage.Storage))
-            result |= Vk.VkFormatFeatureFlags2.StorageImage |
-                      Vk.VkFormatFeatureFlags2.StorageReadWithoutFormat |
-                      Vk.VkFormatFeatureFlags2.StorageWriteWithoutFormat;
+        {
+            result |= Vk.VkFormatFeatureFlags2.StorageImage;
+            if (requireStorageReadWithoutFormat)
+                result |= Vk.VkFormatFeatureFlags2.StorageReadWithoutFormat;
+            if (requireStorageWriteWithoutFormat)
+                result |= Vk.VkFormatFeatureFlags2.StorageWriteWithoutFormat;
+        }
         if (HasFlag(usage, TextureUsage.ColorAttachment))
             result |= Vk.VkFormatFeatureFlags2.ColorAttachment;
         if (HasFlag(usage, TextureUsage.DepthStencilAttachment))

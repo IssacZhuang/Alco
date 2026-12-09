@@ -3,7 +3,7 @@ using Alco.Graphics;
 
 namespace Alco.GUI;
 
-/// <summary>RenderGraph node that prepares, uploads, and draws a <see cref="Canvas"/> with transient <c>S8Uint</c> stencil masking.</summary>
+/// <summary>RenderGraph node that prepares, uploads, and draws a <see cref="Canvas"/> with transient stencil masking (<c>S8Uint</c>, falling back to a combined depth-stencil format when unsupported).</summary>
 public sealed class RGNode_Canvas : RenderGraphNode
 {
     private readonly Canvas _canvas;
@@ -11,6 +11,7 @@ public sealed class RGNode_Canvas : RenderGraphNode
     private readonly LoadOp _colorLoadOp;
     private readonly Vector4 _clearColor;
     private readonly string _stencilTargetName;
+    private readonly Format _stencilFormat;
 
     private RGTexture _colorTarget;
     private RGTexture _stencilTarget;
@@ -34,6 +35,16 @@ public sealed class RGNode_Canvas : RenderGraphNode
         _colorLoadOp = colorLoadOp;
         _clearColor = clearColor;
         _stencilTargetName = $"{Name}_Stencil";
+        _stencilFormat = SelectStencilFormat(_canvas.RenderingSystem);
+    }
+
+    private static Format SelectStencilFormat(RenderingSystem rendering)
+    {
+        if (rendering.SupportsTextureFormat(Format.S8Uint, TextureUsage.DepthStencilAttachment))
+            return Format.S8Uint;
+        if (rendering.SupportsTextureFormat(Format.D24UnormS8Uint, TextureUsage.DepthStencilAttachment))
+            return Format.D24UnormS8Uint;
+        return Format.D32FloatS8Uint;
     }
 
     /// <summary>The canvas driven by this node.</summary>
@@ -57,7 +68,7 @@ public sealed class RGNode_Canvas : RenderGraphNode
         _stencilTarget = builder.CreateTexture(new RGTextureDesc
         {
             Name = _stencilTargetName,
-            Format = Format.S8Uint,
+            Format = _stencilFormat,
             Usage = TextureUsage.DepthStencilAttachment,
         });
         pass.Write(_stencilTarget, RGUsage.DepthStencil);

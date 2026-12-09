@@ -30,6 +30,7 @@ public sealed class ShaderCompiler : IDisposable
     private readonly SlangCompiler _nativeCompiler = new();
     private readonly ShaderCompilerOptions _options;
     private readonly SlangCodeTarget _nativeTarget;
+    private readonly CompactShaderCompat _compactCompat;
     private readonly string[] _effectiveSearchPaths;
     private readonly string _builtinFingerprint;
     private readonly ShaderDiskCache? _diskCache;
@@ -47,7 +48,12 @@ public sealed class ShaderCompiler : IDisposable
     /// <param name="device">The device whose active backend selects the compiled target format.</param>
     /// <param name="options">Optional search paths, defines, virtual file callbacks, and validation settings.</param>
     public ShaderCompiler(GPUDevice device, ShaderCompilerOptions? options = null)
-        : this(TargetForBackend((device ?? throw new ArgumentNullException(nameof(device))).ActiveBackend), options)
+        : this(
+            TargetForBackend((device ?? throw new ArgumentNullException(nameof(device))).ActiveBackend),
+            options,
+            device is VulkanDeviceBase vulkanDevice && device.ActiveBackend == GraphicsBackend.VulkanCompact
+                ? vulkanDevice.CompactCompat
+                : CompactShaderCompat.None)
     {
     }
 
@@ -55,12 +61,18 @@ public sealed class ShaderCompiler : IDisposable
     /// <param name="target">The shader bytecode or source target format.</param>
     /// <param name="options">Optional search paths, defines, virtual file callbacks, and validation settings.</param>
     public ShaderCompiler(ShaderTarget target, ShaderCompilerOptions? options = null)
+        : this(target, options, CompactShaderCompat.None)
+    {
+    }
+
+    private ShaderCompiler(ShaderTarget target, ShaderCompilerOptions? options, CompactShaderCompat compactCompat)
     {
         Target = target;
         _nativeTarget = ToInternalTarget(target);
         _options = options ?? ShaderCompilerOptions.Default;
+        _compactCompat = target == ShaderTarget.SpirvCompact ? compactCompat : CompactShaderCompat.None;
         _effectiveSearchPaths = BuildSearchPaths(_options.SearchPaths);
-        _builtinFingerprint = BuildBuiltinFingerprint(target, _nativeTarget);
+        _builtinFingerprint = BuildBuiltinFingerprint(target, _nativeTarget, _compactCompat);
         if (!string.IsNullOrEmpty(_options.CacheDirectory))
             _diskCache = new ShaderDiskCache(_options.CacheDirectory, target, _nativeCompiler.BuildTag, _options.Log);
     }
@@ -864,6 +876,7 @@ public sealed class ShaderCompiler : IDisposable
                 Target = _nativeTarget,
                 MatrixLayoutMode = SlangMatrixLayoutMode.RowMajor,
                 ForceCLayout = true,
+                CompactCompat = _compactCompat,
                 Log = _options.Log,
             });
             SessionEntry entry = new(created, merged);
@@ -1344,12 +1357,16 @@ public sealed class ShaderCompiler : IDisposable
         if (Target is ShaderTarget.MetalSource or ShaderTarget.MetalLibrary)
             AddDefineIfAbsent(merged, "ALCO_GRAPHICS_METAL", "1");
         else if (Target == ShaderTarget.SpirvCompact)
+        {
             AddDefineIfAbsent(merged, "ALCO_GRAPHICS_VULKAN_COMPACT", "1");
+            if ((_compactCompat & CompactShaderCompat.NoInt64) != 0)
+                AddDefineIfAbsent(merged, "ALCO_GRAPHICS_VULKAN_COMPACT_NO_INT64", "1");
+        }
         merged.Sort(static (a, b) => StringComparer.Ordinal.Compare(a.Name, b.Name));
         return merged;
     }
 
-    private static string BuildBuiltinFingerprint(ShaderTarget target, SlangCodeTarget nativeTarget)
+    private static string BuildBuiltinFingerprint(ShaderTarget target, SlangCodeTarget nativeTarget, CompactShaderCompat compactCompat)
     {
         using MemoryStream stream = new();
         using (BinaryWriter writer = new(stream, Encoding.UTF8, leaveOpen: true))
@@ -1363,8 +1380,12 @@ public sealed class ShaderCompiler : IDisposable
                 writer.Write(SlangCompileSession.DxilDescriptorAdapterHash);
             else if (target == ShaderTarget.SpirvCompact)
             {
-                writer.Write(SlangCompileSession.VulkanCompactDescriptorAdapterHash);
+                writer.Write((compactCompat & CompactShaderCompat.NoStorageImageArrayNonUniformIndexing) != 0
+                    ? SlangCompileSession.VulkanCompactUniformStorageDescriptorAdapterHash
+                    : SlangCompileSession.VulkanCompactDescriptorAdapterHash);
                 writer.Write(SpirvCompactBindings.LoweringVersion);
+                if (compactCompat != CompactShaderCompat.None)
+                    writer.Write((byte)compactCompat);
             }
             writer.Flush();
         }

@@ -10,6 +10,7 @@ using static global::Alco.Graphics.LowLevel.VulkanBackend;
 using static Vulkan.Vulkan;
 
 using Alco.Graphics;
+using Alco.Graphics.Slang;
 
 namespace Alco.Graphics.LowLevel;
 
@@ -75,6 +76,8 @@ internal sealed unsafe partial class VulkanRenderView : GPURenderView
     internal Vk.VkImageView View;
     internal uint Width;
     internal uint Height;
+    internal uint MipLevel;
+    internal uint Slice;
     internal bool SwapchainView;
 }
 
@@ -100,6 +103,19 @@ internal abstract unsafe partial class VulkanCommandBuffer : GPUCommandBuffer
     internal GPURange BoundIndices;
     internal IndexType BoundIndexType;
     internal bool HasIndexBinding;
+    internal List<Vk.VkFramebuffer>? TransientFramebuffers;
+    internal PendingColorResolve[]? PendingResolves;
+    internal int PendingResolveCount;
+
+    internal void DestroyTransientFramebuffers()
+    {
+        PendingResolveCount = 0;
+        if (TransientFramebuffers == null || TransientFramebuffers.Count == 0)
+            return;
+        foreach (Vk.VkFramebuffer framebuffer in TransientFramebuffers)
+            Owner.Dispatch.DestroyFramebuffer(Owner.VkDevice, framebuffer, null);
+        TransientFramebuffers.Clear();
+    }
 }
 
 internal sealed unsafe partial class VulkanCommandPool : GPUCommandPool
@@ -137,6 +153,7 @@ internal sealed class FeatureSupport
     public bool VertexPipelineStoresAndAtomics;
     public bool ShaderStorageImageReadWithoutFormat;
     public bool ShaderStorageImageWriteWithoutFormat;
+    public bool ShaderStorageImageExtendedFormats;
     public bool MultiDrawIndirect;
     public bool DrawIndirectFirstInstance;
     public bool ImageCubeArray;
@@ -157,6 +174,7 @@ internal sealed class FeatureSupport
     public bool Maintenance4;
     public bool ExtendedDynamicState;
     public bool BindlessDescriptors;
+    public bool StorageImageArrayNonUniformIndexing;
     public bool Maintenance5;
     public bool DescriptorHeap;
     public bool DeviceAddressCommands;
@@ -186,6 +204,13 @@ internal sealed class Candidate
     internal bool KhrSwapchainMaintenance1;
     internal bool InlineRayQuery;
     internal bool HostQueryReset;
+    internal bool FormatFeatureFlags2;
+    internal bool Maintenance4;
+    internal bool DynamicRendering;
+    internal bool SwapchainMaintenance1;
+    internal bool ShaderInt64;
+    internal bool StorageImageReadWithoutFormat;
+    internal bool StorageImageArrayNonUniformIndexing;
     internal Vk.VkPhysicalDeviceDescriptorHeapPropertiesEXT HeapProperties;
     internal Vk.VkPhysicalDeviceVulkan12Properties Vulkan12Properties;
     internal Vk.VkPhysicalDeviceAccelerationStructurePropertiesKHR RayQueryProperties;
@@ -233,9 +258,32 @@ internal abstract unsafe partial class VulkanDeviceBase : GPUDevice
     internal bool KhrSwapchainMaintenance1;
     internal int SwapchainCount;
     internal bool AddressCommands;
+    internal bool FormatFeatureFlags2;
+    internal bool Maintenance4;
+    internal bool DynamicRendering;
+    internal bool SwapchainMaintenance1;
+    internal bool ShaderInt64;
+    internal bool StorageImageReadWithoutFormat;
+    internal bool StorageImageArrayNonUniformIndexing;
+    internal VulkanRenderPassCache? RenderPassCache;
     internal BackingBuffer BufferViewTable;
     internal BufferViewSlots? BufferViews;
     private bool ShaderBindingStarted;
+
+    internal CompactShaderCompat CompactCompat
+    {
+        get
+        {
+            CompactShaderCompat compat = CompactShaderCompat.None;
+            if (!ShaderInt64) compat |= CompactShaderCompat.NoInt64;
+            if (!StorageImageReadWithoutFormat) compat |= CompactShaderCompat.NoStorageImageReadWithoutFormat;
+            if (!StorageImageArrayNonUniformIndexing) compat |= CompactShaderCompat.NoStorageImageArrayNonUniformIndexing;
+            return compat;
+        }
+    }
+
+    internal Vk.VkFormatFeatureFlags2 RequiredFormatFeatures(TextureUsage usage) =>
+        Backend.RequiredFormatFeatures(usage, FormatFeatureFlags2 && StorageImageReadWithoutFormat, FormatFeatureFlags2);
 
     internal virtual void InitializeShaderBinding() { }
     internal virtual void DestroyShaderBinding() { }
@@ -462,6 +510,8 @@ internal abstract unsafe partial class VulkanDeviceBase : GPUDevice
             BufferViewTable = default;
         }
         DestroyPipelineCache();
+        RenderPassCache?.Destroy();
+        RenderPassCache = null;
         if (DeviceCreated) Api.vkDestroyDevice(null);
 #if DEBUG
         if (InstanceCreated && DebugMessengerCreated) InstanceApi.vkDestroyDebugUtilsMessengerEXT(DebugMessenger, null);
@@ -537,7 +587,8 @@ internal static unsafe partial class VulkanBackend
 #endif
 
     private static FeatureSupport QueryFeatureSupport(Vk.VkInstanceApi api, Vk.VkPhysicalDevice physicalDevice,
-        bool compact, bool presentation, bool includeUnifiedImageLayouts, bool includeAddressCommands, bool includeRayQuery)
+        bool compact, bool presentation, bool includeUnifiedImageLayouts, bool includeAddressCommands, bool includeRayQuery,
+        bool includeDynamicRendering, bool includeMaintenance4, bool includeSwapchainMaintenance1)
     {
         Vk.VkPhysicalDeviceFeatures2 core = new();
         Vk.VkPhysicalDeviceVulkan11Features vulkan11 = new();
@@ -556,17 +607,26 @@ internal static unsafe partial class VulkanBackend
         Vk.VkPhysicalDeviceAccelerationStructureFeaturesKHR accelerationStructure = new();
         Vk.VkPhysicalDeviceRayQueryFeaturesKHR rayQuery = new();
         Vk.VkPhysicalDeviceSwapchainMaintenance1FeaturesKHR swapchainMaintenance1 = new();
-        void* presentationFeatures = presentation ? &swapchainMaintenance1 : null;
+        void* presentationFeatures = (presentation && includeSwapchainMaintenance1) ? &swapchainMaintenance1 : null;
 
         core.pNext = &vulkan11;
         vulkan11.pNext = &vulkan12;
         if (compact)
         {
+            void* compactTail = presentationFeatures;
+            if (includeMaintenance4)
+            {
+                maintenance4.pNext = compactTail;
+                compactTail = &maintenance4;
+            }
+            if (includeDynamicRendering)
+            {
+                dynamicRendering.pNext = compactTail;
+                compactTail = &dynamicRendering;
+            }
+            extendedDynamicState.pNext = compactTail;
+            synchronization2.pNext = &extendedDynamicState;
             vulkan12.pNext = &synchronization2;
-            synchronization2.pNext = &dynamicRendering;
-            dynamicRendering.pNext = &maintenance4;
-            maintenance4.pNext = &extendedDynamicState;
-            extendedDynamicState.pNext = presentationFeatures;
         }
         else
         {
@@ -595,6 +655,7 @@ internal static unsafe partial class VulkanBackend
             VertexPipelineStoresAndAtomics = core.features.vertexPipelineStoresAndAtomics,
             ShaderStorageImageReadWithoutFormat = core.features.shaderStorageImageReadWithoutFormat,
             ShaderStorageImageWriteWithoutFormat = core.features.shaderStorageImageWriteWithoutFormat,
+            ShaderStorageImageExtendedFormats = core.features.shaderStorageImageExtendedFormats,
             MultiDrawIndirect = core.features.multiDrawIndirect,
             DrawIndirectFirstInstance = core.features.drawIndirectFirstInstance,
             ImageCubeArray = core.features.imageCubeArray,
@@ -616,10 +677,11 @@ internal static unsafe partial class VulkanBackend
             ExtendedDynamicState = extendedDynamicState.extendedDynamicState,
             BindlessDescriptors = core.features.shaderSampledImageArrayDynamicIndexing && core.features.shaderStorageImageArrayDynamicIndexing &&
                 vulkan12.descriptorIndexing && vulkan12.runtimeDescriptorArray &&
-                vulkan12.shaderSampledImageArrayNonUniformIndexing && vulkan12.shaderStorageImageArrayNonUniformIndexing &&
+                vulkan12.shaderSampledImageArrayNonUniformIndexing &&
                 vulkan12.descriptorBindingSampledImageUpdateAfterBind && vulkan12.descriptorBindingStorageImageUpdateAfterBind &&
                 vulkan12.descriptorBindingPartiallyBound && vulkan12.descriptorBindingUpdateUnusedWhilePending &&
                 vulkan12.descriptorBindingVariableDescriptorCount,
+            StorageImageArrayNonUniformIndexing = vulkan12.shaderStorageImageArrayNonUniformIndexing,
             Maintenance5 = vulkan14.maintenance5,
             DescriptorHeap = descriptorHeap.descriptorHeap,
             DeviceAddressCommands = addressCommands.deviceAddressCommands,
@@ -656,14 +718,15 @@ internal static unsafe partial class VulkanBackend
             return extensionError;
         ReadOnlySpan<Vk.VkExtensionProperties> available = extensions.AsSpan(0, (int)extensionCount);
 
+        bool hasDynamicRendering = !compact || Backend.HasName(available, VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME);
+        bool hasMaintenance4 = !compact || Backend.HasName(available, VK_KHR_MAINTENANCE_4_EXTENSION_NAME);
+        bool hasFormatFeatureFlags2 = !compact || Backend.HasName(available, VK_KHR_FORMAT_FEATURE_FLAGS_2_EXTENSION_NAME);
+
         System.Collections.Generic.List<string> missing = new();
         if (compact)
         {
             Backend.NoteMissingExtension(available, VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME, missing);
-            Backend.NoteMissingExtension(available, VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME, missing);
             Backend.NoteMissingExtension(available, VK_KHR_COPY_COMMANDS_2_EXTENSION_NAME, missing);
-            Backend.NoteMissingExtension(available, VK_KHR_MAINTENANCE_4_EXTENSION_NAME, missing);
-            Backend.NoteMissingExtension(available, VK_KHR_FORMAT_FEATURE_FLAGS_2_EXTENSION_NAME, missing);
             Backend.NoteMissingExtension(available, VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME, missing);
         }
         else
@@ -676,7 +739,8 @@ internal static unsafe partial class VulkanBackend
             Backend.NoteMissingExtension(available, VK_KHR_SWAPCHAIN_EXTENSION_NAME, missing);
         bool KhrSwapchainMaintenance1 = khrSurfaceMaintenance1 && Backend.HasName(available, VK_KHR_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME);
         bool extSwapchainMaintenance1 = extSurfaceMaintenance1 && Backend.HasName(available, VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME);
-        if (presentation && !KhrSwapchainMaintenance1 && !extSwapchainMaintenance1)
+        bool hasSwapchainMaintenance1Ext = KhrSwapchainMaintenance1 || extSwapchainMaintenance1;
+        if (presentation && !compact && !hasSwapchainMaintenance1Ext)
         {
             missing.Add(khrSurfaceMaintenance1 && extSurfaceMaintenance1
                 ? "VK_KHR_swapchain_maintenance1 or VK_EXT_swapchain_maintenance1"
@@ -733,16 +797,21 @@ internal static unsafe partial class VulkanBackend
             result.DeviceName.StartsWith("llvmpipe", StringComparison.OrdinalIgnoreCase);
         bool addressCommandsExtension = !compact && !isLlvmpipe && Backend.HasName(available, VK_KHR_DEVICE_ADDRESS_COMMANDS_EXTENSION_NAME);
         bool unifiedImageLayoutsExtension = !compact && Backend.HasName(available, VK_KHR_UNIFIED_IMAGE_LAYOUTS_EXTENSION_NAME);
-        FeatureSupport features = QueryFeatureSupport(api, PhysicalDevice, compact, presentation, unifiedImageLayoutsExtension, addressCommandsExtension, rayQueryExtensions);
+        FeatureSupport features = QueryFeatureSupport(api, PhysicalDevice, compact, presentation, unifiedImageLayoutsExtension,
+            addressCommandsExtension, rayQueryExtensions, hasDynamicRendering, hasMaintenance4, hasSwapchainMaintenance1Ext);
+        bool useDynamicRendering = hasDynamicRendering && features.DynamicRendering;
+        bool useMaintenance4 = hasMaintenance4 && features.Maintenance4;
+        bool useFormatFeatureFlags2 = hasFormatFeatureFlags2;
+        bool useSwapchainMaintenance1 = presentation && hasSwapchainMaintenance1Ext && features.SwapchainMaintenance1;
         bool requiredFeatures =
-            features.ShaderInt64 &&
+            (features.ShaderInt64 || compact) &&
             features.SamplerAnisotropy &&
             features.DepthBiasClamp &&
             features.FillModeNonSolid &&
             features.IndependentBlend &&
             features.FragmentStoresAndAtomics &&
             features.VertexPipelineStoresAndAtomics &&
-            features.ShaderStorageImageReadWithoutFormat &&
+            (features.ShaderStorageImageReadWithoutFormat || (compact && features.ShaderStorageImageExtendedFormats)) &&
             features.ShaderStorageImageWriteWithoutFormat &&
             features.MultiDrawIndirect &&
             features.DrawIndirectFirstInstance &&
@@ -751,13 +820,15 @@ internal static unsafe partial class VulkanBackend
             features.BufferDeviceAddress &&
             features.TimelineSemaphore &&
             features.Synchronization2 &&
-            features.DynamicRendering &&
-            features.Maintenance4 &&
+            (useDynamicRendering || compact) &&
+            (useMaintenance4 || compact) &&
             (features.TextureCompressionBc || features.TextureCompressionAstc) &&
-            (!presentation || features.SwapchainMaintenance1);
-        bool profileFeatures = compact ? features.ExtendedDynamicState && features.BindlessDescriptors
-            : features.ShaderInt16 && features.StorageBuffer16 && features.StoragePushConstant16 && features.ShaderFloat16 &&
-              features.Maintenance5 && features.DescriptorHeap && features.ShaderUntypedPointers && features.MeshAndTaskShaders;
+            (!presentation || useSwapchainMaintenance1 || compact);
+        bool profileFeatures = compact
+            ? features.ExtendedDynamicState && features.BindlessDescriptors
+            : features.StorageImageArrayNonUniformIndexing && features.ShaderInt16 && features.StorageBuffer16 &&
+              features.StoragePushConstant16 && features.ShaderFloat16 && features.Maintenance5 &&
+              features.DescriptorHeap && features.ShaderUntypedPointers && features.MeshAndTaskShaders;
         if (!requiredFeatures || !profileFeatures)
             return Error.Unsupported;
 
@@ -784,6 +855,13 @@ internal static unsafe partial class VulkanBackend
         result.TextureCompressionEtc2 = features.TextureCompressionEtc2;
         result.StorageInputOutput16 = !compact && features.StorageInputOutput16;
         result.KhrSwapchainMaintenance1 = KhrSwapchainMaintenance1;
+        result.FormatFeatureFlags2 = useFormatFeatureFlags2;
+        result.Maintenance4 = useMaintenance4;
+        result.DynamicRendering = useDynamicRendering;
+        result.SwapchainMaintenance1 = useSwapchainMaintenance1;
+        result.ShaderInt64 = features.ShaderInt64;
+        result.StorageImageReadWithoutFormat = features.ShaderStorageImageReadWithoutFormat;
+        result.StorageImageArrayNonUniformIndexing = features.StorageImageArrayNonUniformIndexing;
 
         uint availableQueueCount;
         api.vkGetPhysicalDeviceQueueFamilyProperties(PhysicalDevice, &availableQueueCount, null);
@@ -847,6 +925,13 @@ internal static unsafe partial class VulkanBackend
         output.TextureCompressionEtc2 = result.TextureCompressionEtc2;
         output.StorageInputOutput16 = result.StorageInputOutput16;
         output.KhrSwapchainMaintenance1 = result.KhrSwapchainMaintenance1;
+        output.FormatFeatureFlags2 = result.FormatFeatureFlags2;
+        output.Maintenance4 = result.Maintenance4;
+        output.DynamicRendering = result.DynamicRendering;
+        output.SwapchainMaintenance1 = result.SwapchainMaintenance1;
+        output.ShaderInt64 = result.ShaderInt64;
+        output.StorageImageReadWithoutFormat = result.StorageImageReadWithoutFormat;
+        output.StorageImageArrayNonUniformIndexing = result.StorageImageArrayNonUniformIndexing;
         output.HeapProperties = result.HeapProperties;
         output.Vulkan12Properties = result.Vulkan12Properties;
         output.RayQueryProperties = result.RayQueryProperties;
@@ -863,8 +948,15 @@ internal static unsafe partial class VulkanBackend
         return new GPUException(error, message);
     }
 
-    internal static Vk.VkFormatFeatureFlags2 OptimalFormatFeatures(Vk.VkInstanceApi api, Vk.VkPhysicalDevice PhysicalDevice, Format format)
+    internal static Vk.VkFormatFeatureFlags2 OptimalFormatFeatures(Vk.VkInstanceApi api, Vk.VkPhysicalDevice PhysicalDevice, Format format,
+        bool hasFormatFeatureFlags2 = true)
     {
+        if (!hasFormatFeatureFlags2)
+        {
+            Vk.VkFormatProperties2 legacyProperties = new();
+            api.vkGetPhysicalDeviceFormatProperties2(PhysicalDevice, Backend.ToVk(format), &legacyProperties);
+            return (Vk.VkFormatFeatureFlags2)(ulong)legacyProperties.formatProperties.optimalTilingFeatures;
+        }
         Vk.VkFormatProperties3 properties3 = new();
         Vk.VkFormatProperties2 properties2 = new() { pNext = &properties3 };
         api.vkGetPhysicalDeviceFormatProperties2(PhysicalDevice, Backend.ToVk(format), &properties2);
@@ -883,6 +975,19 @@ internal static unsafe partial class VulkanBackend
                 queueFamilyIndexCount = device.QueueFamilyCount,
                 pQueueFamilyIndices = QueueFamilies,
             };
+            if (!device.Maintenance4)
+            {
+                Backend.CheckVk(device.Api.vkCreateBuffer(&bufferInfo, null, out Vk.VkBuffer buffer), "vkCreateBuffer (requirements)");
+                try
+                {
+                    device.Api.vkGetBufferMemoryRequirements(buffer, out Vk.VkMemoryRequirements legacyRequirements);
+                    return legacyRequirements;
+                }
+                finally
+                {
+                    device.Api.vkDestroyBuffer(buffer, null);
+                }
+            }
             Vk.VkDeviceBufferMemoryRequirements requirementsInfo = new() { pCreateInfo = &bufferInfo };
             Vk.VkMemoryRequirements2 requirements = new();
             device.Dispatch.GetDeviceBufferMemoryRequirements(device.VkDevice, &requirementsInfo, &requirements);
@@ -939,6 +1044,20 @@ internal static unsafe partial class VulkanBackend
 
     internal static Vk.VkMemoryRequirements ImageMemoryRequirements(VulkanDeviceBase device, Vk.VkImageCreateInfo* ImageInfo)
     {
+        if (!device.Maintenance4)
+        {
+            Backend.CheckVk(device.Api.vkCreateImage(ImageInfo, null, out Vk.VkImage image), "vkCreateImage (requirements)");
+            try
+            {
+                Vk.VkMemoryRequirements legacyRequirements = default;
+                device.Dispatch.GetImageMemoryRequirements(device.VkDevice, image, &legacyRequirements);
+                return legacyRequirements;
+            }
+            finally
+            {
+                device.Api.vkDestroyImage(image, null);
+            }
+        }
         Vk.VkDeviceImageMemoryRequirements requirementsInfo = new() { pCreateInfo = ImageInfo };
         Vk.VkMemoryRequirements2 requirements = new();
         device.Dispatch.GetDeviceImageMemoryRequirements(device.VkDevice, &requirementsInfo, &requirements);
@@ -993,7 +1112,7 @@ internal static unsafe partial class VulkanBackend
 
             const TextureUsage broadTextureUsage = TextureUsage.Sampled | TextureUsage.Storage | TextureUsage.TransferDestination;
             Vk.VkFormatFeatureFlags2 broadFeatures = device.FormatFeatures[(int)Format.Rgba32Float];
-            Vk.VkFormatFeatureFlags2 broadRequiredFeatures = Backend.RequiredFormatFeatures(broadTextureUsage);
+            Vk.VkFormatFeatureFlags2 broadRequiredFeatures = device.RequiredFormatFeatures(broadTextureUsage);
             if ((broadFeatures & broadRequiredFeatures) == broadRequiredFeatures)
             {
                 uint probe3dSize = device.PhysicalProperties.limits.maxImageDimension3D < 2048
@@ -1015,7 +1134,7 @@ internal static unsafe partial class VulkanBackend
             {
                 Format.D16Unorm, Format.D24UnormS8Uint, Format.D32Float, Format.S8Uint, Format.D32FloatS8Uint,
             };
-            Vk.VkFormatFeatureFlags2 storageFeatures = Backend.RequiredFormatFeatures(TextureUsage.Storage);
+            Vk.VkFormatFeatureFlags2 storageFeatures = device.RequiredFormatFeatures(TextureUsage.Storage);
             foreach (Format format in depthStencilFormats)
             {
                 Vk.VkFormatFeatureFlags2 features = device.FormatFeatures[(int)format];

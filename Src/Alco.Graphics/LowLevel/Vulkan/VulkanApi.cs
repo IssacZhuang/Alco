@@ -8,6 +8,7 @@ using static global::Alco.Graphics.LowLevel.VulkanBackend;
 using static Vulkan.Vulkan;
 
 using Alco.Graphics;
+using Alco.Graphics.Slang;
 
 namespace Alco.Graphics.LowLevel;
 
@@ -113,6 +114,12 @@ internal abstract unsafe partial class VulkanDeviceBase
         device.WaylandSurfaceEnabled = presentation && OperatingSystem.IsLinux() && Backend.HasName(instanceAvailable, VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME);
         bool khrSurfaceMaintenance1 = presentation && Backend.HasName(instanceAvailable, VK_KHR_SURFACE_MAINTENANCE_1_EXTENSION_NAME);
         bool extSurfaceMaintenance1 = presentation && Backend.HasName(instanceAvailable, VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME);
+        bool hasGetSurfaceCapabilities2 = presentation && Backend.HasName(instanceAvailable, VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME);
+        if (!hasGetSurfaceCapabilities2)
+        {
+            khrSurfaceMaintenance1 = false;
+            extSurfaceMaintenance1 = false;
+        }
         if (presentation)
         {
             System.Collections.Generic.List<string> missing = new();
@@ -121,8 +128,9 @@ internal abstract unsafe partial class VulkanDeviceBase
                 missing.Add("VK_KHR_win32_surface");
             if (!device.Win32SurfaceEnabled && !device.XlibSurfaceEnabled && !device.XcbSurfaceEnabled && !device.WaylandSurfaceEnabled)
                 missing.Add("a supported Win32, Xlib, Xcb, or Wayland surface extension");
-            Backend.NoteMissingExtension(instanceAvailable, VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME, missing);
-            if (!khrSurfaceMaintenance1 && !extSurfaceMaintenance1)
+            if (!compact || khrSurfaceMaintenance1 || extSurfaceMaintenance1)
+                Backend.NoteMissingExtension(instanceAvailable, VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME, missing);
+            if (!compact && !khrSurfaceMaintenance1 && !extSurfaceMaintenance1)
                 missing.Add("VK_KHR_surface_maintenance1 or VK_EXT_surface_maintenance1");
             if (missing.Count != 0)
             {
@@ -168,8 +176,9 @@ internal abstract unsafe partial class VulkanDeviceBase
             if (device.WaylandSurfaceEnabled)
                 enabledInstanceExtensions[enabledInstanceExtensionCount++] =
                     CopyExtensionName(VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME, nameStorage, ref instanceNameCursor);
-            enabledInstanceExtensions[enabledInstanceExtensionCount++] =
-                CopyExtensionName(VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME, nameStorage, ref instanceNameCursor);
+            if (hasGetSurfaceCapabilities2)
+                enabledInstanceExtensions[enabledInstanceExtensionCount++] =
+                    CopyExtensionName(VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME, nameStorage, ref instanceNameCursor);
             if (khrSurfaceMaintenance1)
                 enabledInstanceExtensions[enabledInstanceExtensionCount++] =
                     CopyExtensionName(VK_KHR_SURFACE_MAINTENANCE_1_EXTENSION_NAME, nameStorage, ref instanceNameCursor);
@@ -268,8 +277,15 @@ internal abstract unsafe partial class VulkanDeviceBase
         device.MaxTimelineValueDifference = selected.Vulkan12Properties.maxTimelineSemaphoreValueDifference;
         device.MemoryProperties = selected.MemoryProperties;
         device.KhrSwapchainMaintenance1 = selected.KhrSwapchainMaintenance1;
+        device.FormatFeatureFlags2 = selected.FormatFeatureFlags2;
+        device.Maintenance4 = selected.Maintenance4;
+        device.DynamicRendering = selected.DynamicRendering;
+        device.SwapchainMaintenance1 = selected.SwapchainMaintenance1;
+        device.ShaderInt64 = selected.ShaderInt64;
+        device.StorageImageReadWithoutFormat = selected.StorageImageReadWithoutFormat;
+        device.StorageImageArrayNonUniformIndexing = selected.StorageImageArrayNonUniformIndexing;
         for (int value = 0; value < Backend.FormatCount; ++value)
-            device.FormatFeatures[value] = OptimalFormatFeatures(device.InstanceApi, device.PhysicalDevice, (Format)value);
+            device.FormatFeatures[value] = OptimalFormatFeatures(device.InstanceApi, device.PhysicalDevice, (Format)value, device.FormatFeatureFlags2);
 
         // Rebuild the feature chain to enable the requested feature set on the created device.
         Vk.VkPhysicalDeviceFeatures2 enabledFeatures = new();
@@ -290,23 +306,32 @@ internal abstract unsafe partial class VulkanDeviceBase
         Vk.VkPhysicalDeviceAccelerationStructureFeaturesKHR enabledAccelerationStructure = new() { accelerationStructure = true };
         Vk.VkPhysicalDeviceRayQueryFeaturesKHR enabledRayQuery = new() { rayQuery = true };
         Vk.VkPhysicalDeviceSwapchainMaintenance1FeaturesKHR enabledSwapchainMaintenance1 = new() { swapchainMaintenance1 = true };
-        void* presentationFeatures = presentation ? &enabledSwapchainMaintenance1 : null;
+        void* presentationFeatures = (presentation && selected.SwapchainMaintenance1) ? &enabledSwapchainMaintenance1 : null;
         enabledFeatures.pNext = &enabledVulkan11;
         enabledVulkan11.pNext = &enabledVulkan12;
         if (compact)
         {
+            void* compactTail = presentationFeatures;
+            if (selected.Maintenance4)
+            {
+                maintenance4.pNext = compactTail;
+                compactTail = &maintenance4;
+            }
+            if (selected.DynamicRendering)
+            {
+                dynamicRendering.pNext = compactTail;
+                compactTail = &dynamicRendering;
+            }
+            extendedDynamicState.pNext = compactTail;
+            synchronization2.pNext = &extendedDynamicState;
             enabledVulkan12.pNext = &synchronization2;
-            synchronization2.pNext = &dynamicRendering;
-            dynamicRendering.pNext = &maintenance4;
-            maintenance4.pNext = &extendedDynamicState;
-            extendedDynamicState.pNext = presentationFeatures;
 
             enabledFeatures.features.shaderSampledImageArrayDynamicIndexing = true;
             enabledFeatures.features.shaderStorageImageArrayDynamicIndexing = true;
             enabledVulkan12.descriptorIndexing = true;
             enabledVulkan12.runtimeDescriptorArray = true;
             enabledVulkan12.shaderSampledImageArrayNonUniformIndexing = true;
-            enabledVulkan12.shaderStorageImageArrayNonUniformIndexing = true;
+            enabledVulkan12.shaderStorageImageArrayNonUniformIndexing = selected.StorageImageArrayNonUniformIndexing;
             enabledVulkan12.descriptorBindingSampledImageUpdateAfterBind = true;
             enabledVulkan12.descriptorBindingStorageImageUpdateAfterBind = true;
             enabledVulkan12.descriptorBindingPartiallyBound = true;
@@ -335,7 +360,7 @@ internal abstract unsafe partial class VulkanDeviceBase
         device.TextureCompressionEtc2 = selected.TextureCompressionEtc2;
         enabledFeatures.features.imageCubeArray = selected.ImageCubeArray;
         enabledFeatures.features.samplerAnisotropy = true;
-        enabledFeatures.features.shaderInt64 = true;
+        enabledFeatures.features.shaderInt64 = !compact || selected.ShaderInt64;
         enabledFeatures.features.depthBiasClamp = true;
         enabledFeatures.features.fillModeNonSolid = true;
         enabledFeatures.features.independentBlend = true;
@@ -344,8 +369,9 @@ internal abstract unsafe partial class VulkanDeviceBase
         enabledFeatures.features.textureCompressionETC2 = selected.TextureCompressionEtc2;
         enabledFeatures.features.fragmentStoresAndAtomics = true;
         enabledFeatures.features.vertexPipelineStoresAndAtomics = true;
-        enabledFeatures.features.shaderStorageImageReadWithoutFormat = true;
+        enabledFeatures.features.shaderStorageImageReadWithoutFormat = !compact || selected.StorageImageReadWithoutFormat;
         enabledFeatures.features.shaderStorageImageWriteWithoutFormat = true;
+        enabledFeatures.features.shaderStorageImageExtendedFormats = compact && !selected.StorageImageReadWithoutFormat;
         enabledFeatures.features.multiDrawIndirect = true;
         enabledFeatures.features.drawIndirectFirstInstance = true;
         enabledVulkan11.shaderDrawParameters = true;
@@ -391,14 +417,17 @@ internal abstract unsafe partial class VulkanDeviceBase
         {
             enabledDeviceExtensions[enabledDeviceExtensionCount++] =
                 CopyExtensionName(VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME, deviceNameStorage, ref deviceNameCursor);
-            enabledDeviceExtensions[enabledDeviceExtensionCount++] =
-                CopyExtensionName(VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME, deviceNameStorage, ref deviceNameCursor);
+            if (selected.DynamicRendering)
+                enabledDeviceExtensions[enabledDeviceExtensionCount++] =
+                    CopyExtensionName(VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME, deviceNameStorage, ref deviceNameCursor);
             enabledDeviceExtensions[enabledDeviceExtensionCount++] =
                 CopyExtensionName(VK_KHR_COPY_COMMANDS_2_EXTENSION_NAME, deviceNameStorage, ref deviceNameCursor);
-            enabledDeviceExtensions[enabledDeviceExtensionCount++] =
-                CopyExtensionName(VK_KHR_MAINTENANCE_4_EXTENSION_NAME, deviceNameStorage, ref deviceNameCursor);
-            enabledDeviceExtensions[enabledDeviceExtensionCount++] =
-                CopyExtensionName(VK_KHR_FORMAT_FEATURE_FLAGS_2_EXTENSION_NAME, deviceNameStorage, ref deviceNameCursor);
+            if (selected.Maintenance4)
+                enabledDeviceExtensions[enabledDeviceExtensionCount++] =
+                    CopyExtensionName(VK_KHR_MAINTENANCE_4_EXTENSION_NAME, deviceNameStorage, ref deviceNameCursor);
+            if (selected.FormatFeatureFlags2)
+                enabledDeviceExtensions[enabledDeviceExtensionCount++] =
+                    CopyExtensionName(VK_KHR_FORMAT_FEATURE_FLAGS_2_EXTENSION_NAME, deviceNameStorage, ref deviceNameCursor);
             enabledDeviceExtensions[enabledDeviceExtensionCount++] =
                 CopyExtensionName(VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME, deviceNameStorage, ref deviceNameCursor);
         }
@@ -430,9 +459,10 @@ internal abstract unsafe partial class VulkanDeviceBase
         {
             enabledDeviceExtensions[enabledDeviceExtensionCount++] =
                 CopyExtensionName(VK_KHR_SWAPCHAIN_EXTENSION_NAME, deviceNameStorage, ref deviceNameCursor);
-            enabledDeviceExtensions[enabledDeviceExtensionCount++] = CopyExtensionName(
-                selected.KhrSwapchainMaintenance1 ? VK_KHR_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME : VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME,
-                deviceNameStorage, ref deviceNameCursor);
+            if (selected.SwapchainMaintenance1)
+                enabledDeviceExtensions[enabledDeviceExtensionCount++] = CopyExtensionName(
+                    selected.KhrSwapchainMaintenance1 ? VK_KHR_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME : VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME,
+                    deviceNameStorage, ref deviceNameCursor);
         }
 
         Vk.VkDeviceCreateInfo deviceInfo = new()
@@ -446,7 +476,10 @@ internal abstract unsafe partial class VulkanDeviceBase
         Backend.CheckVk(device.InstanceApi.vkCreateDevice(device.PhysicalDevice, &deviceInfo, null, out device.VkDevice), "vkCreateDevice");
         device.DeviceCreated = true;
         device.Api = Vk.Vulkan.GetApi(device.Instance, device.VkDevice);
-        device.Dispatch = new VulkanNativeDispatch(device.Api, compact);
+        device.Dispatch = new VulkanNativeDispatch(device.InstanceApi, device.VkDevice, device.Api, compact,
+            device.DynamicRendering, device.Maintenance4, presentation && !device.SwapchainMaintenance1);
+        if (!device.DynamicRendering)
+            device.RenderPassCache = new VulkanRenderPassCache(device);
         uint firstCreatedQueue = 0;
         for (uint type = 0; type < Backend.QueueTypeCount; ++type)
         {
@@ -488,8 +521,8 @@ internal abstract unsafe partial class VulkanDeviceBase
         }
 
         if (presentation && (device.Api.vkCreateSwapchainKHR_ptr == default || device.Api.vkAcquireNextImageKHR_ptr == default ||
-            device.Api.vkQueuePresentKHR_ptr == default || (selected.KhrSwapchainMaintenance1
-                ? device.Api.vkReleaseSwapchainImagesKHR_ptr == default : device.Api.vkReleaseSwapchainImagesEXT_ptr == default)))
+            device.Api.vkQueuePresentKHR_ptr == default || (selected.SwapchainMaintenance1 && (selected.KhrSwapchainMaintenance1
+                ? device.Api.vkReleaseSwapchainImagesKHR_ptr == default : device.Api.vkReleaseSwapchainImagesEXT_ptr == default))))
         {
             throw CreationFailure(Error.DriverError, "The graphics driver did not provide the enabled Vulkan presentation commands.");
         }
@@ -573,8 +606,12 @@ internal abstract unsafe partial class VulkanDeviceBase
                 break;
         }
 
+        if (!StorageImageReadWithoutFormat && Backend.HasFlag(usage, TextureUsage.Storage) &&
+            SpirvCompactBindings.StorageImageFormatId(format) == 0)
+            return false;
+
         Vk.VkFormatFeatureFlags2 available = this.FormatFeatures[(int)format];
-        Vk.VkFormatFeatureFlags2 required = Backend.RequiredFormatFeatures(usage);
+        Vk.VkFormatFeatureFlags2 required = this.RequiredFormatFeatures(usage);
         return (available & required) == required;
     }
 

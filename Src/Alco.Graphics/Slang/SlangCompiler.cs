@@ -23,6 +23,7 @@ internal sealed class SlangCompilerOptions
     internal string? TargetProfile { get; init; }
     internal int MatrixLayoutMode { get; init; } = SlangNative.SLANG_MATRIX_LAYOUT_COLUMN_MAJOR;
     internal bool ForceCLayout { get; init; }
+    internal CompactShaderCompat CompactCompat { get; init; }
     internal Action<string>? Log { get; init; }
 
     internal static string GetDefaultTargetProfile(SlangCodeTarget target) => target switch
@@ -138,11 +139,24 @@ internal sealed class SlangCompileSession : IDisposable
         }
         """;
 
+    private const string VulkanCompactUniformStorageDescriptorAdapterSource = """
+        [ForceInline]
+        export T getDescriptorFromHandle<T : IOpaqueDescriptor>(DescriptorHandle<T> handleValue)
+        {
+            if (T.kind == DescriptorKind.Texture && T.descriptorAccess != DescriptorAccess.Read)
+                return defaultGetDescriptorFromHandle(handleValue, BindlessDescriptorOptions.None);
+            return defaultGetDescriptorFromHandle(nonuniform(handleValue), BindlessDescriptorOptions.None);
+        }
+        """;
+
     internal static readonly byte[] DxilDescriptorAdapterHash =
         SHA256.HashData(Encoding.UTF8.GetBytes(DxilDescriptorAdapterSource));
 
     internal static readonly byte[] VulkanCompactDescriptorAdapterHash =
         SHA256.HashData(Encoding.UTF8.GetBytes(VulkanCompactDescriptorAdapterSource));
+
+    internal static readonly byte[] VulkanCompactUniformStorageDescriptorAdapterHash =
+        SHA256.HashData(Encoding.UTF8.GetBytes(VulkanCompactUniformStorageDescriptorAdapterSource));
 
     internal static bool IsInternalAdapterModule(string? moduleName) =>
         moduleName is "alco_dxil_descriptors" or "alco_vkcompact_descriptors";
@@ -152,6 +166,7 @@ internal sealed class SlangCompileSession : IDisposable
     private readonly SlangFileSystemExt? _fileSystem;
     private readonly SlangModule? _descriptorAdapter;
     private readonly SlangCodeTarget Target;
+    private readonly CompactShaderCompat _compactCompat;
     private readonly int MetalLibProfile;
     private readonly int OptimizationLevel;
     private readonly Action<string>? _log;
@@ -168,6 +183,7 @@ internal sealed class SlangCompileSession : IDisposable
     {
         _globalSession = globalSession;
         Target = options.Target;
+        _compactCompat = options.CompactCompat;
         OptimizationLevel = options.OptimizationLevel;
         _log = options.Log;
         if (options.ByteLoader != null && options.PathProbe != null && options.PathCanonicalizer != null)
@@ -324,7 +340,11 @@ internal sealed class SlangCompileSession : IDisposable
             if (Target is SlangCodeTarget.Dxil or SlangCodeTarget.SpirvCompact)
             {
                 string name = Target == SlangCodeTarget.Dxil ? "alco_dxil_descriptors" : "alco_vkcompact_descriptors";
-                string source = Target == SlangCodeTarget.Dxil ? DxilDescriptorAdapterSource : VulkanCompactDescriptorAdapterSource;
+                string source = Target == SlangCodeTarget.Dxil
+                    ? DxilDescriptorAdapterSource
+                    : ((_compactCompat & CompactShaderCompat.NoStorageImageArrayNonUniformIndexing) != 0
+                        ? VulkanCompactUniformStorageDescriptorAdapterSource
+                        : VulkanCompactDescriptorAdapterSource);
                 _descriptorAdapter = _session.LoadModuleFromSource(name, name + ".slang", System.Text.Encoding.UTF8.GetBytes(source), out string? diagnostics);
                 if (_descriptorAdapter == null || HasErrors(diagnostics))
                     throw new ShaderCompilationException($"Shader compiler failed to load the {Target} descriptor adapter: {diagnostics}");
@@ -844,7 +864,7 @@ internal sealed class SlangCompileSession : IDisposable
                         code[i] = _globalSession.CompileMetalLibrary(code[i], entries[i].Name, SlangStageOf(entries[i].Stage),
                             MetalLibProfile, OptimizationLevel);
                     else if (Target == SlangCodeTarget.SpirvCompact)
-                        code[i] = SpirvCompactBindings.Lower(code[i], $"{programName}.{entries[i].Name}");
+                        code[i] = SpirvCompactBindings.Lower(code[i], $"{programName}.{entries[i].Name}", _compactCompat);
                 }
 
                 ShaderReflection reflection = SlangLayoutReader.ReadProgramReflection(

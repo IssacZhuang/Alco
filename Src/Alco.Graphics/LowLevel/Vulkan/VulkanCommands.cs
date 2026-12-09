@@ -86,7 +86,7 @@ internal static unsafe partial class VulkanBackend
             };
             signals[signalCount++] = new Vk.VkSemaphoreSubmitInfo
             {
-                semaphore = present.Context.Rendered,
+                semaphore = present.CurrentRenderedSemaphore,
                 stageMask = Vk.VkPipelineStageFlags2.AllCommands,
             };
             ulong value = present.NextRetirementValue();
@@ -287,7 +287,6 @@ internal abstract unsafe partial class VulkanCommandBuffer
             : (depthView != null ? depthView : stencilView);
         Debug.Assert(areaView != null, "beginRenderPass requires an attachment to determine the render area");
 
-        Vk.VkRenderingAttachmentInfo* colorAttachments = stackalloc Vk.VkRenderingAttachmentInfo[(int)Backend.MaxColorAttachments];
         for (int index = 0; index < desc.Colors.Length; ++index)
         {
             GPUColorAttachment attachment = desc.Colors[index];
@@ -306,51 +305,66 @@ internal abstract unsafe partial class VulkanCommandBuffer
                     resolveView.Width == areaView.Width && resolveView.Height == areaView.Height, "resolve views match the render area");
                 Debug.Assert(flags == RenderingFlags.None, "color resolve does not support pass continuation");
             }
-            Vk.VkClearColorValue clear = new();
-            clear.float32[0] = attachment.Clear.X;
-            clear.float32[1] = attachment.Clear.Y;
-            clear.float32[2] = attachment.Clear.Z;
-            clear.float32[3] = attachment.Clear.W;
-            colorAttachments[index] = new Vk.VkRenderingAttachmentInfo
-            {
-                imageView = view.View,
-                imageLayout = Vk.VkImageLayout.General,
-                resolveMode = resolveView != null ? Vk.VkResolveModeFlags.Average : Vk.VkResolveModeFlags.None,
-                resolveImageView = resolveView != null ? resolveView.View : default,
-                resolveImageLayout = Vk.VkImageLayout.General,
-                loadOp = (Vk.VkAttachmentLoadOp)attachment.Load,
-                storeOp = (Vk.VkAttachmentStoreOp)attachment.Store,
-                clearValue = new Vk.VkClearValue { color = clear },
-            };
         }
 
-        Vk.VkRenderingAttachmentInfo depthAttachment = new()
+        if (this.Owner.DynamicRendering)
         {
-            imageView = depthView != null ? depthView.View : default,
-            imageLayout = Vk.VkImageLayout.General,
-            loadOp = (Vk.VkAttachmentLoadOp)desc.Depth.Load,
-            storeOp = (Vk.VkAttachmentStoreOp)desc.Depth.Store,
-            clearValue = new Vk.VkClearValue { depthStencil = new Vk.VkClearDepthStencilValue(desc.Depth.Clear, 0) },
-        };
-        Vk.VkRenderingAttachmentInfo stencilAttachment = new()
+            Vk.VkRenderingAttachmentInfo* colorAttachments = stackalloc Vk.VkRenderingAttachmentInfo[(int)Backend.MaxColorAttachments];
+            for (int index = 0; index < desc.Colors.Length; ++index)
+            {
+                GPUColorAttachment attachment = desc.Colors[index];
+                VulkanRenderView view = (VulkanRenderView)attachment.RenderView!;
+                VulkanRenderView? resolveView = (VulkanRenderView?)attachment.ResolveView;
+                Vk.VkClearColorValue clear = new();
+                clear.float32[0] = attachment.Clear.X;
+                clear.float32[1] = attachment.Clear.Y;
+                clear.float32[2] = attachment.Clear.Z;
+                clear.float32[3] = attachment.Clear.W;
+                colorAttachments[index] = new Vk.VkRenderingAttachmentInfo
+                {
+                    imageView = view.View,
+                    imageLayout = Vk.VkImageLayout.General,
+                    resolveMode = resolveView != null ? Vk.VkResolveModeFlags.Average : Vk.VkResolveModeFlags.None,
+                    resolveImageView = resolveView != null ? resolveView.View : default,
+                    resolveImageLayout = Vk.VkImageLayout.General,
+                    loadOp = (Vk.VkAttachmentLoadOp)attachment.Load,
+                    storeOp = (Vk.VkAttachmentStoreOp)attachment.Store,
+                    clearValue = new Vk.VkClearValue { color = clear },
+                };
+            }
+
+            Vk.VkRenderingAttachmentInfo depthAttachment = new()
+            {
+                imageView = depthView != null ? depthView.View : default,
+                imageLayout = Vk.VkImageLayout.General,
+                loadOp = (Vk.VkAttachmentLoadOp)desc.Depth.Load,
+                storeOp = (Vk.VkAttachmentStoreOp)desc.Depth.Store,
+                clearValue = new Vk.VkClearValue { depthStencil = new Vk.VkClearDepthStencilValue(desc.Depth.Clear, 0) },
+            };
+            Vk.VkRenderingAttachmentInfo stencilAttachment = new()
+            {
+                imageView = stencilView != null ? stencilView.View : default,
+                imageLayout = Vk.VkImageLayout.General,
+                loadOp = (Vk.VkAttachmentLoadOp)desc.Stencil.Load,
+                storeOp = (Vk.VkAttachmentStoreOp)desc.Stencil.Store,
+                clearValue = new Vk.VkClearValue { depthStencil = new Vk.VkClearDepthStencilValue(0, desc.Stencil.Clear) },
+            };
+            Vk.VkRenderingInfo renderingInfo = new()
+            {
+                flags = (Vk.VkRenderingFlags)flags,
+                renderArea = new Vk.VkRect2D(0, 0, areaView.Width, areaView.Height),
+                layerCount = 1,
+                colorAttachmentCount = (uint)desc.Colors.Length,
+                pColorAttachments = colorAttachments,
+                pDepthAttachment = depthView != null ? &depthAttachment : null,
+                pStencilAttachment = stencilView != null ? &stencilAttachment : null,
+            };
+            this.Owner.Dispatch.CmdBeginRendering(this.Handle, &renderingInfo);
+        }
+        else
         {
-            imageView = stencilView != null ? stencilView.View : default,
-            imageLayout = Vk.VkImageLayout.General,
-            loadOp = (Vk.VkAttachmentLoadOp)desc.Stencil.Load,
-            storeOp = (Vk.VkAttachmentStoreOp)desc.Stencil.Store,
-            clearValue = new Vk.VkClearValue { depthStencil = new Vk.VkClearDepthStencilValue(0, desc.Stencil.Clear) },
-        };
-        Vk.VkRenderingInfo renderingInfo = new()
-        {
-            flags = (Vk.VkRenderingFlags)flags,
-            renderArea = new Vk.VkRect2D(0, 0, areaView.Width, areaView.Height),
-            layerCount = 1,
-            colorAttachmentCount = (uint)desc.Colors.Length,
-            pColorAttachments = colorAttachments,
-            pDepthAttachment = depthView != null ? &depthAttachment : null,
-            pStencilAttachment = stencilView != null ? &stencilAttachment : null,
-        };
-        this.Owner.Dispatch.CmdBeginRendering(this.Handle, &renderingInfo);
+            BeginLegacyRenderPass(this, desc, flags, areaView);
+        }
 
         Viewport viewport = new()
         {
@@ -368,7 +382,10 @@ internal abstract unsafe partial class VulkanCommandBuffer
     /// <summary>Ends the current render pass.</summary>
     public override void EndRenderPass()
     {
-        this.Owner.Dispatch.CmdEndRendering(this.Handle);
+        if (this.Owner.DynamicRendering)
+            this.Owner.Dispatch.CmdEndRendering(this.Handle);
+        else
+            EndLegacyRenderPass(this);
     }
 
     /// <summary>Records a non-indexed draw.</summary>

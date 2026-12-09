@@ -35,11 +35,25 @@ internal static unsafe partial class VulkanBackend
         if (Backend.HasFlag(desc.Usage, TextureUsage.DepthStencilAttachment)) usage |= Vk.VkImageUsageFlags.DepthStencilAttachment;
         if (Backend.HasFlag(desc.Usage, TextureUsage.TransferSource)) usage |= Vk.VkImageUsageFlags.TransferSrc;
         if (Backend.HasFlag(desc.Usage, TextureUsage.TransferDestination)) usage |= Vk.VkImageUsageFlags.TransferDst;
+        if (!device.DynamicRendering)
+        {
+            Vk.VkFormatFeatureFlags2 features = device.FormatFeatures[(int)desc.Format];
+            if (desc.SampleCount > 1 && Backend.HasFlag(desc.Usage, TextureUsage.ColorAttachment) &&
+                (features & Vk.VkFormatFeatureFlags2.TransferSrc) != 0)
+            {
+                usage |= Vk.VkImageUsageFlags.TransferSrc;
+            }
+            if (desc.SampleCount == 1 && Backend.IsColorResolveTarget(desc.Type, desc.Usage) &&
+                Backend.SupportsColorResolve(desc.Format) && (features & Vk.VkFormatFeatureFlags2.TransferDst) != 0)
+            {
+                usage |= Vk.VkImageUsageFlags.TransferDst;
+            }
+        }
 
         Vk.VkImageType imageType = Backend.ToVk(desc.Type);
         Vk.VkFormat format = Backend.ToVk(desc.Format);
         Vk.VkFormatFeatureFlags2 sampledFeatures = Backend.RequiredFormatFeatures(TextureUsage.Sampled);
-        Vk.VkFormatFeatureFlags2 storageFeatures = Backend.RequiredFormatFeatures(TextureUsage.Storage);
+        Vk.VkFormatFeatureFlags2 storageFeatures = device.RequiredFormatFeatures(TextureUsage.Storage);
         uint viewFormatCount = 1;
         output.ViewFormats[0] = format;
         for (uint value = 0; desc.MutableFormat && value < Backend.FormatCount; ++value)
@@ -229,10 +243,16 @@ internal static unsafe partial class VulkanBackend
             depthAttachmentFormat = Backend.ToVk(DepthFormat),
             stencilAttachmentFormat = Backend.ToVk(StencilFormat),
         };
-        if (flagsInfo != null) flagsInfo->pNext = &renderingInfo;
+        Vk.VkRenderPass legacyRenderPass = default;
+        if (!device.DynamicRendering)
+        {
+            RenderPassKey passKey = RenderPassKey.ForPipeline(ColorTargets, DepthFormat, StencilFormat, sampleCount);
+            legacyRenderPass = device.RenderPassCache!.GetOrCreate(in passKey);
+        }
+        if (flagsInfo != null && device.DynamicRendering) flagsInfo->pNext = &renderingInfo;
         Vk.VkGraphicsPipelineCreateInfo psoInfo = new()
         {
-            pNext = flagsInfo != null ? (void*)flagsInfo : &renderingInfo,
+            pNext = device.DynamicRendering ? (flagsInfo != null ? (void*)flagsInfo : &renderingInfo) : flagsInfo,
             stageCount = stageCount,
             pStages = stages,
             pVertexInputState = mesh ? null : &vertexInput,
@@ -244,6 +264,8 @@ internal static unsafe partial class VulkanBackend
             pColorBlendState = &colorBlend,
             pDynamicState = &dynamicState,
             layout = device.ShaderLayout,
+            renderPass = legacyRenderPass,
+            subpass = 0,
             basePipelineIndex = -1,
         };
         VulkanPso result = new()
@@ -394,6 +416,8 @@ internal sealed unsafe partial class VulkanTexture
             Source = this,
             Width = width,
             Height = height,
+            MipLevel = desc.MipLevel,
+            Slice = desc.Slice,
         };
         Vk.VkImageViewCreateInfo viewInfo = new()
         {
@@ -527,6 +551,7 @@ internal sealed unsafe partial class VulkanCommandPool
             commands.TimestampDestinations = null;
             commands.TimestampResults = null;
             commands.DestroyRayQuery();
+            commands.DestroyTransientFramebuffers();
         }
         this.Owner.Api.vkDestroyCommandPool(this.Handle, null);
     }
