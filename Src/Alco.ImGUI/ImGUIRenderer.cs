@@ -26,6 +26,7 @@ public sealed unsafe class ImGUIRenderer : AutoDisposable
     private readonly HashSet<FontLanguage> _addedLanguages = new();
     private readonly List<PooledBuffer> _vertexBufferPool = new(2);
     private readonly List<PooledBuffer> _indexBufferPool = new(2);
+    private readonly HashSet<Texture> _frameTextures = new();
 
     private IntPtr _imGuiContext;
     private Texture _fontTexture;
@@ -132,6 +133,7 @@ public sealed unsafe class ImGUIRenderer : AutoDisposable
     {
         ObjectDisposedException.ThrowIf(IsDisposed, this);
         IsInFrame = false;
+        _frameTextures.Clear();
         EnsureCurrentContext();
 
         if (_fontTextureDirty)
@@ -148,6 +150,21 @@ public sealed unsafe class ImGUIRenderer : AutoDisposable
         ImGui.NewFrame();
         IsInFrame = true;
         Gizmo.BeginFrame(width, height);
+    }
+
+    /// <summary>
+    /// Retains <paramref name="texture"/> for the active ImGui frame so GC cannot reclaim its
+    /// descriptor slot before the frame is recorded and submitted.
+    /// </summary>
+    /// <param name="texture">The GPU texture referenced by an ImGui draw command in this frame.</param>
+    public void RetainFrameTexture(Texture texture)
+    {
+        if (!IsInFrame || IsDisposed || texture.IsDisposed)
+        {
+            return;
+        }
+
+        _frameTextures.Add(texture);
     }
 
     /// <summary>
@@ -522,6 +539,7 @@ public sealed unsafe class ImGUIRenderer : AutoDisposable
 
         if (disposing)
         {
+            _frameTextures.Clear();
             WaitIfPending(_lastDrawContext, _lastDrawFrameId);
             for (int i = 0; i < _vertexBufferPool.Count; i++)
             {

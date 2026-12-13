@@ -5,7 +5,10 @@ namespace Alco.ImGUI;
 
 public static unsafe partial class ImGui
 {
-    /// <summary>Gets the ImGui texture identifier for a GPU texture, or slot 0 (white) when unavailable.</summary>
+    /// <summary>
+    /// Gets the ImGui texture identifier for a GPU texture, retaining it for the active ImGui frame,
+    /// or slot 0 (white) when unavailable.
+    /// </summary>
     /// <param name="texture">The GPU texture, or null.</param>
     /// <returns>The bindless sampled texture identifier usable with ImGui draw commands.</returns>
     public static IntPtr GetTextureId(Texture? texture)
@@ -16,7 +19,13 @@ public static unsafe partial class ImGui
         }
 
         uint index = texture.SampledIndex;
-        return index == Texture.NoIndex ? IntPtr.Zero : (IntPtr)index;
+        if (index == Texture.NoIndex)
+        {
+            return IntPtr.Zero;
+        }
+
+        ImGUIRenderer.Instance?.RetainFrameTexture(texture);
+        return (IntPtr)index;
     }
 
     /// <summary>Draws a texture with the given screen size.</summary>
