@@ -28,6 +28,8 @@ public static class FileExt
     public const string ImageHDR = ".hdr";
     public const string ImageGIF = ".gif";
     public const string ImageDDS = ".dds";
+    /// <summary>The Scalable Vector Graphics image asset extension (<c>.svg</c>).</summary>
+    public const string ImageSVG = ".svg";
 
     /// <summary>The plain text file extension (<c>.txt</c>).</summary>
     public const string Text = ".txt";

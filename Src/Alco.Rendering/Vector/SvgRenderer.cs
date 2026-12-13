@@ -9,9 +9,30 @@ using Buffer = Alco.Graphics.Buffer;
 
 namespace Alco.Rendering;
 
+/// <summary>Describes one queued SVG compute rasterization job targeting a texture sub-rectangle.</summary>
+/// <param name="Data">Flattened SVG geometry and paint payload.</param>
+/// <param name="Target">Destination storage texture receiving rasterized pixels.</param>
+/// <param name="AtlasOffset">Top-left pixel coordinate of the inner icon rectangle within <paramref name="Target"/>.</param>
+/// <param name="Gutter">Transparent border width in pixels cleared around the icon rectangle.</param>
+public readonly record struct SvgRasterizeJob(
+    SvgRasterizeData Data,
+    Texture Target,
+    uint2 AtlasOffset,
+    uint Gutter);
+
 /// <summary>Compute-based bindless SVG vector rasterizer outputting premultiplied RGBA8 textures.</summary>
 public sealed class SvgRenderer : AutoDisposable
 {
+    private struct JobOffsets
+    {
+        public ulong Edges;
+        public ulong Bboxes;
+        public ulong Meta;
+        public ulong Colors;
+        public ulong Xforms;
+        public ulong Ramps;
+    }
+
     /// <summary>Maximum texture edge length supported for rasterized SVG icons.</summary>
     public const uint MaxTextureSize = 2048;
 
@@ -89,47 +110,105 @@ public sealed class SvgRenderer : AutoDisposable
         ArgumentOutOfRangeException.ThrowIfZero(data.Width);
         ArgumentOutOfRangeException.ThrowIfZero(data.Height);
 
-        ulong edgesBytes = (ulong)data.Edges.Count * (ulong)sizeof(Vector4);
-        ulong bboxBytes = (ulong)data.ShapeBboxes.Count * (ulong)sizeof(Vector4);
-        ulong metaBytes = (ulong)data.ShapeMeta.Count * (ulong)sizeof(uint4);
-        ulong colorBytes = (ulong)data.ShapeColors.Count * (ulong)sizeof(Vector4);
-        ulong xformBytes = (ulong)data.GradientXforms.Count * (ulong)sizeof(Vector4);
-        ulong rampBytes = (ulong)data.GradientRamps.Count * (ulong)sizeof(Vector4);
+        SvgRasterizeJob job = new(data, target, default, 0u);
+        RecordRasterizeBatch(context, MemoryMarshal.CreateReadOnlySpan(ref job, 1));
+    }
+
+    /// <summary>Uploads geometry for all <paramref name="jobs"/> into one pooled buffer and dispatches them in a single compute scope with one trailing barrier.</summary>
+    /// <param name="context">Active recording frame context (between scopes).</param>
+    /// <param name="jobs">Span of rasterization jobs targeting standalone or atlas textures.</param>
+    public unsafe void RecordRasterizeBatch(RenderContext context, ReadOnlySpan<SvgRasterizeJob> jobs)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        if (jobs.IsEmpty)
+            return;
 
         const ulong dummyBytes = 16;
-        ulong offsetEdges = dummyBytes;
-        ulong offsetBbox = offsetEdges + Align16(edgesBytes);
-        ulong offsetMeta = offsetBbox + Align16(bboxBytes);
-        ulong offsetColors = offsetMeta + Align16(metaBytes);
-        ulong offsetXforms = offsetColors + Align16(colorBytes);
-        ulong offsetRamps = offsetXforms + Align16(xformBytes);
-        ulong totalBytes = offsetRamps + Align16(rampBytes);
+        ulong cursor = dummyBytes;
+        Span<JobOffsets> stackOffsets = stackalloc JobOffsets[32];
+        Span<JobOffsets> offsets = jobs.Length <= 32
+            ? stackOffsets[..jobs.Length]
+            : new JobOffsets[jobs.Length];
 
-        Buffer geometry = AcquireBuffer(context, totalBytes);
-        WriteList(geometry, CollectionsMarshal.AsSpan(data.Edges), offsetEdges);
-        WriteList(geometry, CollectionsMarshal.AsSpan(data.ShapeBboxes), offsetBbox);
-        WriteList(geometry, CollectionsMarshal.AsSpan(data.ShapeMeta), offsetMeta);
-        WriteList(geometry, CollectionsMarshal.AsSpan(data.ShapeColors), offsetColors);
-        WriteList(geometry, CollectionsMarshal.AsSpan(data.GradientXforms), offsetXforms);
-        WriteList(geometry, CollectionsMarshal.AsSpan(data.GradientRamps), offsetRamps);
+        for (int i = 0; i < jobs.Length; ++i)
+        {
+            SvgRasterizeData data = jobs[i].Data;
+            ArgumentNullException.ThrowIfNull(data);
+            ArgumentNullException.ThrowIfNull(jobs[i].Target);
+            ArgumentOutOfRangeException.ThrowIfZero(data.Width);
+            ArgumentOutOfRangeException.ThrowIfZero(data.Height);
 
-        _material.SetBuffer("Edges", geometry, data.Edges.Count > 0 ? offsetEdges : 0);
-        _material.SetBuffer("ShapeBboxes", geometry, data.ShapeBboxes.Count > 0 ? offsetBbox : 0);
-        _material.SetBuffer("ShapeMeta", geometry, data.ShapeMeta.Count > 0 ? offsetMeta : 0);
-        _material.SetBuffer("ShapeColors", geometry, data.ShapeColors.Count > 0 ? offsetColors : 0);
-        _material.SetBuffer("GradientXforms", geometry, data.GradientXforms.Count > 0 ? offsetXforms : 0);
-        _material.SetBuffer("GradientRamps", geometry, data.GradientRamps.Count > 0 ? offsetRamps : 0);
-        _material.SetStorageTexture("Output", target);
+            ulong edgesBytes = (ulong)data.Edges.Count * (ulong)sizeof(Vector4);
+            ulong bboxBytes = (ulong)data.ShapeBboxes.Count * (ulong)sizeof(Vector4);
+            ulong metaBytes = (ulong)data.ShapeMeta.Count * (ulong)sizeof(uint4);
+            ulong colorBytes = (ulong)data.ShapeColors.Count * (ulong)sizeof(Vector4);
+            ulong xformBytes = (ulong)data.GradientXforms.Count * (ulong)sizeof(Vector4);
+            ulong rampBytes = (ulong)data.GradientRamps.Count * (ulong)sizeof(Vector4);
 
-        uint2 texSize = new(data.Width, data.Height);
-        uint shapeCount = (uint)data.ShapeMeta.Count;
-        _material.SetData("TexSize", ref texSize);
-        _material.SetData("ShapeCount", ref shapeCount);
+            ref JobOffsets jobOffsets = ref offsets[i];
+            jobOffsets.Edges = cursor;
+            cursor += Align16(edgesBytes);
+            jobOffsets.Bboxes = cursor;
+            cursor += Align16(bboxBytes);
+            jobOffsets.Meta = cursor;
+            cursor += Align16(metaBytes);
+            jobOffsets.Colors = cursor;
+            cursor += Align16(colorBytes);
+            jobOffsets.Xforms = cursor;
+            cursor += Align16(xformBytes);
+            jobOffsets.Ramps = cursor;
+            cursor += Align16(rampBytes);
+        }
 
-        Extent3D groups = new((data.Width + 7) / 8, (data.Height + 7) / 8, 1);
+        Buffer geometry = AcquireBuffer(context, cursor);
+        for (int i = 0; i < jobs.Length; ++i)
+        {
+            SvgRasterizeData data = jobs[i].Data;
+            ref readonly JobOffsets jobOffsets = ref offsets[i];
+            WriteList(geometry, CollectionsMarshal.AsSpan(data.Edges), jobOffsets.Edges);
+            WriteList(geometry, CollectionsMarshal.AsSpan(data.ShapeBboxes), jobOffsets.Bboxes);
+            WriteList(geometry, CollectionsMarshal.AsSpan(data.ShapeMeta), jobOffsets.Meta);
+            WriteList(geometry, CollectionsMarshal.AsSpan(data.ShapeColors), jobOffsets.Colors);
+            WriteList(geometry, CollectionsMarshal.AsSpan(data.GradientXforms), jobOffsets.Xforms);
+            WriteList(geometry, CollectionsMarshal.AsSpan(data.GradientRamps), jobOffsets.Ramps);
+        }
+
+        context.Barrier(
+            Stage.Pixel,
+            Access.ShaderRead,
+            Stage.Compute,
+            Access.ShaderWrite);
+
         using (RenderContext.ComputeScope compute = context.BeginCompute())
         {
-            compute.Dispatch(_material, groups);
+            for (int i = 0; i < jobs.Length; ++i)
+            {
+                ref readonly SvgRasterizeJob job = ref jobs[i];
+                ref readonly JobOffsets jobOffsets = ref offsets[i];
+                SvgRasterizeData data = job.Data;
+
+                _material.SetBuffer("Edges", geometry, data.Edges.Count > 0 ? jobOffsets.Edges : 0);
+                _material.SetBuffer("ShapeBboxes", geometry, data.ShapeBboxes.Count > 0 ? jobOffsets.Bboxes : 0);
+                _material.SetBuffer("ShapeMeta", geometry, data.ShapeMeta.Count > 0 ? jobOffsets.Meta : 0);
+                _material.SetBuffer("ShapeColors", geometry, data.ShapeColors.Count > 0 ? jobOffsets.Colors : 0);
+                _material.SetBuffer("GradientXforms", geometry, data.GradientXforms.Count > 0 ? jobOffsets.Xforms : 0);
+                _material.SetBuffer("GradientRamps", geometry, data.GradientRamps.Count > 0 ? jobOffsets.Ramps : 0);
+                _material.SetStorageTexture("Output", job.Target);
+
+                uint2 texSize = new(data.Width, data.Height);
+                uint2 atlasOffset = job.AtlasOffset;
+                uint shapeCount = (uint)data.ShapeMeta.Count;
+                uint gutter = job.Gutter;
+                _material.SetData("TexSize", ref texSize);
+                _material.SetData("AtlasOffset", ref atlasOffset);
+                _material.SetData("ShapeCount", ref shapeCount);
+                _material.SetData("Gutter", ref gutter);
+
+                uint cellW = data.Width + gutter * 2u;
+                uint cellH = data.Height + gutter * 2u;
+                Extent3D groups = new((cellW + 7u) / 8u, (cellH + 7u) / 8u, 1u);
+                compute.Dispatch(_material, groups);
+            }
         }
 
         context.Barrier(

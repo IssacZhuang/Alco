@@ -14,6 +14,7 @@ public static class RenderingSystemGUIExtension
     /// <param name="size">Optional initial canvas logical dimensions.</param>
     /// <param name="glyphCache">Optional shared SDF glyph cache; when <see langword="null"/>, the canvas creates and owns a private instance.</param>
     /// <param name="shaders">Optional shader system override used to resolve UI materials; defaults to <see cref="RenderingSystem.Shaders"/>.</param>
+    /// <param name="svgAtlasCache">Optional shared SVG icon atlas cache; when <see langword="null"/>, the canvas creates and owns a private instance on demand.</param>
     /// <returns>The created <see cref="Canvas"/>.</returns>
     public static Canvas CreateCanvas(
         this RenderingSystem system,
@@ -21,8 +22,9 @@ public static class RenderingSystemGUIExtension
         Font defaultFont,
         Vector2? size = null,
         GlyphCache? glyphCache = null,
-        ShaderSystem? shaders = null)
+        ShaderSystem? shaders = null,
+        SvgAtlasCache? svgAtlasCache = null)
     {
-        return new Canvas(system, inputTracker, defaultFont, size, glyphCache, shaders);
+        return new Canvas(system, inputTracker, defaultFont, size, glyphCache, shaders, svgAtlasCache);
     }
 }

@@ -28,8 +28,10 @@ public struct SvgRasterizeRoot
     public GPUBufferView GradientXforms; // float4 pairs [a,b,c,d], [e,f,fx,fy]
     public GPUBufferView GradientRamps;  // kRampSize straight RGBA per gradient
     public GPUTextureId Output;
-    public uint2 TexSize;
     public uint ShapeCount;
+    public uint2 TexSize;
+    public uint2 AtlasOffset;            // top-left pixel of inner icon rect in Output
+    public uint Gutter;                  // transparent border pixels around icon rect (0 or 1)
     public uint _Pad;
 };
 
@@ -141,10 +143,21 @@ float4 samplePaint(SvgRasterizeRoot root, uint shapeIndex, uint paintInfo, float
 void mainCS(uint3 id : SV_DispatchThreadID)
 {
     SvgRasterizeRoot root = gpu_load_root<SvgRasterizeRoot>();
-    if (any(id.xy >= root.TexSize))
+    uint2 gutter2 = uint2(root.Gutter, root.Gutter);
+    uint2 cellSize = root.TexSize + gutter2 * 2u;
+    if (any(id.xy >= cellSize))
         return;
 
-    float2 pixelOrigin = float2(id.xy);
+    uint2 dstCoord = root.AtlasOffset - gutter2 + id.xy;
+    RWTexture2D<float4> output = gpu_texture<RWTexture2D<float4>>(root.Output.index);
+    if (id.x < root.Gutter || id.y < root.Gutter ||
+        id.x >= root.Gutter + root.TexSize.x || id.y >= root.Gutter + root.TexSize.y)
+    {
+        output[dstCoord] = float4(0.0, 0.0, 0.0, 0.0);
+        return;
+    }
+
+    float2 pixelOrigin = float2(id.xy - gutter2);
     float2 pixelCenter = pixelOrigin + 0.5;
     float4 dst = float4(0.0, 0.0, 0.0, 0.0);
 
@@ -168,6 +181,5 @@ void mainCS(uint3 id : SV_DispatchThreadID)
         dst.a = src.a + dst.a * (1.0 - src.a);
     }
 
-    RWTexture2D<float4> output = gpu_texture<RWTexture2D<float4>>(root.Output.index);
-    output[id.xy] = dst;
+    output[dstCoord] = dst;
 }

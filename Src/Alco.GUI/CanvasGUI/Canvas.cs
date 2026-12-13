@@ -33,8 +33,9 @@ public partial class Canvas : AutoDisposable, INavigationContext
     private readonly ShaderSystem _shaders;
     private readonly GlyphCache _glyphCache;
     private readonly bool _ownsGlyphCache;
+    private readonly bool _ownsSvgAtlasCache;
     private readonly UIBatchRenderer _batchRenderer;
-    private SvgRenderer? _svgRenderer;
+    private SvgAtlasCache? _svgAtlasCache;
     private readonly List<PendingSvgUpload> _pendingSvgUploads = new(8);
     private RenderContext? _lastUploadContext;
     private ulong _lastUploadFrameId;
@@ -184,8 +185,11 @@ public partial class Canvas : AutoDisposable, INavigationContext
     /// <summary>The root node of this canvas; all UI controls attach beneath it.</summary>
     public UIRoot Root { get; }
 
-    /// <summary>Shared bindless SVG rasterizer created on demand for <see cref="UIGeometryIcon"/> nodes.</summary>
-    public SvgRenderer SvgRenderer => _svgRenderer ??= new SvgRenderer(_renderingSystem, _shaders);
+    /// <summary>Shared dynamic SVG icon atlas cache used by <see cref="UIGeometryIcon"/> nodes.</summary>
+    public SvgAtlasCache SvgAtlasCache => _svgAtlasCache ??= new SvgAtlasCache(_renderingSystem, _shaders);
+
+    /// <summary>Shared bindless SVG rasterizer owned by <see cref="SvgAtlasCache"/>.</summary>
+    public SvgRenderer SvgRenderer => SvgAtlasCache.Renderer;
 
     /// <summary>Creates a bindless batched UI canvas targeting <paramref name="system"/>.</summary>
     /// <param name="system">The rendering system owning shaders, textures, and transient buffers.</param>
@@ -194,13 +198,15 @@ public partial class Canvas : AutoDisposable, INavigationContext
     /// <param name="size">Optional initial logical canvas size; defaults to 640x360.</param>
     /// <param name="glyphCache">Optional shared SDF glyph cache; when <see langword="null"/>, the canvas creates and owns a private instance.</param>
     /// <param name="shaders">Optional shader system override used to resolve UI materials; defaults to <see cref="RenderingSystem.Shaders"/>.</param>
+    /// <param name="svgAtlasCache">Optional shared SVG icon atlas cache; when <see langword="null"/>, the canvas creates and owns a private instance on demand.</param>
     public Canvas(
         RenderingSystem system,
         IUIInputTracker inputTracker,
         Font defaultFont,
         Vector2? size = null,
         GlyphCache? glyphCache = null,
-        ShaderSystem? shaders = null)
+        ShaderSystem? shaders = null,
+        SvgAtlasCache? svgAtlasCache = null)
     {
         ArgumentNullException.ThrowIfNull(system);
         ArgumentNullException.ThrowIfNull(inputTracker);
@@ -211,6 +217,8 @@ public partial class Canvas : AutoDisposable, INavigationContext
         DefaultFont = defaultFont;
         _ownsGlyphCache = glyphCache == null;
         _glyphCache = glyphCache ?? new GlyphCache(system);
+        _ownsSvgAtlasCache = svgAtlasCache == null;
+        _svgAtlasCache = svgAtlasCache;
         try
         {
             _batchRenderer = new UIBatchRenderer(system, _glyphCache, _shaders);
@@ -266,6 +274,8 @@ public partial class Canvas : AutoDisposable, INavigationContext
         ArgumentNullException.ThrowIfNull(context);
         _lastUploadContext = context;
         _lastUploadFrameId = context.CurrentFrameId;
+
+        _svgAtlasCache?.FlushPending(context);
 
         if (_pendingSvgUploads.Count > 0)
         {
@@ -491,14 +501,17 @@ public partial class Canvas : AutoDisposable, INavigationContext
 
             _inputTracker?.UnregisterTextInput(OnTextInput);
             _collisionWorld.Dispose();
-            _svgRenderer?.Dispose();
             _batchRenderer.Dispose();
-            if (_ownsGlyphCache)
+            if (_ownsGlyphCache || _ownsSvgAtlasCache)
             {
                 if (_lastUploadContext != null && !_lastUploadContext.IsDisposed && _lastUploadContext.IsFramePending(_lastUploadFrameId))
                     _lastUploadContext.Wait();
-                _glyphCache.Dispose();
             }
+            if (_ownsGlyphCache)
+                _glyphCache.Dispose();
+            if (_ownsSvgAtlasCache && _svgAtlasCache != null && !_svgAtlasCache.IsDisposed)
+                _svgAtlasCache.Dispose();
+            _svgAtlasCache = null;
             _hitNodes?.Clear();
         }
 

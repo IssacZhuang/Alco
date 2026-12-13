@@ -34,6 +34,9 @@ public partial class GameEngine
             yield return new AssetLoaderImageNoGPU(RenderingSystem, AssetSystem, Setting.TypeInfoResolver);
         }
 
+        // vector SVG (immutable CPU asset usable across GPU and NoGPU modes)
+        yield return new AssetLoaderSvg();
+
         // audio
         if (Setting.HasAudio)
         {

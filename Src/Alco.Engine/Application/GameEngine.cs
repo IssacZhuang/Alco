@@ -36,6 +36,7 @@ IDisposable
 
     private readonly RenderingSystem _renderingSystem;
     private readonly GlyphCache _glyphCache;
+    private readonly SvgAtlasCache _svgAtlasCache;
     private readonly ImageUploadQueue _imageUploadQueue;
     private readonly PriorityList<IEngineSystem> _systems = new PriorityList<IEngineSystem>((x, y) => x.Order.CompareTo(y.Order));
 
@@ -169,6 +170,15 @@ IDisposable
     {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         get => _glyphCache;
+    }
+
+    /// <summary>
+    /// Gets the shared dynamic SVG icon atlas cache owned by this engine.
+    /// </summary>
+    public SvgAtlasCache SvgAtlasCache
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => _svgAtlasCache;
     }
 
     /// <summary>
@@ -307,6 +317,7 @@ IDisposable
             shaderOptions: CreateShaderCompilerOptions());
 
         _glyphCache = new GlyphCache(_renderingSystem);
+        _svgAtlasCache = new SvgAtlasCache(_renderingSystem);
         _imageUploadQueue = new ImageUploadQueue(_renderingSystem);
 
         _builtInAssets = new BuiltInAssets(_assetSystem, _renderingSystem.Shaders);
@@ -562,6 +573,7 @@ IDisposable
         _imageUploadQueue.Dispose();
 
         EventOnDispose?.Invoke();
+        _svgAtlasCache.Dispose();
         _glyphCache.Dispose();
         _renderingSystem.Dispose();
         _graphicsDevice.Destroy();
