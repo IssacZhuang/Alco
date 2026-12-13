@@ -112,7 +112,7 @@ public sealed class AgentControlHost : BaseEngineSystem
     }
 
     /// <inheritdoc/>
-    public override void OnTick(float delta)
+    public override void OnUpdate(float delta)
     {
         Registry.DrainMainThreadQueue();
     }

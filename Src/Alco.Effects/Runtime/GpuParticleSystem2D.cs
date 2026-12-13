@@ -464,8 +464,16 @@ public sealed class GpuParticleSystem2D : AutoDisposable
                         rateLimitReturn = true;
                         goto DonePhaseA;
                     }
-                    deltaTime = Math.Min(SimulationInterval, ParticleEmission.MaxDeltaTime);
-                    _simulationAccumulator = Math.Min(_simulationAccumulator - deltaTime, SimulationInterval);
+                    if (deltaTime < SimulationInterval)
+                    {
+                        deltaTime = Math.Min(SimulationInterval, ParticleEmission.MaxDeltaTime);
+                        _simulationAccumulator = Math.Min(_simulationAccumulator - deltaTime, SimulationInterval);
+                    }
+                    else
+                    {
+                        deltaTime = Math.Min(_simulationAccumulator, ParticleEmission.MaxDeltaTime);
+                        _simulationAccumulator = 0f;
+                    }
                 }
                 else
                 {

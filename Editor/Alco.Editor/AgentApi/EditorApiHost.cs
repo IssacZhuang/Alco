@@ -4,7 +4,7 @@ using Alco.Engine;
 namespace Alco.Editor;
 
 /// <summary>Hosts the editor's localhost HTTP agent API with the built-in editor tools plus tools contributed by open asset documents.</summary>
-/// <remarks>Tool invocations are drained from <see cref="OnTick"/> on the main thread.</remarks>
+/// <remarks>Tool invocations are drained from <see cref="OnUpdate"/> on the main thread.</remarks>
 public sealed class EditorApiHost : BaseEngineSystem
 {
     private readonly DocumentManager _documents;
@@ -79,7 +79,7 @@ public sealed class EditorApiHost : BaseEngineSystem
     }
 
     /// <inheritdoc/>
-    public override void OnTick(float delta)
+    public override void OnUpdate(float delta)
     {
         _host.Registry.DrainMainThreadQueue();
     }

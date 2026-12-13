@@ -50,8 +50,8 @@ public class ConsolePlatform : Platform
         if (runOnce)
         {
             _timer.Start();
-            _timer.ProcessTime(out float updateDeltaTime, out float physicsDeltaTime, out bool canInvokePhysicsTick);
-            DoTick(physicsDeltaTime);
+            _timer.BeginFrame(out float updateDeltaTime);
+            DoTick(_timer.PhysicsDeltaTime);
             DoUpdate(updateDeltaTime);
             return;
         }
@@ -59,9 +59,9 @@ public class ConsolePlatform : Platform
         _timer.Start(TargetFrameRate);
         while (!_isStopped)
         {
-            _timer.ProcessTime(out float updateDeltaTime, out float physicsDeltaTime, out bool canInvokePhysicsTick);
+            _timer.BeginFrame(out float updateDeltaTime);
 
-            if (canInvokePhysicsTick)
+            while (_timer.TryConsumePhysicsTick(out float physicsDeltaTime))
             {
                 DoTick(physicsDeltaTime);
             }

@@ -445,4 +445,67 @@ public class TestParticleSimulation
             context.Dispose();
         }
     }
+
+    /// <summary>Verifies that rate-limited 2D and 3D particle systems advance full frame time at 30 FPS instead of slowing to 0.5x.</summary>
+    [Test]
+    public void RateLimitedLowFrameRatePreservesRealTime2DAnd3D()
+    {
+        using var system2D = new GpuParticleSystem2D(_engine.RenderingSystem, _engine.RenderingSystem.Shaders, particleCapacity: 512, emitterSlots: 8)
+        {
+            SimulationRateLimitEnabled = true,
+            SimulationInterval = 1f / 60f,
+        };
+        using var system3D = new GpuParticleSystem3D(_engine.RenderingSystem, _engine.RenderingSystem.Shaders, particleCapacity: 512, emitterSlots: 8)
+        {
+            SimulationRateLimitEnabled = true,
+            SimulationInterval = 1f / 60f,
+        };
+
+        var effect2D = new ParticleEffect2D
+        {
+            Name = "lowfps2d",
+            Groups = [new ParticleGroup2D { Name = "Loop", MaxParticles = 64, Looping = true, EmissionRate = 60f, Lifetime = new ParticleRange(1f, 2f) }],
+        };
+        var effect3D = new ParticleEffect3D
+        {
+            Name = "lowfps3d",
+            Groups = [new ParticleGroup3D { Name = "Loop", MaxParticles = 64, Looping = true, EmissionRate = 60f, Lifetime = new ParticleRange(1f, 2f) }],
+        };
+
+        using ParticleEffectInstance2D instance2D = system2D.CreateInstance(effect2D, new Transform2D(Vector2.Zero), seed: 1);
+        using ParticleEffectInstance3D instance3D = system3D.CreateInstance(effect3D, new Transform3D(Vector3.Zero), seed: 2);
+        var context = new RenderContext(_engine.RenderingSystem);
+        try
+        {
+            // Establish a valid cached plan on both systems.
+            context.BeginFrame();
+            system2D.RecordSimulation(context, 1f / 60f);
+            system3D.RecordSimulation(context, 1f / 60f);
+            context.Submit();
+            _engine.RenderingSystem.WaitIdle();
+
+            float start2D = instance2D.Time;
+            float start3D = instance3D.Time;
+            const float frame30 = 1f / 30f;
+
+            for (int i = 0; i < 10; i++)
+            {
+                context.BeginFrame();
+                system2D.RecordSimulation(context, frame30);
+                system3D.RecordSimulation(context, frame30);
+                context.Submit();
+                _engine.RenderingSystem.WaitIdle();
+            }
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(instance2D.Time - start2D, Is.EqualTo(10f * frame30).Within(0.002f));
+                Assert.That(instance3D.Time - start3D, Is.EqualTo(10f * frame30).Within(0.002f));
+            });
+        }
+        finally
+        {
+            context.Dispose();
+        }
+    }
 }
