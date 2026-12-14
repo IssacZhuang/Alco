@@ -80,6 +80,46 @@ public sealed class AlcoGraphicsVulkanCompactTests
         }
     }
 
+    /// <summary>Selects Vulkan (or VulkanCompact fallback) on Windows/Linux and Metal on macOS for <see cref="GraphicsBackend.Auto"/>.</summary>
+    [Test]
+    public void AutoBackend_SelectsPlatformPreferredOrVulkanCompactFallback()
+    {
+        const string variable = "ALCO_GRAPHICS_BACKEND";
+        string? previous = Environment.GetEnvironmentVariable(variable);
+        GPUDevice? device = null;
+        GPUDevice? explicitVulkan = null;
+        try
+        {
+            Environment.SetEnvironmentVariable(variable, null);
+            try
+            {
+                device = Gpu.CreateDevice(new DeviceDesc { Backend = GraphicsBackend.Auto });
+            }
+            catch (GPUException ex) when (ex.Error == Error.Unsupported)
+            {
+                Assert.Ignore($"No GPU backend available on this host: {ex.Message}");
+                return;
+            }
+
+            if (OperatingSystem.IsMacOS())
+            {
+                Assert.That(device.ActiveBackend, Is.EqualTo(GraphicsBackend.Metal));
+            }
+            else if (OperatingSystem.IsWindows() || OperatingSystem.IsLinux())
+            {
+                explicitVulkan = Gpu.CreateDevice(new DeviceDesc { Backend = GraphicsBackend.Vulkan });
+                Assert.That(device.ActiveBackend, Is.EqualTo(explicitVulkan.ActiveBackend));
+                Assert.That(device.ActiveBackend, Is.EqualTo(GraphicsBackend.Vulkan).Or.EqualTo(GraphicsBackend.VulkanCompact));
+            }
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(variable, previous);
+            explicitVulkan?.Destroy();
+            device?.Destroy();
+        }
+    }
+
     /// <summary>Uses VulkanCompact when the requested backend cannot run on the current OS.</summary>
     [TestCase(false)]
     [TestCase(true)]

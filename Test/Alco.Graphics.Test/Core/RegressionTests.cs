@@ -646,7 +646,6 @@ internal static unsafe class RegressionTests
         GraphicsBackend backend = automaticDevice.ActiveBackend;
         bool expectedBackend = requestedBackend switch
         {
-            null when OperatingSystem.IsWindows() => backend == GraphicsBackend.Dx12,
             null when OperatingSystem.IsMacOS() => backend == GraphicsBackend.Metal,
             null or "vulkan" => backend == GraphicsBackend.Vulkan,
             "vulkan-compact" => backend == GraphicsBackend.VulkanCompact,

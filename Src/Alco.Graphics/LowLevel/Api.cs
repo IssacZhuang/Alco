@@ -182,7 +182,7 @@ public static unsafe partial class Gpu
         string? setting = Environment.GetEnvironmentVariable("ALCO_GRAPHICS_BACKEND");
         return setting switch
         {
-            null when OperatingSystem.IsWindows() => GraphicsBackend.Dx12,
+            // null when OperatingSystem.IsWindows() => GraphicsBackend.Dx12,
             null when OperatingSystem.IsMacOS() => GraphicsBackend.Metal,
             null => GraphicsBackend.Vulkan,
             "vulkan" => GraphicsBackend.Vulkan,

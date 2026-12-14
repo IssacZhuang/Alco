@@ -412,7 +412,7 @@ public sealed class DeviceCaps
 /// <summary>The graphics backend selected when creating a device.</summary>
 public enum GraphicsBackend : byte
 {
-    /// <summary>Uses ALCO_GRAPHICS_BACKEND when set. Otherwise selects Dx12 on Windows, Metal on macOS, or Vulkan on Linux.</summary>
+    /// <summary>Uses ALCO_GRAPHICS_BACKEND when set. Otherwise selects Vulkan on Windows and Linux, or Metal on macOS, falling back to VulkanCompact when unavailable.</summary>
     Auto,
 
     /// <summary>Selects Vulkan.</summary>
