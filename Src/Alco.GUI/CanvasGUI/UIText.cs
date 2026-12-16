@@ -24,6 +24,8 @@ public class UIText : UISelectable
     private bool _isLineBreakDirty;
     private int _textLength;
     private float _fontSize = 16f;
+    private float _letterSpacing;
+    private FontWeight _fontWeight = FontWeight.Regular;
     private string _tmpStr = string.Empty;
     private bool _isTmpStrReadDirty;
     private bool _isTmpStrWriteDirty;
@@ -68,6 +70,32 @@ public class UIText : UISelectable
     /// </summary>
     /// <value></value>
     public float LineSpacing { get; set; } = 1f;
+
+    /// <summary>
+    /// Extra horizontal spacing between consecutive characters, in em units (0 = default metrics).
+    /// </summary>
+    public float LetterSpacing
+    {
+        get => _letterSpacing;
+        set
+        {
+            if (_letterSpacing == value)
+            {
+                return;
+            }
+            _letterSpacing = value;
+            SetLineBreakDirty();
+        }
+    }
+
+    /// <summary>
+    /// Controls the SDF stroke weight used when rendering this text.
+    /// </summary>
+    public FontWeight FontWeight
+    {
+        get => _fontWeight;
+        set => _fontWeight = value;
+    }
 
     /// <summary>
     /// Controls which axis auto-adjusts to match the text content size; <see cref="FitContentMode.Width"/> is ignored when <see cref="OverflowHorizontal"/> is NextLine.
@@ -299,10 +327,10 @@ public class UIText : UISelectable
     {
         if (_isRichText && _richSlices!.Count > 0)
         {
-            canvas.DrawChars(Font!, chars, math.transform(WorldTransform, textLineTransform).Matrix, TextPivot, RenderColor, GetLineSlices(line), 1f, Material);
+            canvas.DrawChars(Font!, chars, math.transform(WorldTransform, textLineTransform).Matrix, TextPivot, RenderColor, GetLineSlices(line), 1f, Material, _letterSpacing, _fontWeight);
             return;
         }
-        canvas.DrawChars(Font!, chars, math.transform(WorldTransform, textLineTransform).Matrix, TextPivot, RenderColor, 1f, Material);
+        canvas.DrawChars(Font!, chars, math.transform(WorldTransform, textLineTransform).Matrix, TextPivot, RenderColor, 1f, Material, _letterSpacing, _fontWeight);
     }
 
     /// <summary>
@@ -486,7 +514,8 @@ public class UIText : UISelectable
             }
 
             float charWidth = Font!.GetAdvance(rune);
-            if (_overflowHorizontal == OverflowModeHorizontal.NextLine && (currentLineWidth + charWidth) * _fontSize > Size.X)
+            float spacingBefore = currentLineCount > 0 ? _letterSpacing : 0f;
+            if (_overflowHorizontal == OverflowModeHorizontal.NextLine && (currentLineWidth + spacingBefore + charWidth) * _fontSize > Size.X)
             {
                 if (lastBreakIndex != -1 && lastBreakIndex >= currentLineStart)
                 {
@@ -521,7 +550,7 @@ public class UIText : UISelectable
                 }
             }
 
-            currentLineWidth += charWidth;
+            currentLineWidth += spacingBefore + charWidth;
             currentLineCount += consumed;
             i += consumed;
 

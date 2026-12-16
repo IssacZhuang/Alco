@@ -11,6 +11,8 @@ static const uint UIQuadStraightTiled = 4u;
 static const uint UIQuadPremultipliedTiled = 5u;
 static const uint UIQuadStraightNearest = 6u;
 static const uint UIQuadPremultipliedNearest = 7u;
+static const uint UIQuadDistanceGlyphSemiBold = 8u;
+static const uint UIQuadDistanceGlyphBold = 9u;
 
 struct UIMeshVertex
 {
@@ -70,7 +72,8 @@ float evaluateUiSdfCoverage(
     float2 duvDx,
     float2 duvDy,
     float sdfUnitRange,
-    float3 colorRgb)
+    float3 colorRgb,
+    float threshold)
 {
     float uvPerPx = sqrt(0.5 * (dot(duvDx, duvDx) + dot(duvDy, duvDy)));
     float unitRange = sdfUnitRange > 0.0 ? sdfUnitRange : (12.0 / 1024.0);
@@ -85,10 +88,10 @@ float evaluateUiSdfCoverage(
     float s2 = tex.SampleLevel(shared_sampler_linear_clamp(), uv + d1, 0.0).r;
     float s3 = tex.SampleLevel(shared_sampler_linear_clamp(), uv - d2, 0.0).r;
 
-    float c0 = saturate((s0 - 0.5) * tapScale + 0.5);
-    float c1 = saturate((s1 - 0.5) * tapScale + 0.5);
-    float c2 = saturate((s2 - 0.5) * tapScale + 0.5);
-    float c3 = saturate((s3 - 0.5) * tapScale + 0.5);
+    float c0 = saturate((s0 - threshold) * tapScale + 0.5);
+    float c1 = saturate((s1 - threshold) * tapScale + 0.5);
+    float c2 = saturate((s2 - threshold) * tapScale + 0.5);
+    float c3 = saturate((s3 - threshold) * tapScale + 0.5);
     float cov = 0.25 * (c0 + c1 + c2 + c3);
 
     float luma = dot(colorRgb, float3(0.299, 0.587, 0.114));
@@ -103,11 +106,15 @@ float4 psMain(UIMeshVsOut input) : SV_Target0
     float2 duvDx = ddx(input.Uv);
     float2 duvDy = ddy(input.Uv);
 
-    if (input.Kind == UIQuadDistanceGlyph)
+    if (input.Kind == UIQuadDistanceGlyph ||
+        input.Kind == UIQuadDistanceGlyphSemiBold ||
+        input.Kind == UIQuadDistanceGlyphBold)
     {
         UIMeshRoot root = gpu_load_root<UIMeshRoot>();
         Texture2D<float4> tex = gpu_texture<Texture2D<float4>>(gpu_nonuniform_index(input.TextureIndex));
-        float cov = evaluateUiSdfCoverage(tex, input.Uv, duvDx, duvDy, root.SdfUnitRange, input.Color.rgb);
+        float threshold = input.Kind == UIQuadDistanceGlyphBold ? 0.435 :
+            (input.Kind == UIQuadDistanceGlyphSemiBold ? 0.465 : 0.5);
+        float cov = evaluateUiSdfCoverage(tex, input.Uv, duvDx, duvDy, root.SdfUnitRange, input.Color.rgb, threshold);
         float a = input.Color.a * cov;
         return float4(input.Color.rgb * a, a);
     }

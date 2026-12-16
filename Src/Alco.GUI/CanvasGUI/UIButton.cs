@@ -202,6 +202,7 @@ public class UIButton : UISelectable
     protected override void OnUpdate(Canvas canvas, float delta)
     {
         base.OnUpdate(canvas, delta);
+        SyncInteractableState();
 
         if (!_inTransition)
         {
@@ -263,7 +264,34 @@ public class UIButton : UISelectable
 
     protected override void OnAttachToTree(Canvas canvas)
     {
+        SyncInteractableState();
         OnTransitionStateChanged();
+    }
+
+    /// <summary>
+    /// Gets the current interactive state of this button.
+    /// </summary>
+    public SelectableState CurrentState => _selectableState;
+
+    /// <summary>
+    /// Invoked whenever the button's interactive state changes or is reapplied.
+    /// Subclasses can override this to synchronize secondary visual targets such as inverted text colors.
+    /// </summary>
+    /// <param name="state">The current selectable state.</param>
+    protected virtual void OnSelectableStateChanged(SelectableState state)
+    {
+    }
+
+    private void SyncInteractableState()
+    {
+        if (!IsInteractable)
+        {
+            TryChangeTransitionState(SelectableState.Disabled);
+        }
+        else if (_selectableState == SelectableState.Disabled)
+        {
+            TryChangeTransitionState(SelectableState.Normal);
+        }
     }
 
     private void TryChangeTransitionState(SelectableState state)
@@ -283,6 +311,15 @@ public class UIButton : UISelectable
     /// </summary>
     private void ReapplyTransitionState()
     {
+        if (!IsInteractable)
+        {
+            _selectableState = SelectableState.Disabled;
+        }
+        else if (_selectableState == SelectableState.Disabled)
+        {
+            _selectableState = SelectableState.Normal;
+        }
+
         if ((_transitionMode & TransitionMode.ColorTint) != 0 && _transitionTarget != null)
         {
             ColorFloat color = GetColorFromState(_selectableState);
@@ -311,6 +348,7 @@ public class UIButton : UISelectable
 
         _tTransition = 1;
         _inTransition = false;
+        OnSelectableStateChanged(_selectableState);
     }
 
     private void OnTransitionStateChanged()
@@ -341,7 +379,7 @@ public class UIButton : UISelectable
             RefreshNodeSwap();
         }
 
-
+        OnSelectableStateChanged(_selectableState);
     }
 
     private void StartColorTween(ColorFloat start, ColorFloat end)

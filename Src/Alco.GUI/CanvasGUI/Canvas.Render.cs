@@ -327,9 +327,11 @@ public partial class Canvas
         Pivot pivot,
         ColorFloat color,
         float lineSpacing = 1f,
-        Material? material = null)
+        Material? material = null,
+        float letterSpacing = 0f,
+        FontWeight fontWeight = FontWeight.Regular)
     {
-        return _batchRenderer.DrawChars(font ?? DefaultFont, str, matrix, pivot, color, default, lineSpacing, material);
+        return _batchRenderer.DrawChars(font ?? DefaultFont, str, matrix, pivot, color, default, lineSpacing, material, letterSpacing, fontWeight);
     }
 
     /// <summary>Draws rich-colored SDF text aligned to <paramref name="pivot"/> using per-range <paramref name="slices"/>.</summary>
@@ -341,6 +343,8 @@ public partial class Canvas
     /// <param name="slices">Color override spans.</param>
     /// <param name="lineSpacing">Line spacing in em units.</param>
     /// <param name="material">Optional custom UI surface material.</param>
+    /// <param name="letterSpacing">Extra horizontal tracking between runes in em units.</param>
+    /// <param name="fontWeight">SDF stroke weight preset.</param>
     /// <returns>Widest drawn line width in em units.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public float DrawChars(
@@ -351,8 +355,10 @@ public partial class Canvas
         ColorFloat color,
         ReadOnlySpan<TextSlice> slices,
         float lineSpacing = 1f,
-        Material? material = null)
+        Material? material = null,
+        float letterSpacing = 0f,
+        FontWeight fontWeight = FontWeight.Regular)
     {
-        return _batchRenderer.DrawChars(font ?? DefaultFont, str, matrix, pivot, color, slices, lineSpacing, material);
+        return _batchRenderer.DrawChars(font ?? DefaultFont, str, matrix, pivot, color, slices, lineSpacing, material, letterSpacing, fontWeight);
     }
 }

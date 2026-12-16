@@ -21,6 +21,8 @@ internal sealed unsafe class UIBatchRenderer : AutoDisposable
         PremultipliedTiledImage = 5,
         StraightNearestImage = 6,
         PremultipliedNearestImage = 7,
+        DistanceGlyphSemiBold = 8,
+        DistanceGlyphBold = 9,
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -490,14 +492,23 @@ internal sealed unsafe class UIBatchRenderer : AutoDisposable
         ColorFloat color,
         ReadOnlySpan<TextSlice> slices,
         float lineSpacing,
-        Material? material = null)
+        Material? material = null,
+        float letterSpacing = 0f,
+        FontWeight fontWeight = FontWeight.Regular)
     {
         ArgumentNullException.ThrowIfNull(font);
         if (chars.IsEmpty)
             return 0f;
 
         if (_clipEmptyDepth > 0 || color.A <= 0f)
-            return MeasureMaxLineWidth(font, chars);
+            return MeasureMaxLineWidth(font, chars, letterSpacing);
+
+        QuadKind sdfKind = fontWeight switch
+        {
+            FontWeight.SemiBold => QuadKind.DistanceGlyphSemiBold,
+            FontWeight.Bold => QuadKind.DistanceGlyphBold,
+            _ => QuadKind.DistanceGlyph,
+        };
 
         Vector2 axisX = new(matrix.M11, matrix.M12);
         Vector2 axisY = new(matrix.M21, matrix.M22);
@@ -529,7 +540,7 @@ internal sealed unsafe class UIBatchRenderer : AutoDisposable
                 --lineEnd;
 
             ReadOnlySpan<char> lineSpan = chars[lineStart..lineEnd];
-            float lineWidth = font.GetNormalizedTextWidth(lineSpan);
+            float lineWidth = MeasureLineWidth(font, lineSpan, letterSpacing);
             maxAdvance = MathF.Max(maxAdvance, lineWidth);
 
             float penX = -(0.5f + pivot.value.X) * lineWidth;
@@ -553,11 +564,13 @@ internal sealed unsafe class UIBatchRenderer : AutoDisposable
                     Vector2 down = -axisY * glyph.Size.Y;
                     Rect uv = new(glyph.UvRect.X, glyph.UvRect.Y, glyph.UvRect.Z, glyph.UvRect.W);
                     EmitQuadInternal(worldOrigin, right, down, glyph.Page, uv, charColor,
-                        glyph.IsDistanceField ? QuadKind.DistanceGlyph : QuadKind.BitmapGlyph, material);
+                        glyph.IsDistanceField ? sdfKind : QuadKind.BitmapGlyph, material);
                 }
 
                 penX += glyph.Advance;
                 offsetInChars += consumed;
+                if (letterSpacing != 0f && offsetInChars < lineSpan.Length)
+                    penX += letterSpacing;
             }
 
             baselineY -= lineSpacing;
@@ -1042,7 +1055,19 @@ internal sealed unsafe class UIBatchRenderer : AutoDisposable
         return new Vector4(0f, first, MathF.Max(first, length - last), length);
     }
 
-    private static float MeasureMaxLineWidth(Font font, ReadOnlySpan<char> chars)
+    private static float MeasureLineWidth(Font font, ReadOnlySpan<char> lineSpan, float letterSpacing)
+    {
+        float width = font.GetNormalizedTextWidth(lineSpan);
+        if (letterSpacing == 0f || lineSpan.IsEmpty)
+            return width;
+
+        int runeCount = 0;
+        foreach (Rune _ in lineSpan.EnumerateRunes())
+            ++runeCount;
+        return runeCount > 1 ? width + (runeCount - 1) * letterSpacing : width;
+    }
+
+    private static float MeasureMaxLineWidth(Font font, ReadOnlySpan<char> chars, float letterSpacing)
     {
         float maxWidth = 0f;
         int lineStart = 0;
@@ -1054,7 +1079,7 @@ internal sealed unsafe class UIBatchRenderer : AutoDisposable
             int lineEnd = i;
             if (lineEnd > lineStart && chars[lineEnd - 1] == '\r')
                 --lineEnd;
-            maxWidth = MathF.Max(maxWidth, font.GetNormalizedTextWidth(chars[lineStart..lineEnd]));
+            maxWidth = MathF.Max(maxWidth, MeasureLineWidth(font, chars[lineStart..lineEnd], letterSpacing));
             lineStart = i + 1;
         }
         return maxWidth;
