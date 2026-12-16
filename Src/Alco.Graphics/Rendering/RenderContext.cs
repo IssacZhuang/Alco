@@ -613,13 +613,27 @@ public sealed partial class RenderContext : RenderingResource
         RecordingCommands.InsertDebugMarker(name);
     }
 
-    /// <summary>Copies content into frame-owned staging and records its upload between scopes.</summary>
+    /// <summary>Records a barrier preparing the command buffer for a batch of <see cref="SetTextureDataUnbarriered"/> uploads.</summary>
+    public void BeginTextureUploadBatch()
+    {
+        CommandsBetweenScopes.Barrier(Stage.AllCommands, TextureAccess, Stage.Transfer, Access.TransferRead | Access.TransferWrite);
+    }
+
+    /// <summary>Records a barrier publishing prior <see cref="SetTextureDataUnbarriered"/> uploads to downstream stages.</summary>
+    /// <param name="afterStage">Destination stages consuming the uploaded textures.</param>
+    /// <param name="afterAccess">Destination access masks.</param>
+    public void EndTextureUploadBatch(Stage afterStage = Stage.AllCommands, Access afterAccess = TextureAccess)
+    {
+        CommandsBetweenScopes.Barrier(Stage.Transfer, Access.TransferWrite, afterStage, afterAccess);
+    }
+
+    /// <summary>Copies content into frame-owned staging and records its upload between scopes without inserting barriers.</summary>
     /// <param name="texture">The destination from this context's system.</param>
     /// <param name="source">The region data including pitch padding, copied before this method returns.</param>
     /// <param name="copy">The destination mip, slices, region, and memory pitches; the default writes mip zero.</param>
     /// <exception cref="InvalidOperationException">The recording frame's remaining upload capacity is insufficient.</exception>
     /// <exception cref="GPUException">Frame upload storage could not be created.</exception>
-    public unsafe void SetTextureData(Texture texture, ReadOnlySpan<byte> source, in TextureCopyDesc copy = default)
+    public unsafe void SetTextureDataUnbarriered(Texture texture, ReadOnlySpan<byte> source, in TextureCopyDesc copy = default)
     {
         GPUCommandBuffer commands = CommandsBetweenScopes;
         Debug.Assert(texture != null && !texture.IsDisposed && texture.System == _system && !source.IsEmpty);
@@ -638,9 +652,20 @@ public sealed partial class RenderContext : RenderingResource
         GPUAllocation<byte> staging = frame.UploadData.Allocate(byteCount);
         if (staging.SizeBytes == 0)
             throw new InvalidOperationException("The recording frame's upload storage is exhausted.");
-        commands.Barrier(Stage.AllCommands, TextureAccess, Stage.Transfer, Access.TransferRead | Access.TransferWrite);
         TextureUpload.UploadTexture(commands, staging, texture.LowLevelTexture, texture.Desc, source, copy);
-        commands.Barrier(Stage.Transfer, Access.TransferWrite, Stage.AllCommands, TextureAccess);
+    }
+
+    /// <summary>Copies content into frame-owned staging and records its upload between scopes.</summary>
+    /// <param name="texture">The destination from this context's system.</param>
+    /// <param name="source">The region data including pitch padding, copied before this method returns.</param>
+    /// <param name="copy">The destination mip, slices, region, and memory pitches; the default writes mip zero.</param>
+    /// <exception cref="InvalidOperationException">The recording frame's remaining upload capacity is insufficient.</exception>
+    /// <exception cref="GPUException">Frame upload storage could not be created.</exception>
+    public unsafe void SetTextureData(Texture texture, ReadOnlySpan<byte> source, in TextureCopyDesc copy = default)
+    {
+        BeginTextureUploadBatch();
+        SetTextureDataUnbarriered(texture, source, in copy);
+        EndTextureUploadBatch();
     }
 
     /// <summary>Begins a render pass within the active frame, deriving attachment formats and sample count from <paramref name="desc"/>.</summary>
