@@ -4,7 +4,7 @@ namespace Alco.Effects;
 
 /// <summary>
 /// Injects shared shader resources (for example scene lighting textures or buffers)
-/// into the render <see cref="Material"/>s created by <see cref="GpuParticleSystem2D"/> or <see cref="GpuParticleSystem3D"/>.
+/// into the render <see cref="Material"/>s created by GPU particle systems and direct particle renderers.
 /// Implementations should match optional slots on <c>Material</c> cleanly without failing when a surface declares no matching fields.
 /// </summary>
 public interface IParticleMaterialModule

@@ -413,6 +413,186 @@ public sealed class RGNode_TrailRender3D : RenderGraphNode
     }
 }
 
+/// <summary>RenderGraph graphics pass uploading and drawing <see cref="DirectParticleRenderer2D"/> batches.</summary>
+public sealed class RGNode_DirectParticleRender2D : RenderGraphNode
+{
+    private readonly DirectParticleRenderer2D _particles;
+    private readonly ICamera? _camera;
+    private readonly Func<ICamera>? _cameraProvider;
+    private readonly RenderChain? _chain;
+    private readonly LoadOp _colorLoadOp;
+    private readonly Vector4 _clearColor;
+    private readonly Func<Texture?>? _depthTextureProvider;
+    private readonly Func<RGTexture>? _depthHandleProvider;
+    private readonly bool? _writesDepth;
+
+    private RGTexture _colorTarget;
+    private RGTexture _depthTarget;
+
+    /// <summary>Creates a 2D direct particle render node bound to a fixed camera instance.</summary>
+    public RGNode_DirectParticleRender2D(
+        DirectParticleRenderer2D particles,
+        ICamera camera,
+        RenderChain? chain = null,
+        LoadOp colorLoadOp = LoadOp.Load,
+        Vector4 clearColor = default,
+        Func<Texture?>? depthTextureProvider = null,
+        Func<RGTexture>? depthHandleProvider = null,
+        string name = "DirectParticleRender2D",
+        bool? writesDepth = null)
+        : base(name)
+    {
+        _particles = particles ?? throw new ArgumentNullException(nameof(particles));
+        _camera = camera ?? throw new ArgumentNullException(nameof(camera));
+        _chain = chain;
+        _colorLoadOp = colorLoadOp;
+        _clearColor = clearColor;
+        _depthTextureProvider = depthTextureProvider;
+        _depthHandleProvider = depthHandleProvider;
+        _writesDepth = writesDepth;
+    }
+
+    /// <summary>Creates a 2D direct particle render node with a per-frame camera delegate.</summary>
+    public RGNode_DirectParticleRender2D(
+        DirectParticleRenderer2D particles,
+        Func<ICamera> cameraProvider,
+        RenderChain? chain = null,
+        LoadOp colorLoadOp = LoadOp.Load,
+        Vector4 clearColor = default,
+        Func<Texture?>? depthTextureProvider = null,
+        Func<RGTexture>? depthHandleProvider = null,
+        string name = "DirectParticleRender2D",
+        bool? writesDepth = null)
+        : base(name)
+    {
+        _particles = particles ?? throw new ArgumentNullException(nameof(particles));
+        _cameraProvider = cameraProvider ?? throw new ArgumentNullException(nameof(cameraProvider));
+        _chain = chain;
+        _colorLoadOp = colorLoadOp;
+        _clearColor = clearColor;
+        _depthTextureProvider = depthTextureProvider;
+        _depthHandleProvider = depthHandleProvider;
+        _writesDepth = writesDepth;
+    }
+
+    /// <inheritdoc/>
+    protected override void SetupPass(RenderGraphBuilder builder, RenderGraphPassBuilder pass)
+    {
+        _colorTarget = _chain != null ? _chain.Current : builder.Output;
+        if (!_colorTarget.IsValid)
+        {
+            _depthTarget = default;
+            return;
+        }
+        EffectNodeUtility.DeclareColorTarget(pass, _colorTarget, _colorLoadOp);
+        _depthTarget = EffectNodeUtility.ResolveAndDeclareDepth(
+            builder, pass, _depthTextureProvider, _depthHandleProvider,
+            _writesDepth ?? _particles.HasDepthWritingStyles);
+    }
+
+    /// <inheritdoc/>
+    protected override void ExecutePass(in RenderGraphContext context)
+    {
+        if (!_colorTarget.IsValid)
+            return;
+        _particles.Upload(context.RenderContext);
+        ICamera camera = _camera ?? _cameraProvider!();
+        using RenderContext.RenderScope render = EffectNodeUtility.BeginRenderPass(
+            in context, _colorTarget, _depthTarget, _colorLoadOp, _clearColor);
+        _particles.Render(context.RenderContext, in render, camera);
+    }
+}
+
+/// <summary>RenderGraph graphics pass uploading and drawing <see cref="DirectParticleRenderer3D"/> billboard batches.</summary>
+public sealed class RGNode_DirectParticleRender3D : RenderGraphNode
+{
+    private readonly DirectParticleRenderer3D _particles;
+    private readonly ICamera? _camera;
+    private readonly Func<ICamera>? _cameraProvider;
+    private readonly RenderChain? _chain;
+    private readonly LoadOp _colorLoadOp;
+    private readonly Vector4 _clearColor;
+    private readonly Func<Texture?>? _depthTextureProvider;
+    private readonly Func<RGTexture>? _depthHandleProvider;
+    private readonly bool? _writesDepth;
+
+    private RGTexture _colorTarget;
+    private RGTexture _depthTarget;
+
+    /// <summary>Creates a 3D direct particle render node bound to a fixed camera instance.</summary>
+    public RGNode_DirectParticleRender3D(
+        DirectParticleRenderer3D particles,
+        ICamera camera,
+        RenderChain? chain = null,
+        LoadOp colorLoadOp = LoadOp.Load,
+        Vector4 clearColor = default,
+        Func<Texture?>? depthTextureProvider = null,
+        Func<RGTexture>? depthHandleProvider = null,
+        string name = "DirectParticleRender3D",
+        bool? writesDepth = null)
+        : base(name)
+    {
+        _particles = particles ?? throw new ArgumentNullException(nameof(particles));
+        _camera = camera ?? throw new ArgumentNullException(nameof(camera));
+        _chain = chain;
+        _colorLoadOp = colorLoadOp;
+        _clearColor = clearColor;
+        _depthTextureProvider = depthTextureProvider;
+        _depthHandleProvider = depthHandleProvider;
+        _writesDepth = writesDepth;
+    }
+
+    /// <summary>Creates a 3D direct particle render node with a per-frame camera delegate.</summary>
+    public RGNode_DirectParticleRender3D(
+        DirectParticleRenderer3D particles,
+        Func<ICamera> cameraProvider,
+        RenderChain? chain = null,
+        LoadOp colorLoadOp = LoadOp.Load,
+        Vector4 clearColor = default,
+        Func<Texture?>? depthTextureProvider = null,
+        Func<RGTexture>? depthHandleProvider = null,
+        string name = "DirectParticleRender3D",
+        bool? writesDepth = null)
+        : base(name)
+    {
+        _particles = particles ?? throw new ArgumentNullException(nameof(particles));
+        _cameraProvider = cameraProvider ?? throw new ArgumentNullException(nameof(cameraProvider));
+        _chain = chain;
+        _colorLoadOp = colorLoadOp;
+        _clearColor = clearColor;
+        _depthTextureProvider = depthTextureProvider;
+        _depthHandleProvider = depthHandleProvider;
+        _writesDepth = writesDepth;
+    }
+
+    /// <inheritdoc/>
+    protected override void SetupPass(RenderGraphBuilder builder, RenderGraphPassBuilder pass)
+    {
+        _colorTarget = _chain != null ? _chain.Current : builder.Output;
+        if (!_colorTarget.IsValid)
+        {
+            _depthTarget = default;
+            return;
+        }
+        EffectNodeUtility.DeclareColorTarget(pass, _colorTarget, _colorLoadOp);
+        _depthTarget = EffectNodeUtility.ResolveAndDeclareDepth(
+            builder, pass, _depthTextureProvider, _depthHandleProvider,
+            _writesDepth ?? _particles.HasDepthWritingStyles);
+    }
+
+    /// <inheritdoc/>
+    protected override void ExecutePass(in RenderGraphContext context)
+    {
+        if (!_colorTarget.IsValid)
+            return;
+        _particles.Upload(context.RenderContext);
+        ICamera camera = _camera ?? _cameraProvider!();
+        using RenderContext.RenderScope render = EffectNodeUtility.BeginRenderPass(
+            in context, _colorTarget, _depthTarget, _colorLoadOp, _clearColor);
+        _particles.Render(context.RenderContext, in render, camera);
+    }
+}
+
 internal static class EffectNodeUtility
 {
     public static void DeclareColorTarget(RenderGraphPassBuilder pass, RGTexture colorTarget, LoadOp colorLoadOp)
