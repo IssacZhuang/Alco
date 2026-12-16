@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Numerics;
+using System.Runtime.InteropServices;
 using Alco;
 
 namespace Alco;
@@ -101,6 +102,9 @@ public abstract class AStarPathFinder : IPathFinder
             new int2(-1,-1)
         };
 
+        int maxExpandedNodes = MaxExpandedNodes;
+        int expandedNodes = 0;
+
         while (_openSet.Count > 0)
         {
             _openSet.TryDequeue(out int2 current, out _);
@@ -130,6 +134,12 @@ public abstract class AStarPathFinder : IPathFinder
                 return true;
             }
 
+            if (++expandedNodes > maxExpandedNodes)
+            {
+                return false;
+            }
+
+            float currentG = _gScore[current];
             for (int i = 0; i < neighbors.Length; i++)
             {
                 int2 delta = neighbors[i];
@@ -159,16 +169,16 @@ public abstract class AStarPathFinder : IPathFinder
                 {
                     stepCost *= 1.41421356f; // sqrt(2)
                 }
-                float tentativeG = _gScore[current] + stepCost;
-                if (!_gScore.TryGetValue(next, out float existingG) || tentativeG < existingG)
+                float tentativeG = currentG + stepCost;
+                ref float existingG = ref CollectionsMarshal.GetValueRefOrAddDefault(_gScore, next, out bool hasExistingG);
+                if (!hasExistingG || tentativeG < existingG)
                 {
                     _cameFrom[next] = current;
-                    _gScore[next] = tentativeG;
+                    existingG = tentativeG;
                     float fScore = tentativeG + EstimateCostToGoal(next, endCell);
-                    if (!_inOpen.Contains(next))
+                    if (_inOpen.Add(next))
                     {
                         _openSet.Enqueue(next, fScore);
-                        _inOpen.Add(next);
                     }
                 }
             }
@@ -202,6 +212,12 @@ public abstract class AStarPathFinder : IPathFinder
             _tmpPath.RemoveAt(0);
         }
     }
+
+    /// <summary>
+    /// Gets the maximum number of nodes expanded before aborting a search as unreachable.
+    /// Defaults to unlimited (<see cref="int.MaxValue"/>).
+    /// </summary>
+    protected virtual int MaxExpandedNodes => int.MaxValue;
 
     protected abstract bool IsTraversable(in int2 cell);
     protected abstract bool IsInsideBounds(in int2 cell);

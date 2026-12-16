@@ -285,9 +285,10 @@ namespace Alco
         /// Rebuilds only dirty chunk acceleration structures and the SIMD TLAS if needed.
         /// Queries remain accurate even before calling this method.
         /// </summary>
-        public void RebuildDirtyTrees()
+        /// <param name="scheduler">Optional job scheduler for parallelizing multi-chunk BLAS rebuilds.</param>
+        public void RebuildDirtyTrees(JobScheduler? scheduler = null)
         {
-            _bvh.CommitDirty();
+            _bvh.CommitDirty(scheduler);
         }
 
         /// <summary>

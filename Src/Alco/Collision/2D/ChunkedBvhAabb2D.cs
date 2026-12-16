@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Numerics;
 using System.Runtime.CompilerServices;
@@ -379,6 +380,35 @@ namespace Alco
             }
         }
 
+        private sealed class BlasWorkerScratch : IDisposable
+        {
+            public readonly BvhAabb2DBuilder Builder = new();
+            public BoundingBox2D[] Bounds = new BoundingBox2D[16];
+            public int[] Payloads = new int[16];
+
+            public void EnsureCapacity(int count)
+            {
+                if (Bounds.Length < count)
+                {
+                    int cap = Math.Max(count, Bounds.Length * 2);
+                    Bounds = new BoundingBox2D[cap];
+                    Payloads = new int[cap];
+                }
+            }
+
+            public void Dispose() => Builder.Dispose();
+        }
+
+        private sealed class ParallelBlasCommitJob(ChunkedBvhAabb2D owner) : IBatchRangeJob
+        {
+            public int Count => owner._commitBatchChunks.Count;
+
+            public void Execute(int startIndex, int count)
+            {
+                owner.RebuildCommitBatchRange(startIndex, count);
+            }
+        }
+
         private readonly int _chunkSize;
         private readonly float _invChunkSize;
         private readonly int _treeBuildThreshold;
@@ -386,9 +416,12 @@ namespace Alco
         private readonly ChunkTable<Chunk> _chunkTable = new();
         private readonly List<Chunk> _chunks = new();
         private readonly List<Chunk> _dirtyChunks = new();
+        private readonly List<Chunk> _commitBatchChunks = new();
+        private readonly ConcurrentBag<BlasWorkerScratch> _workerScratchPool = new();
         private readonly DynamicBvhAabb2D _dynamicTlas = new(initialCapacity: 128, fattenMargin: 0f);
         private readonly BvhAabb2D _simdTlas = new();
         private readonly BvhAabb2DBuilder _sharedBuilder = new();
+        private ParallelBlasCommitJob? _parallelBlasCommitJob;
 
         private Entry[] _entries = new Entry[128];
         private int _entryCount;
@@ -700,11 +733,15 @@ namespace Alco
         /// <summary>
         /// Rebuilds only the chunks whose contents changed since the last commit, and refreshes
         /// the compiled SIMD TLAS if <see cref="TlasMode"/> is <see cref="ChunkedTlasMode2D.MortonSimd"/>.
+        /// When <paramref name="scheduler"/> is provided and more than two dirty chunks need rebuilding,
+        /// chunk BLAS builds execute in parallel on <see cref="JobLane.Frame"/>.
         /// </summary>
-        public void CommitDirty()
+        /// <param name="scheduler">Optional job scheduler used to parallelize multi-chunk BLAS rebuilds.</param>
+        public void CommitDirty(JobScheduler? scheduler = null)
         {
             ObjectDisposedException.ThrowIf(_isDisposed, this);
 
+            _commitBatchChunks.Clear();
             for (int i = 0; i < _dirtyChunks.Count; i++)
             {
                 Chunk chunk = _dirtyChunks[i];
@@ -719,15 +756,83 @@ namespace Alco
                     RecomputeChunkBounds(chunk);
                 }
 
-                RebuildChunkBlas(chunk);
-                chunk.AccelerationDirty = false;
+                _commitBatchChunks.Add(chunk);
             }
+
+            int batchCount = _commitBatchChunks.Count;
+            if (batchCount > 2 && scheduler != null && !scheduler.IsDisposed)
+            {
+                _parallelBlasCommitJob ??= new ParallelBlasCommitJob(this);
+                JobHandle handle = scheduler.ScheduleBatch(_parallelBlasCommitJob, batchSize: 1, lane: JobLane.Frame);
+                scheduler.Complete(handle);
+            }
+            else
+            {
+                for (int i = 0; i < batchCount; i++)
+                {
+                    Chunk chunk = _commitBatchChunks[i];
+                    RebuildChunkBlas(chunk);
+                    chunk.AccelerationDirty = false;
+                }
+            }
+
+            _commitBatchChunks.Clear();
             _dirtyChunks.Clear();
             _liveDirtyChunkCount = 0;
 
             if (_tlasMode == ChunkedTlasMode2D.MortonSimd && _simdTlasDirty)
             {
                 RebuildSimdTlas();
+            }
+        }
+
+        private void RebuildCommitBatchRange(int startIndex, int count)
+        {
+            BlasWorkerScratch scratch = _workerScratchPool.TryTake(out BlasWorkerScratch? pooled)
+                ? pooled
+                : new BlasWorkerScratch();
+            try
+            {
+                int end = Math.Min(startIndex + count, _commitBatchChunks.Count);
+                for (int i = startIndex; i < end; i++)
+                {
+                    Chunk chunk = _commitBatchChunks[i];
+                    RebuildChunkBlasWithScratch(chunk, scratch);
+                    chunk.AccelerationDirty = false;
+                }
+            }
+            finally
+            {
+                _workerScratchPool.Add(scratch);
+            }
+        }
+
+        private void RebuildChunkBlasWithScratch(Chunk chunk, BlasWorkerScratch scratch)
+        {
+            int count = chunk.Count;
+            scratch.EnsureCapacity(count);
+
+            for (int i = 0; i < count; i++)
+            {
+                ref readonly Entry entry = ref _entries[chunk.EntrySlots[i]];
+                scratch.Bounds[i] = entry.Bounds;
+                scratch.Payloads[i] = entry.Payload;
+            }
+
+            ReadOnlySpan<BoundingBox2D> bounds = scratch.Bounds.AsSpan(0, count);
+            ReadOnlySpan<int> payloads = scratch.Payloads.AsSpan(0, count);
+
+            if (count <= _treeBuildThreshold)
+            {
+                chunk.TreeBvh?.Clear();
+                chunk.FlatBucket ??= new FlatSimdBucket2D();
+                chunk.FlatBucket.Build(bounds, payloads);
+            }
+            else
+            {
+                chunk.FlatBucket?.Clear();
+                chunk.TreeBvh ??= new BvhAabb2D();
+                chunk.TreeBvh.Build(bounds, payloads, scratch.Builder, use30BitMorton: false);
             }
         }
 
@@ -1343,6 +1448,10 @@ namespace Alco
             Clear();
             _simdTlas.Dispose();
             _sharedBuilder.Dispose();
+            while (_workerScratchPool.TryTake(out BlasWorkerScratch? scratch))
+            {
+                scratch.Dispose();
+            }
             _isDisposed = true;
         }
     }
