@@ -14,6 +14,7 @@ public sealed partial class RenderContext
         {
             Debug.Assert(!IsDisposed && _recording && _commands != null && !HasRenderPass,
                 "Acceleration structure build/copy commands must be recorded outside a render pass.");
+            FlushPendingTextureUploads(_commands);
             return _commands;
         }
     }

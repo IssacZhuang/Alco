@@ -519,4 +519,325 @@ public sealed class HighLevelApiTests
             device.Destroy();
         }
     }
+
+    private enum RecordedCommandKind : byte
+    {
+        Barrier,
+        CopyMemoryToTexture,
+        CopyMemory,
+        BeginRenderPass,
+        SetTextureDescriptorHeap,
+        WriteTimestamp,
+        EndCommands,
+    }
+
+    private readonly record struct RecordedCommand(
+        RecordedCommandKind Kind,
+        Stage Before = Stage.None,
+        Access BeforeAccess = Access.None,
+        Stage After = Stage.None,
+        Access AfterAccess = Access.None);
+
+    private sealed class SpyDevice : GPUDevice
+    {
+        private readonly GPUDevice _inner;
+        public List<RecordedCommand> Events { get; } = [];
+
+        public SpyDevice() : base(GraphicsBackend.NoGPU)
+        {
+            _inner = Gpu.CreateDevice(new DeviceDesc { Backend = GraphicsBackend.NoGPU, TimestampQueryCount = 16 });
+            Capabilities = _inner.Capabilities;
+            QueueCount = _inner.QueueCount;
+            TimestampQueryCount = _inner.TimestampQueryCount;
+        }
+
+        public override void Destroy() => _inner.Destroy();
+        public override GPUHeap AllocateGPUHeap(ulong size, MemoryType memory) => _inner.AllocateGPUHeap(size, memory);
+        public override bool SupportsTextureFormat(Format format, TextureUsage usage) => _inner.SupportsTextureFormat(format, usage);
+        public override GPUSwapchain CreateSwapchain(in SwapchainDesc desc) => _inner.CreateSwapchain(in desc);
+        public override void WaitIdle() => _inner.WaitIdle();
+        public override GPUTimelineSemaphore CreateTimelineSemaphore(ulong initialValue = 0) => _inner.CreateTimelineSemaphore(initialValue);
+        public override GPUTextureHeap CreateTextureHeap(ulong byteCount) => _inner.CreateTextureHeap(byteCount);
+        public override SizeAlign GetTextureSizeAlign(TextureDesc desc) => _inner.GetTextureSizeAlign(desc);
+        public override GPUTexture CreateTexture(TextureDesc desc, GPUTextureHeap heap, ulong offset) => _inner.CreateTexture(desc, heap, offset);
+        public override GPUTextureDescriptorHeap CreateTextureDescriptorHeap(uint capacity) => _inner.CreateTextureDescriptorHeap(capacity);
+        public override GPUSamplerDescriptorHeap CreateSamplerDescriptorHeap(uint capacity) => _inner.CreateSamplerDescriptorHeap(capacity);
+        public override GPUPipeline CreateGraphicsPipeline(GraphicsPipelineDesc desc) => _inner.CreateGraphicsPipeline(desc);
+        public override GPUPipeline CreateMeshPipeline(MeshPipelineDesc desc) => _inner.CreateMeshPipeline(desc);
+        public override GPUPipeline CreateComputePipeline(ShaderStage compute) => _inner.CreateComputePipeline(compute);
+        public override GPUCommandPool CreateCommandPool(uint queueIndex) => new SpyCommandPool(_inner.CreateCommandPool(queueIndex), Events);
+        public override void Submit(SubmitDesc desc, uint queueIndex = 0) => _inner.Submit(desc, queueIndex);
+        public override void SubmitAndPresent(SubmitDesc desc, GPUSwapchain swapchain) => _inner.SubmitAndPresent(desc, swapchain);
+    }
+
+    private sealed class SpyCommandPool(GPUCommandPool inner, List<RecordedCommand> events) : GPUCommandPool
+    {
+        public override GPUCommandBuffer BeginCommands() => new SpyCommandBuffer(inner.BeginCommands(), events);
+        public override void Reset() => inner.Reset();
+        public override void ReadTimestamps() => inner.ReadTimestamps();
+        public override void Destroy() => inner.Destroy();
+    }
+
+    private sealed class SpyCommandBuffer(GPUCommandBuffer inner, List<RecordedCommand> events) : GPUCommandBuffer
+    {
+        public override SwapchainFrame Acquire(GPUSwapchain swapchain) => inner.Acquire(swapchain);
+
+        public override void WriteTimestamp(Span<ulong> destination, Stage stage = Stage.AllCommands)
+        {
+            events.Add(new RecordedCommand(RecordedCommandKind.WriteTimestamp));
+            inner.WriteTimestamp(destination, stage);
+        }
+
+        public override void BindPipeline(GPUPipeline pipeline) => inner.BindPipeline(pipeline);
+
+        public override void SetTextureDescriptorHeap(GPUTextureDescriptorHeap heap)
+        {
+            events.Add(new RecordedCommand(RecordedCommandKind.SetTextureDescriptorHeap));
+            inner.SetTextureDescriptorHeap(heap);
+        }
+
+        public override void SetSamplerDescriptorHeap(GPUSamplerDescriptorHeap heap) => inner.SetSamplerDescriptorHeap(heap);
+
+        public override void Barrier(Stage before, Access beforeAccess, Stage after, Access afterAccess)
+        {
+            events.Add(new RecordedCommand(RecordedCommandKind.Barrier, before, beforeAccess, after, afterAccess));
+            inner.Barrier(before, beforeAccess, after, afterAccess);
+        }
+
+        public override void CopyMemory(GPURange source, GPURange destination)
+        {
+            events.Add(new RecordedCommand(RecordedCommandKind.CopyMemory));
+            inner.CopyMemory(source, destination);
+        }
+
+        public override void CopyMemoryToTexture(GPURange source, GPUTexture destination, TextureCopyDesc copy = default)
+        {
+            events.Add(new RecordedCommand(RecordedCommandKind.CopyMemoryToTexture));
+            inner.CopyMemoryToTexture(source, destination, copy);
+        }
+
+        public override void CopyTextureToMemory(GPUTexture source, GPURange destination, TextureCopyDesc copy = default) =>
+            inner.CopyTextureToMemory(source, destination, copy);
+
+        public override void CopyTexture(GPUTexture source, GPUTexture destination, TextureRegionCopyDesc copy = default) =>
+            inner.CopyTexture(source, destination, copy);
+
+        public override void BeginRenderPass(GPURenderingDesc desc, RenderingFlags flags = RenderingFlags.None)
+        {
+            events.Add(new RecordedCommand(RecordedCommandKind.BeginRenderPass));
+            inner.BeginRenderPass(desc, flags);
+        }
+
+        public override void EndRenderPass() => inner.EndRenderPass();
+        public override void SetViewport(Viewport viewport) => inner.SetViewport(viewport);
+        public override void SetScissor(Scissor scissor) => inner.SetScissor(scissor);
+        public override void SetDepthStencil(DepthStencilState state) => inner.SetDepthStencil(state);
+        public override void Draw(GPURange root, uint vertexCount, uint instanceCount = 1, uint firstVertex = 0, uint firstInstance = 0) =>
+            inner.Draw(root, vertexCount, instanceCount, firstVertex, firstInstance);
+        public override void DrawIndexed(GPURange root, GPURange indices, IndexType type, uint indexCount, uint instanceCount = 1,
+            uint firstIndex = 0, int vertexOffset = 0, uint firstInstance = 0) =>
+            inner.DrawIndexed(root, indices, type, indexCount, instanceCount, firstIndex, vertexOffset, firstInstance);
+        public override void DrawIndirect(GPURange root, GPURange arguments, uint drawCount = 1, uint stride = 0) =>
+            inner.DrawIndirect(root, arguments, drawCount, stride);
+        public override void DrawIndexedIndirect(GPURange root, GPURange indices, IndexType type, GPURange arguments, uint drawCount = 1, uint stride = 0) =>
+            inner.DrawIndexedIndirect(root, indices, type, arguments, drawCount, stride);
+        public override void Dispatch(GPURange root, Extent3D groupCount) => inner.Dispatch(root, groupCount);
+        public override void DispatchIndirect(GPURange root, GPURange arguments) => inner.DispatchIndirect(root, arguments);
+        public override void DrawMeshlets(GPURange root, Extent3D groupCount) => inner.DrawMeshlets(root, groupCount);
+        public override void DrawMeshletsIndirect(GPURange root, GPURange arguments, uint drawCount = 1, uint stride = 0) =>
+            inner.DrawMeshletsIndirect(root, arguments, drawCount, stride);
+        public override void InitializeTexture(GPUTexture texture) => inner.InitializeTexture(texture);
+        public override void BeginDebugGroup(ReadOnlySpan<char> name) => inner.BeginDebugGroup(name);
+        public override void EndDebugGroup() => inner.EndDebugGroup();
+        public override void InsertDebugMarker(ReadOnlySpan<char> name) => inner.InsertDebugMarker(name);
+
+        public override void EndCommands()
+        {
+            events.Add(new RecordedCommand(RecordedCommandKind.EndCommands));
+            inner.EndCommands();
+        }
+    }
+
+    /// <summary>Verifies <see cref="RenderContext.SetTextureData"/> automatically coalesces consecutive disjoint uploads across textures, inserts WAW barriers on overlapping regions, and flushes on command boundaries.</summary>
+    [Test]
+    public void SetTextureData_AutomaticBatchingOverlapWawAndBoundaryFlushes_EmitMinimalBarriers()
+    {
+        SpyDevice device = new();
+        RenderingSystem system = new(device, textureHeapByteCount: 4 * 1024 * 1024, bufferHeapByteCount: 1024 * 1024);
+        try
+        {
+            using Texture texA = system.CreateTexture(new TextureDesc
+            {
+                Extent = new Extent3D(64, 64, 1),
+                MipLevels = 2,
+                LayerCount = 2,
+                Format = Format.Rgba8Unorm,
+                Usage = TextureUsage.Sampled | TextureUsage.TransferDestination,
+            });
+            using Texture texB = system.CreateTexture(new TextureDesc
+            {
+                Extent = new Extent3D(64, 64, 1),
+                Format = Format.Rgba8Unorm,
+                Usage = TextureUsage.Sampled | TextureUsage.TransferDestination,
+            });
+            using Texture renderTarget = system.CreateTexture(new TextureDesc
+            {
+                Extent = new Extent3D(16, 16, 1),
+                Format = Format.Rgba8Unorm,
+                Usage = TextureUsage.ColorAttachment | TextureUsage.Sampled,
+            });
+            using Buffer dstBuffer = system.CreateBuffer(64, MemoryType.GpuOnly);
+            using RenderContext context = new(system, frameDataByteCount: 2048, uploadByteCount: 16 * 1024);
+            system.FlushUploads();
+
+            byte[] chunk = new byte[16 * 16 * 4];
+            chunk.AsSpan().Fill(0x5A);
+
+            // 1. Disjoint regions across same texture (including different mips/slices) and another texture coalesce across debug groups and flush on BeginCompute.
+            device.Events.Clear();
+            context.BeginFrame();
+            context.BeginDebugGroup("WindowA");
+            context.SetTextureData(texA, chunk, new TextureCopyDesc { Offset = new Extent3D(0, 0, 0), Extent = new Extent3D(16, 16, 1), SliceCount = 1 });
+            context.SetTextureData(texA, chunk, new TextureCopyDesc { Offset = new Extent3D(16, 0, 0), Extent = new Extent3D(16, 16, 1), SliceCount = 1 });
+            context.SetTextureData(texA, chunk, new TextureCopyDesc { Offset = new Extent3D(0, 0, 0), Extent = new Extent3D(16, 16, 1), BaseSlice = 1, SliceCount = 1 });
+            context.SetTextureData(texA, chunk, new TextureCopyDesc { MipLevel = 1, Offset = new Extent3D(0, 0, 0), Extent = new Extent3D(16, 16, 1), SliceCount = 1 });
+            context.EndDebugGroup();
+            context.BeginDebugGroup("WindowB");
+            context.SetTextureData(texB, chunk, new TextureCopyDesc { Offset = new Extent3D(0, 0, 0), Extent = new Extent3D(16, 16, 1) });
+            context.EndDebugGroup();
+            using (context.BeginCompute()) { }
+            context.Submit();
+            context.Wait();
+
+            Assert.That(device.Events.Select(e => e.Kind).ToArray(), Is.EqualTo(new[]
+            {
+                RecordedCommandKind.Barrier, // pre-barrier
+                RecordedCommandKind.CopyMemoryToTexture,
+                RecordedCommandKind.CopyMemoryToTexture,
+                RecordedCommandKind.CopyMemoryToTexture,
+                RecordedCommandKind.CopyMemoryToTexture,
+                RecordedCommandKind.CopyMemoryToTexture,
+                RecordedCommandKind.Barrier, // auto-flushed before BeginCompute
+                RecordedCommandKind.SetTextureDescriptorHeap,
+                RecordedCommandKind.EndCommands,
+            }));
+            Assert.That(device.Events[0].Before, Is.EqualTo(Stage.AllCommands));
+            Assert.That(device.Events[0].After, Is.EqualTo(Stage.Transfer));
+            Assert.That(device.Events[6].Before, Is.EqualTo(Stage.Transfer));
+            Assert.That(device.Events[6].BeforeAccess, Is.EqualTo(Access.TransferWrite));
+            Assert.That(device.Events[6].After, Is.EqualTo(Stage.AllCommands));
+
+            // 2. Overlapping write on same texture/mip/slice inserts a Transfer->Transfer WAW barrier; non-overlapping doesn't.
+            device.Events.Clear();
+            context.BeginFrame();
+            context.SetTextureData(texA, chunk, new TextureCopyDesc { Offset = new Extent3D(0, 0, 0), Extent = new Extent3D(16, 16, 1), SliceCount = 1 });
+            context.SetTextureData(texB, chunk, new TextureCopyDesc { Offset = new Extent3D(0, 0, 0), Extent = new Extent3D(16, 16, 1) });
+            context.SetTextureData(texA, chunk, new TextureCopyDesc { Offset = new Extent3D(8, 8, 0), Extent = new Extent3D(16, 16, 1), SliceCount = 1 });
+            context.Submit();
+            context.Wait();
+
+            Assert.That(device.Events.Select(e => e.Kind).ToArray(), Is.EqualTo(new[]
+            {
+                RecordedCommandKind.Barrier, // pre-barrier
+                RecordedCommandKind.CopyMemoryToTexture,
+                RecordedCommandKind.CopyMemoryToTexture,
+                RecordedCommandKind.Barrier, // TransferWrite -> TransferWrite WAW barrier
+                RecordedCommandKind.CopyMemoryToTexture,
+                RecordedCommandKind.Barrier, // auto-flushed on EndRecording
+                RecordedCommandKind.EndCommands,
+            }));
+            Assert.That(device.Events[3].Before, Is.EqualTo(Stage.Transfer));
+            Assert.That(device.Events[3].BeforeAccess, Is.EqualTo(Access.TransferWrite));
+            Assert.That(device.Events[3].After, Is.EqualTo(Stage.Transfer));
+            Assert.That(device.Events[3].AfterAccess, Is.EqualTo(Access.TransferWrite));
+
+            // 3. Explicit Barrier: unrelated or narrower barrier flushes first; full dominating barrier absorbs the flush.
+            device.Events.Clear();
+            context.BeginFrame();
+            context.SetTextureData(texB, chunk, new TextureCopyDesc { Offset = new Extent3D(0, 0, 0), Extent = new Extent3D(16, 16, 1) });
+            context.Barrier(Stage.Transfer, Access.TransferWrite, Stage.Compute, Access.ShaderRead);
+            context.SetTextureData(texB, chunk, new TextureCopyDesc { Offset = new Extent3D(16, 0, 0), Extent = new Extent3D(16, 16, 1) });
+            context.Barrier(
+                Stage.Transfer,
+                Access.TransferWrite,
+                Stage.AllCommands,
+                Access.ShaderRead | Access.ShaderWrite | Access.TransferRead | Access.TransferWrite
+                | Access.ColorRead | Access.ColorWrite | Access.DepthStencilRead | Access.DepthStencilWrite);
+            context.Submit();
+            context.Wait();
+
+            Assert.That(device.Events.Select(e => e.Kind).ToArray(), Is.EqualTo(new[]
+            {
+                RecordedCommandKind.Barrier, // pre #1
+                RecordedCommandKind.CopyMemoryToTexture,
+                RecordedCommandKind.Barrier, // auto-flush AllCommands before narrower barrier
+                RecordedCommandKind.Barrier, // caller's narrower barrier
+                RecordedCommandKind.Barrier, // pre #2
+                RecordedCommandKind.CopyMemoryToTexture,
+                RecordedCommandKind.Barrier, // caller's dominating barrier absorbs post-flush
+                RecordedCommandKind.EndCommands,
+            }));
+
+            // 4. Auto-flush on CopyBuffer, WriteTimestamp, and BeginRenderPass.
+            ulong[] ts = new ulong[1];
+            device.Events.Clear();
+            context.BeginFrame();
+            context.SetTextureData(texB, chunk, new TextureCopyDesc { Offset = new Extent3D(0, 0, 0), Extent = new Extent3D(16, 16, 1) });
+            BufferSlice src = context.UploadTransient<Vector4>(Vector4.One);
+            context.CopyBuffer(src, dstBuffer.Slice(0, 16));
+            context.SetTextureData(texB, chunk, new TextureCopyDesc { Offset = new Extent3D(16, 0, 0), Extent = new Extent3D(16, 16, 1) });
+            context.WriteTimestamp(ts);
+            context.SetTextureData(texB, chunk, new TextureCopyDesc { Offset = new Extent3D(32, 0, 0), Extent = new Extent3D(16, 16, 1) });
+            using (context.BeginRenderPass(new RenderingDesc
+            {
+                Colors = [new ColorAttachment { Target = renderTarget, Load = LoadOp.Clear, Store = StoreOp.Store }],
+            })) { }
+            context.Submit();
+            context.Wait();
+
+            Assert.That(device.Events.Select(e => e.Kind).ToArray(), Is.EqualTo(new[]
+            {
+                RecordedCommandKind.Barrier, RecordedCommandKind.CopyMemoryToTexture, RecordedCommandKind.Barrier, RecordedCommandKind.CopyMemory,
+                RecordedCommandKind.Barrier, RecordedCommandKind.CopyMemoryToTexture, RecordedCommandKind.Barrier, RecordedCommandKind.WriteTimestamp,
+                RecordedCommandKind.Barrier, RecordedCommandKind.CopyMemoryToTexture, RecordedCommandKind.Barrier,
+                RecordedCommandKind.SetTextureDescriptorHeap, RecordedCommandKind.BeginRenderPass,
+                RecordedCommandKind.EndCommands,
+            }));
+
+            // 5. Failed capacity check emits zero barriers; DiscardFrame clears pending state without emitting a post-barrier.
+            device.Events.Clear();
+            context.BeginFrame();
+            byte[] oversized = new byte[64 * 64 * 4 * 2];
+            Assert.Throws<InvalidOperationException>(() =>
+                context.SetTextureData(texA, oversized));
+            Assert.That(device.Events, Is.Empty);
+
+            context.SetTextureData(texB, chunk, new TextureCopyDesc { Offset = new Extent3D(0, 0, 0), Extent = new Extent3D(16, 16, 1) });
+            context.DiscardFrame();
+            Assert.That(device.Events.Select(e => e.Kind).ToArray(), Is.EqualTo(new[]
+            {
+                RecordedCommandKind.Barrier,
+                RecordedCommandKind.CopyMemoryToTexture,
+                RecordedCommandKind.EndCommands,
+            }));
+
+            device.Events.Clear();
+            context.BeginFrame();
+            context.SetTextureData(texB, chunk, new TextureCopyDesc { Offset = new Extent3D(0, 0, 0), Extent = new Extent3D(16, 16, 1) });
+            context.Submit();
+            context.Wait();
+            Assert.That(device.Events.Select(e => e.Kind).ToArray(), Is.EqualTo(new[]
+            {
+                RecordedCommandKind.Barrier, // fresh pre-barrier after discard
+                RecordedCommandKind.CopyMemoryToTexture,
+                RecordedCommandKind.Barrier, // post-barrier on submit
+                RecordedCommandKind.EndCommands,
+            }));
+        }
+        finally
+        {
+            system.Dispose();
+            device.Destroy();
+        }
+    }
 }

@@ -67,6 +67,45 @@ public sealed partial class RenderContext : RenderingResource
 
     private const Access TextureAccess = Access.ShaderRead | Access.ShaderWrite | Access.TransferRead | Access.TransferWrite
         | Access.ColorRead | Access.ColorWrite | Access.DepthStencilRead | Access.DepthStencilWrite;
+    private const int MaxTrackedUploadRegions = 512;
+
+    private readonly struct PendingTextureUpload
+    {
+        public readonly GPUTexture Texture;
+        public readonly uint MipLevel;
+        public readonly uint BaseSlice;
+        public readonly uint EndSlice;
+        public readonly uint MinX;
+        public readonly uint MaxX;
+        public readonly uint MinY;
+        public readonly uint MaxY;
+        public readonly uint MinZ;
+        public readonly uint MaxZ;
+
+        public PendingTextureUpload(GPUTexture texture, in TextureDesc desc, in TextureCopyDesc region)
+        {
+            Texture = texture;
+            MipLevel = region.MipLevel;
+            bool isVolume = desc.Type == TextureType.ThreeD;
+            BaseSlice = isVolume ? 0u : region.BaseSlice;
+            EndSlice = isVolume ? 1u : region.BaseSlice + region.SliceCount;
+            MinX = region.Offset.X;
+            MaxX = region.Offset.X + region.Extent.X;
+            MinY = region.Offset.Y;
+            MaxY = region.Offset.Y + region.Extent.Y;
+            MinZ = isVolume ? region.Offset.Z : 0u;
+            MaxZ = isVolume ? region.Offset.Z + region.Extent.Z : 1u;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Overlaps(in PendingTextureUpload other) =>
+            ReferenceEquals(Texture, other.Texture) &&
+            MipLevel == other.MipLevel &&
+            BaseSlice < other.EndSlice && other.BaseSlice < EndSlice &&
+            MinX < other.MaxX && other.MinX < MaxX &&
+            MinY < other.MaxY && other.MinY < MaxY &&
+            MinZ < other.MaxZ && other.MinZ < MaxZ;
+    }
 
     private readonly GPUHeap _rootHeap;
     private readonly FrameSlot[] _frames;
@@ -79,6 +118,8 @@ public sealed partial class RenderContext : RenderingResource
     private int _recordedTimestampCount;
     private GPUCommandBuffer? _commands;
     private bool _recording;
+    private bool _hasPendingTextureUploads;
+    private List<PendingTextureUpload>? _pendingTextureUploads;
     private ScopeKind _scope;
     private uint _scopeId;
     private RenderPassSignature _passSignature;
@@ -134,12 +175,22 @@ public sealed partial class RenderContext : RenderingResource
         }
     }
 
-    internal GPUCommandBuffer CommandsBetweenScopes
+    private GPUCommandBuffer CommandsBetweenScopesRaw
     {
         get
         {
             Debug.Assert(_scope == ScopeKind.None);
             return RecordingCommands;
+        }
+    }
+
+    internal GPUCommandBuffer CommandsBetweenScopes
+    {
+        get
+        {
+            GPUCommandBuffer commands = CommandsBetweenScopesRaw;
+            FlushPendingTextureUploads(commands);
+            return commands;
         }
     }
 
@@ -357,6 +408,7 @@ public sealed partial class RenderContext : RenderingResource
         frame.FrameId = ++_nextFrameId;
         _activeFrameId = frame.FrameId;
         _recordedTimestampCount = 0;
+        ClearPendingTextureUploads();
     }
 
     /// <summary>Ends and submits the active frame without presenting or waiting for GPU completion. Close all scopes first.</summary>
@@ -437,6 +489,7 @@ public sealed partial class RenderContext : RenderingResource
         _activeFrameId = 0;
         _recordedTimestampCount = 0;
         ++_discardVersion;
+        ClearPendingTextureUploads();
         ResetScope();
     }
 
@@ -466,6 +519,7 @@ public sealed partial class RenderContext : RenderingResource
         _recording = false;
         _activeFrameId = 0;
         _recordedTimestampCount = 0;
+        ClearPendingTextureUploads();
         ResetScope();
         foreach (FrameSlot frame in _frames)
         {
@@ -498,7 +552,19 @@ public sealed partial class RenderContext : RenderingResource
     /// <param name="afterAccess">The destination accesses.</param>
     public void Barrier(Stage before, Access beforeAccess, Stage after, Access afterAccess)
     {
-        CommandsBetweenScopes.Barrier(before, beforeAccess, after, afterAccess);
+        GPUCommandBuffer commands = CommandsBetweenScopesRaw;
+        if (_hasPendingTextureUploads)
+        {
+            bool publishesUploads = (before & (Stage.Transfer | Stage.AllCommands)) != 0 &&
+                (beforeAccess & Access.TransferWrite) != 0;
+            bool coversAllTextureConsumers = (after & Stage.AllCommands) != 0 &&
+                (afterAccess & TextureAccess) == TextureAccess;
+            if (publishesUploads && coversAllTextureConsumers)
+                ClearPendingTextureUploads();
+            else
+                FlushPendingTextureUploadsSlow(commands);
+        }
+        commands.Barrier(before, beforeAccess, after, afterAccess);
     }
 
     /// <summary>Records a timestamp between scopes, written when the frame slot's timestamps are collected.</summary>
@@ -613,31 +679,20 @@ public sealed partial class RenderContext : RenderingResource
         RecordingCommands.InsertDebugMarker(name);
     }
 
-    /// <summary>Records a barrier preparing the command buffer for a batch of <see cref="SetTextureDataUnbarriered"/> uploads.</summary>
-    public void BeginTextureUploadBatch()
-    {
-        CommandsBetweenScopes.Barrier(Stage.AllCommands, TextureAccess, Stage.Transfer, Access.TransferRead | Access.TransferWrite);
-    }
-
-    /// <summary>Records a barrier publishing prior <see cref="SetTextureDataUnbarriered"/> uploads to downstream stages.</summary>
-    /// <param name="afterStage">Destination stages consuming the uploaded textures.</param>
-    /// <param name="afterAccess">Destination access masks.</param>
-    public void EndTextureUploadBatch(Stage afterStage = Stage.AllCommands, Access afterAccess = TextureAccess)
-    {
-        CommandsBetweenScopes.Barrier(Stage.Transfer, Access.TransferWrite, afterStage, afterAccess);
-    }
-
-    /// <summary>Copies content into frame-owned staging and records its upload between scopes without inserting barriers.</summary>
+    /// <summary>Copies content into frame-owned staging and records its upload between scopes, coalescing consecutive non-overlapping uploads into a single barrier pair.</summary>
     /// <param name="texture">The destination from this context's system.</param>
     /// <param name="source">The region data including pitch padding, copied before this method returns.</param>
     /// <param name="copy">The destination mip, slices, region, and memory pitches; the default writes mip zero.</param>
     /// <exception cref="InvalidOperationException">The recording frame's remaining upload capacity is insufficient.</exception>
     /// <exception cref="GPUException">Frame upload storage could not be created.</exception>
-    public unsafe void SetTextureDataUnbarriered(Texture texture, ReadOnlySpan<byte> source, in TextureCopyDesc copy = default)
+    public unsafe void SetTextureData(Texture texture, ReadOnlySpan<byte> source, in TextureCopyDesc copy = default)
     {
-        GPUCommandBuffer commands = CommandsBetweenScopes;
+        GPUCommandBuffer commands = CommandsBetweenScopesRaw;
         Debug.Assert(texture != null && !texture.IsDisposed && texture.System == _system && !source.IsEmpty);
-        ulong byteCount = TextureUpload.GetSizeBytes(texture.Desc, copy);
+        TextureDesc desc = texture.Desc;
+        TextureFormatInfo format = Gpu.GetTextureFormatInfo(desc.Format);
+        Extent3D blocks = TextureUpload.GetRegionBlocks(desc, copy, format, out TextureCopyDesc region);
+        ulong byteCount = (ulong)blocks.X * blocks.Y * blocks.Z * format.BytesPerBlock;
         if (byteCount > _uploadByteCount)
             throw new InvalidOperationException("The texture upload exceeds this context's per-frame upload capacity.");
         FrameSlot frame = _frames[_frameIndex];
@@ -652,20 +707,61 @@ public sealed partial class RenderContext : RenderingResource
         GPUAllocation<byte> staging = frame.UploadData.Allocate(byteCount);
         if (staging.SizeBytes == 0)
             throw new InvalidOperationException("The recording frame's upload storage is exhausted.");
-        TextureUpload.UploadTexture(commands, staging, texture.LowLevelTexture, texture.Desc, source, copy);
+
+        PendingTextureUpload pending = new(texture.LowLevelTexture, in desc, in region);
+        PreparePendingTextureUpload(commands, in pending);
+        TextureUpload.UploadTexture(commands, staging, texture.LowLevelTexture, desc, source, copy);
     }
 
-    /// <summary>Copies content into frame-owned staging and records its upload between scopes.</summary>
-    /// <param name="texture">The destination from this context's system.</param>
-    /// <param name="source">The region data including pitch padding, copied before this method returns.</param>
-    /// <param name="copy">The destination mip, slices, region, and memory pitches; the default writes mip zero.</param>
-    /// <exception cref="InvalidOperationException">The recording frame's remaining upload capacity is insufficient.</exception>
-    /// <exception cref="GPUException">Frame upload storage could not be created.</exception>
-    public unsafe void SetTextureData(Texture texture, ReadOnlySpan<byte> source, in TextureCopyDesc copy = default)
+    private void PreparePendingTextureUpload(GPUCommandBuffer commands, in PendingTextureUpload upload)
     {
-        BeginTextureUploadBatch();
-        SetTextureDataUnbarriered(texture, source, in copy);
-        EndTextureUploadBatch();
+        List<PendingTextureUpload> pending = _pendingTextureUploads ??= [];
+        if (!_hasPendingTextureUploads)
+        {
+            commands.Barrier(Stage.AllCommands, TextureAccess, Stage.Transfer, Access.TransferRead | Access.TransferWrite);
+            _hasPendingTextureUploads = true;
+            pending.Add(upload);
+            return;
+        }
+
+        if (pending.Count >= MaxTrackedUploadRegions || OverlapsPendingUpload(pending, in upload))
+        {
+            commands.Barrier(Stage.Transfer, Access.TransferWrite, Stage.Transfer, Access.TransferWrite);
+            pending.Clear();
+        }
+        pending.Add(upload);
+    }
+
+    private static bool OverlapsPendingUpload(List<PendingTextureUpload> pending, in PendingTextureUpload upload)
+    {
+        ReadOnlySpan<PendingTextureUpload> entries = CollectionsMarshal.AsSpan(pending);
+        for (int index = 0; index < entries.Length; ++index)
+        {
+            if (entries[index].Overlaps(in upload))
+                return true;
+        }
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void FlushPendingTextureUploads(GPUCommandBuffer commands)
+    {
+        if (!_hasPendingTextureUploads)
+            return;
+        FlushPendingTextureUploadsSlow(commands);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void FlushPendingTextureUploadsSlow(GPUCommandBuffer commands)
+    {
+        commands.Barrier(Stage.Transfer, Access.TransferWrite, Stage.AllCommands, TextureAccess);
+        ClearPendingTextureUploads();
+    }
+
+    private void ClearPendingTextureUploads()
+    {
+        _hasPendingTextureUploads = false;
+        _pendingTextureUploads?.Clear();
     }
 
     /// <summary>Begins a render pass within the active frame, deriving attachment formats and sample count from <paramref name="desc"/>.</summary>
