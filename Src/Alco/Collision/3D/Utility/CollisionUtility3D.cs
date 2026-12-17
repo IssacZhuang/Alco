@@ -24,7 +24,7 @@ namespace Alco
             Vector3 difference = sphere1.Center - sphere2.Center;
             float distanceSquared = math.dot(difference, difference);
             float sumRadius = sphere1.Radius + sphere2.Radius;
-            return distanceSquared < sumRadius * sumRadius;
+            return distanceSquared <= sumRadius * sumRadius;
         }
 
         /// <summary>
@@ -42,7 +42,7 @@ namespace Alco
 
             Vector3 difference = closestPoint - sphereCenter;
             float distanceSquared = math.dot(difference, difference);
-            return distanceSquared < sphere.Radius * sphere.Radius;
+            return distanceSquared <= sphere.Radius * sphere.Radius;
         }
 
         /// <summary>
@@ -437,7 +437,7 @@ namespace Alco
         {
             Vector3 difference = point - sphere.Center;
             float distanceSquared = math.dot(difference, difference);
-            return distanceSquared < sphere.Radius * sphere.Radius;
+            return distanceSquared <= sphere.Radius * sphere.Radius;
         }
 
         /// <summary>

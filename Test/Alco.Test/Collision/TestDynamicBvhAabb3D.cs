@@ -237,6 +237,17 @@ namespace Alco.Test
             Assert.That(tree.RayCastClosest(new Vector3(5f), new Vector3(2f, 0f, 0f), 1f, out int hitPayload, out float hitT), Is.True);
             Assert.That(hitPayload, Is.EqualTo(42));
             Assert.That(hitT, Is.LessThan(0f));
+
+            // Fattened bounds for [4,6] with margin 0.5 are [3.5,6.5], so origin 5 with disp (2,0,0) has entryT = -0.75
+            ClosestVisitor allowed = new() { BestT = -0.5f };
+            tree.VisitRayClosest(new Vector3(5f), new Vector3(2f, 0f, 0f), segmentMaxT: 1f, initialBestT: -0.5f, ref allowed);
+            Assert.That(allowed.HasHit, Is.True);
+            Assert.That(allowed.Payload, Is.EqualTo(42));
+            Assert.That(allowed.BestT, Is.EqualTo(-0.75f).Within(1e-4f));
+
+            ClosestVisitor pruned = new() { BestT = -1f };
+            tree.VisitRayClosest(new Vector3(5f), new Vector3(2f, 0f, 0f), segmentMaxT: 1f, initialBestT: -1f, ref pruned);
+            Assert.That(pruned.HasHit, Is.False);
         }
     }
 }

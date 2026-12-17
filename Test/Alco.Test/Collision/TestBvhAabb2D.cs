@@ -486,6 +486,30 @@ namespace Alco.Test
             Assert.That(closestVisitor.HitPayload, Is.EqualTo(0));
             Assert.That(closestVisitor.BestT, Is.EqualTo(10f / 15f).Within(1e-4f));
 
+            // Verify VisitRayClosest with negative initialBestT across an internal-node tree
+            BoundingBox2D[] originInsideBoxes =
+            {
+                new(new Vector2(-5f, -1f), new Vector2(5f, 1f)), // entryT = -0.5 for origin 0, disp (10,0)
+                new(new Vector2(-1f, -1f), new Vector2(5f, 1f)), // entryT = -0.1
+                new(new Vector2(10f, -1f), new Vector2(12f, 1f)),
+                new(new Vector2(20f, -1f), new Vector2(22f, 1f)),
+                new(new Vector2(30f, -1f), new Vector2(32f, 1f)),
+                new(new Vector2(40f, -1f), new Vector2(42f, 1f)),
+            };
+            using BvhAabb2D insideBvh = new();
+            insideBvh.Build(originInsideBoxes, builder, use30BitMorton: true);
+            Assert.That(insideBvh.NodeCount, Is.GreaterThan(0));
+
+            ClosestVisitor negAllowed = new() { BestT = -0.25f };
+            insideBvh.VisitRayClosest(Vector2.Zero, new Vector2(10f, 0f), segmentMaxT: 1f, initialBestT: -0.25f, ref negAllowed);
+            Assert.That(negAllowed.HasHit, Is.True);
+            Assert.That(negAllowed.HitPayload, Is.EqualTo(0));
+            Assert.That(negAllowed.BestT, Is.EqualTo(-0.5f).Within(1e-4f));
+
+            ClosestVisitor negPruned = new() { BestT = -0.75f };
+            insideBvh.VisitRayClosest(Vector2.Zero, new Vector2(10f, 0f), segmentMaxT: 1f, initialBestT: -0.75f, ref negPruned);
+            Assert.That(negPruned.HasHit, Is.False);
+
             // Verify VisitOverlapAabb & VisitRayAll early-out
             List<int> overlapTwo = new();
             CollectingVisitor stopOne = new(overlapTwo, stopAfter: 1);

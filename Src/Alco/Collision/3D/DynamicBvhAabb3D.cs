@@ -305,9 +305,17 @@ namespace Alco
 
         /// <summary>Traverses candidate leaf payloads front-to-back within <c>[0, maxT]</c>, letting <paramref name="visitor"/> tighten <c>bestT</c>.</summary>
         public void VisitRayClosest<TVisitor>(Vector3 origin, Vector3 displacement, float maxT, ref TVisitor visitor)
+            where TVisitor : IBvhAabb3DRayClosestVisitor, allows ref struct =>
+            VisitRayClosest(origin, displacement, maxT, maxT, ref visitor);
+
+        /// <summary>
+        /// Traverses candidate leaf payloads front-to-back within <c>[0, segmentMaxT]</c> with an initial pruning bound
+        /// <paramref name="initialBestT"/>.
+        /// </summary>
+        public void VisitRayClosest<TVisitor>(Vector3 origin, Vector3 displacement, float segmentMaxT, float initialBestT, ref TVisitor visitor)
             where TVisitor : IBvhAabb3DRayClosestVisitor, allows ref struct
         {
-            if (_root == NullNode || maxT < 0f)
+            if (_root == NullNode || segmentMaxT < 0f)
             {
                 return;
             }
@@ -317,7 +325,7 @@ namespace Alco
             {
                 int* stackNodes = stackalloc int[stackCap];
                 float* stackDists = stackalloc float[stackCap];
-                VisitRayClosestCore(origin, displacement, maxT, stackNodes, stackDists, ref visitor);
+                VisitRayClosestCore(origin, displacement, segmentMaxT, initialBestT, stackNodes, stackDists, ref visitor);
                 return;
             }
 
@@ -328,7 +336,7 @@ namespace Alco
                 fixed (int* stackNodes = rentedNodes)
                 fixed (float* stackDists = rentedDists)
                 {
-                    VisitRayClosestCore(origin, displacement, maxT, stackNodes, stackDists, ref visitor);
+                    VisitRayClosestCore(origin, displacement, segmentMaxT, initialBestT, stackNodes, stackDists, ref visitor);
                 }
             }
             finally
@@ -770,7 +778,8 @@ namespace Alco
         private unsafe void VisitRayClosestCore<TVisitor>(
             Vector3 origin,
             Vector3 displacement,
-            float maxT,
+            float segmentMaxT,
+            float initialBestT,
             int* stackNodes,
             float* stackDists,
             ref TVisitor visitor)
@@ -780,12 +789,12 @@ namespace Alco
             float invY = displacement.Y != 0f ? 1f / displacement.Y : float.MaxValue;
             float invZ = displacement.Z != 0f ? 1f / displacement.Z : float.MaxValue;
 
-            if (!TryRaySlab(_nodes[_root].Bounds, origin.X, origin.Y, origin.Z, invX, invY, invZ, maxT, out float rootDist))
+            if (!TryRaySlab(_nodes[_root].Bounds, origin.X, origin.Y, origin.Z, invX, invY, invZ, segmentMaxT, out float rootDist))
             {
                 return;
             }
 
-            float bestT = maxT;
+            float bestT = initialBestT;
             int sp = 0;
             stackNodes[sp] = _root;
             stackDists[sp] = rootDist;
@@ -814,8 +823,8 @@ namespace Alco
 
                 int leftIdx = node.Left;
                 int rightIdx = node.Right;
-                bool hitLeft = TryRaySlab(_nodes[leftIdx].Bounds, origin.X, origin.Y, origin.Z, invX, invY, invZ, maxT, out float tLeft) && tLeft <= bestT;
-                bool hitRight = TryRaySlab(_nodes[rightIdx].Bounds, origin.X, origin.Y, origin.Z, invX, invY, invZ, maxT, out float tRight) && tRight <= bestT;
+                bool hitLeft = TryRaySlab(_nodes[leftIdx].Bounds, origin.X, origin.Y, origin.Z, invX, invY, invZ, segmentMaxT, out float tLeft) && tLeft <= bestT;
+                bool hitRight = TryRaySlab(_nodes[rightIdx].Bounds, origin.X, origin.Y, origin.Z, invX, invY, invZ, segmentMaxT, out float tRight) && tRight <= bestT;
 
                 if (hitLeft && hitRight)
                 {

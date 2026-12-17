@@ -301,9 +301,18 @@ namespace Alco
         /// Thread-safe for concurrent reads after building.
         /// </summary>
         public void VisitRayClosest<TVisitor>(Vector3 origin, Vector3 displacement, float maxT, ref TVisitor visitor)
+            where TVisitor : IBvhAabb3DRayClosestVisitor, allows ref struct =>
+            VisitRayClosest(origin, displacement, maxT, maxT, ref visitor);
+
+        /// <summary>
+        /// Traverses candidate leaf payloads front-to-back along the ray segment <c>[0, segmentMaxT]</c> with an initial
+        /// best fraction bound <paramref name="initialBestT"/> (which may be negative when continuing across regions
+        /// after an origin-inside slab hit).
+        /// </summary>
+        public void VisitRayClosest<TVisitor>(Vector3 origin, Vector3 displacement, float segmentMaxT, float initialBestT, ref TVisitor visitor)
             where TVisitor : IBvhAabb3DRayClosestVisitor, allows ref struct
         {
-            if (_rootRef == EmptyRef || maxT < 0f)
+            if (_rootRef == EmptyRef || segmentMaxT < 0f)
             {
                 return;
             }
@@ -312,14 +321,14 @@ namespace Alco
             if (stackCap <= StackAllocThreshold)
             {
                 StackEntry* stack = stackalloc StackEntry[stackCap];
-                VisitRayClosestCore(origin, displacement, maxT, stack, ref visitor);
+                VisitRayClosestCore(origin, displacement, segmentMaxT, initialBestT, stack, ref visitor);
                 return;
             }
 
             StackEntry* rented = MemoryUtility.Alloc<StackEntry>(stackCap);
             try
             {
-                VisitRayClosestCore(origin, displacement, maxT, rented, ref visitor);
+                VisitRayClosestCore(origin, displacement, segmentMaxT, initialBestT, rented, ref visitor);
             }
             finally
             {
@@ -625,7 +634,7 @@ namespace Alco
             return false;
         }
 
-        private void VisitRayClosestCore<TVisitor>(Vector3 origin, Vector3 displacement, float maxT, StackEntry* stack, ref TVisitor visitor)
+        private void VisitRayClosestCore<TVisitor>(Vector3 origin, Vector3 displacement, float segmentMaxT, float initialBestT, StackEntry* stack, ref TVisitor visitor)
             where TVisitor : IBvhAabb3DRayClosestVisitor, allows ref struct
         {
             float invX = displacement.X != 0f ? 1f / displacement.X : float.MaxValue;
@@ -641,18 +650,18 @@ namespace Alco
             Vector128<float> rdirY = Vector128.Create(invY);
             Vector128<float> rdirZ = Vector128.Create(invZ);
             Vector128<float> zero = Vector128<float>.Zero;
-            Vector128<float> maxTVec = Vector128.Create(maxT);
+            Vector128<float> maxTVec = Vector128.Create(segmentMaxT);
 
             Node* nodes = _nodes;
             Leaf* leaves = _leaves;
 
-            float bestT = maxT;
+            float bestT = initialBestT;
             int* orderChild = stackalloc int[Width];
             float* orderDist = stackalloc float[Width];
             int sp = 0;
 
             int cur = _rootRef;
-            float curDist = 0f;
+            float curDist = float.NegativeInfinity;
 
             while (true)
             {

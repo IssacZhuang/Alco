@@ -311,4 +311,91 @@ public class TestCollisionWorld3D
         Assert.That(world.TryCastRayClosestHit<TestSphereTarget>(ray, out var hitTarget, out _), Is.True);
         Assert.That(hitTarget!.id, Is.EqualTo(0));
     }
+
+    private struct AllTargetCollector : ICollisionCastCollector, IRayCastCollector3D
+    {
+        public readonly List<int> HitIds = new();
+
+        public AllTargetCollector() { }
+
+        public bool OnHit(object target)
+        {
+            if (target is TestBoxTarget box)
+            {
+                HitIds.Add(box.id);
+            }
+            else if (target is TestSphereTarget sphere)
+            {
+                HitIds.Add(sphere.id);
+            }
+            return true;
+        }
+
+        public bool OnHit(object target, RaycastHit3D hit) => OnHit(target);
+    }
+
+    /// <summary>
+    /// Tests that the Morton builder casts identically to the default builder across rebuilds.
+    /// </summary>
+    [Test]
+    public void TestMortonBuilderWorld3D()
+    {
+        using CollisionWorld3D defaultWorld = new CollisionWorld3D();
+        using CollisionWorld3D mortonWorld = new CollisionWorld3D { Builder = new MortonBvhBuilder3D() };
+
+        for (int cycle = 0; cycle < 3; cycle++)
+        {
+            defaultWorld.ClearAll();
+            mortonWorld.ClearAll();
+
+            for (int i = 0; i < 40; i++)
+            {
+                Vector3 pos = new Vector3((i * 7) % 31, (i * 13) % 19, (i * 5) % 17);
+                TestBoxTarget box = new TestBoxTarget
+                {
+                    id = i,
+                    shape = new ShapeBox3D(pos, new Vector3(1, 1, 1), Quaternion.Identity)
+                };
+                TestSphereTarget sphere = new TestSphereTarget
+                {
+                    id = 100 + i,
+                    shape = new ShapeSphere3D { Center = pos + new Vector3(0.5f, 0.5f, 0.5f), Radius = 0.75f }
+                };
+                defaultWorld.PushCollisionTarget(box, box.shape);
+                defaultWorld.PushCollisionTarget(sphere, sphere.shape);
+                mortonWorld.PushCollisionTarget(box, box.shape);
+                mortonWorld.PushCollisionTarget(sphere, sphere.shape);
+            }
+
+            defaultWorld.BuildTree();
+            mortonWorld.BuildTree();
+
+            ShapeSphere3D castSphere = new ShapeSphere3D { Center = new Vector3(15, 9, 8), Radius = 6 };
+            AllTargetCollector defaultCollector = new();
+            AllTargetCollector mortonCollector = new();
+            defaultWorld.CastSphere(ref defaultCollector, castSphere);
+            mortonWorld.CastSphere(ref mortonCollector, castSphere);
+            defaultCollector.HitIds.Sort();
+            mortonCollector.HitIds.Sort();
+            Assert.That(mortonCollector.HitIds, Is.EqualTo(defaultCollector.HitIds));
+            Assert.That(mortonCollector.HitIds.Count, Is.GreaterThan(0));
+
+            Ray3D ray = new Ray3D(new Vector3(-5, -5, -5), new Vector3(40, 40, 40));
+            AllTargetCollector defaultRay = new();
+            AllTargetCollector mortonRay = new();
+            defaultWorld.CastRay(ref defaultRay, ray);
+            mortonWorld.CastRay(ref mortonRay, ray);
+            defaultRay.HitIds.Sort();
+            mortonRay.HitIds.Sort();
+            Assert.That(mortonRay.HitIds, Is.EqualTo(defaultRay.HitIds));
+            Assert.That(mortonRay.HitIds.Count, Is.GreaterThan(0));
+
+            bool defaultHit = defaultWorld.TryCastRayClosestHit<object>(ray, out object? defaultTarget, out RaycastHit3D defaultHitInfo);
+            bool mortonHit = mortonWorld.TryCastRayClosestHit<object>(ray, out object? mortonTarget, out RaycastHit3D mortonHitInfo);
+            Assert.That(mortonHit, Is.EqualTo(defaultHit));
+            Assert.That(mortonHit, Is.True);
+            Assert.That(mortonTarget, Is.EqualTo(defaultTarget));
+            Assert.That(mortonHitInfo.Fraction, Is.EqualTo(defaultHitInfo.Fraction));
+        }
+    }
 }

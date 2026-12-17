@@ -227,6 +227,26 @@ namespace Alco.Test
                 ref missFraction3D,
                 out _));
         }
+
+        /// <summary>Tests that 3D sphere intersection checks include exact surface contact like 2D.</summary>
+        [Test(Description = "3D SphereSphere, BoxSphere, and PointSphere include exact boundary contact")]
+        public void TestSphereBoundaryInclusivity3D()
+        {
+            ShapeSphere3D sA = new ShapeSphere3D(Vector3.Zero, 1f);
+            ShapeSphere3D sTouch = new ShapeSphere3D(new Vector3(2f, 0f, 0f), 1f);
+            ShapeSphere3D sMiss = new ShapeSphere3D(new Vector3(2.01f, 0f, 0f), 1f);
+            Assert.IsTrue(CollisionUtility3D.SphereSphere(sA, sTouch));
+            Assert.IsFalse(CollisionUtility3D.SphereSphere(sA, sMiss));
+
+            ShapeBox3D box = new ShapeBox3D(Vector3.Zero, new Vector3(2f, 2f, 2f), Quaternion.Identity);
+            ShapeSphere3D bsTouch = new ShapeSphere3D(new Vector3(2f, 0f, 0f), 1f);
+            ShapeSphere3D bsMiss = new ShapeSphere3D(new Vector3(2.01f, 0f, 0f), 1f);
+            Assert.IsTrue(CollisionUtility3D.BoxSphere(box, bsTouch));
+            Assert.IsFalse(CollisionUtility3D.BoxSphere(box, bsMiss));
+
+            Assert.IsTrue(CollisionUtility3D.PointSphere(new Vector3(1f, 0f, 0f), sA));
+            Assert.IsFalse(CollisionUtility3D.PointSphere(new Vector3(1.01f, 0f, 0f), sA));
+        }
     }
 }
 

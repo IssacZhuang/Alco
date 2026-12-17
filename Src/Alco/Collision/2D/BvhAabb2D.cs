@@ -639,7 +639,7 @@ namespace Alco
             int sp = 0;
 
             int cur = _rootRef;
-            float curDist = 0f;
+            float curDist = float.NegativeInfinity;
 
             while (true)
             {

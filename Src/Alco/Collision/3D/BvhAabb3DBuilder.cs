@@ -17,6 +17,18 @@ namespace Alco
     }
 
     /// <summary>
+    /// Stateful zero-allocation visitor callback for point and AABB overlap queries passing caller state by reference.
+    /// </summary>
+    public interface IBvhAabb3DLeafVisitor<TState>
+    {
+        /// <summary>
+        /// Visits one matching leaf payload with mutable <paramref name="state"/>.
+        /// Return <c>true</c> to continue traversal or <c>false</c> to stop early.
+        /// </summary>
+        bool OnLeaf(int payload, ref TState state);
+    }
+
+    /// <summary>
     /// Zero-allocation visitor callback for closest-hit ray queries on 3D bounding volume hierarchies.
     /// </summary>
     public interface IBvhAabb3DRayClosestVisitor
@@ -26,6 +38,18 @@ namespace Alco
         /// Returns the updated maximum hit fraction (any value strictly smaller than <paramref name="currentBestT"/> tightens the ray bound).
         /// </summary>
         float OnLeaf(int payload, float entryT, float currentBestT);
+    }
+
+    /// <summary>
+    /// Stateful zero-allocation visitor callback for closest-hit ray queries passing caller state by reference.
+    /// </summary>
+    public interface IBvhAabb3DRayClosestVisitor<TState>
+    {
+        /// <summary>
+        /// Visits a candidate leaf payload whose AABB entry fraction did not exceed <paramref name="currentBestT"/>,
+        /// updating mutable <paramref name="state"/> and returning the tightened maximum hit fraction.
+        /// </summary>
+        float OnLeaf(int payload, float entryT, float currentBestT, ref TState state);
     }
 
     /// <summary>

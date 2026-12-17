@@ -386,5 +386,183 @@ namespace Alco.Test
                 Assert.That(tB, Is.EqualTo(tA));
             }
         }
+
+        private struct CollectingVisitor : IBvhAabb3DLeafVisitor
+        {
+            public readonly List<int> Items;
+            public readonly int StopAfter;
+
+            public CollectingVisitor(List<int> items, int stopAfter = int.MaxValue)
+            {
+                Items = items;
+                StopAfter = stopAfter;
+            }
+
+            public bool OnLeaf(int payload)
+            {
+                Items.Add(payload);
+                return Items.Count < StopAfter;
+            }
+        }
+
+        private struct ClosestVisitor : IBvhAabb3DRayClosestVisitor
+        {
+            public bool HasHit;
+            public int HitPayload;
+            public float BestT;
+
+            public float OnLeaf(int payload, float entryT, float currentBestT)
+            {
+                if (!HasHit || entryT < BestT)
+                {
+                    HasHit = true;
+                    HitPayload = payload;
+                    BestT = entryT;
+                    return entryT;
+                }
+                return currentBestT;
+            }
+        }
+
+        private struct StatefulLeafVisitor : IBvhAabb3DLeafVisitor<List<int>>
+        {
+            public bool OnLeaf(int payload, ref List<int> state)
+            {
+                state.Add(payload);
+                return true;
+            }
+        }
+
+        private struct StatefulRayClosestVisitor : IBvhAabb3DRayClosestVisitor<(bool HasHit, int Payload, float BestT)>
+        {
+            public float OnLeaf(int payload, float entryT, float currentBestT, ref (bool HasHit, int Payload, float BestT) state)
+            {
+                if (!state.HasHit || entryT < state.BestT)
+                {
+                    state = (true, payload, entryT);
+                    return entryT;
+                }
+                return currentBestT;
+            }
+        }
+
+        /// <summary>
+        /// Verifies shared builder reuse, custom/negative payloads, native memory accounting,
+        /// maxT ray limits, negative initialBestT traversal, Clear, and zero-alloc visitors.
+        /// </summary>
+        [Test(Description = "BVH AABB 3D: builder reuse, payloads, visitors, maxT, negative initialBestT, and Clear")]
+        public void TestBvhAabb3DBuilderPayloadsVisitorsAndMaxT()
+        {
+            FastRandom random = new(9001);
+            BoundingBox3D[] sparseBoxes = new BoundingBox3D[400];
+            int[] payloads = new int[sparseBoxes.Length];
+            for (int i = 0; i < sparseBoxes.Length; i++)
+            {
+                Vector3 center = (i % 10 == 0)
+                    ? new Vector3(-100000f + i, -100000f + i, -100000f + i)
+                    : random.NextVector3(-50f, 50f);
+                sparseBoxes[i] = new BoundingBox3D(center - new Vector3(1f), center + new Vector3(1f));
+                payloads[i] = -(i + 10);
+            }
+
+            using BvhAabb3DBuilder builder = new();
+            using BvhAabb3D bvh = new();
+            bvh.Build(sparseBoxes, payloads, builder);
+
+            Assert.That(bvh.LeafCount, Is.GreaterThan(0));
+            Assert.That(bvh.NativeMemoryBytes, Is.GreaterThan(0));
+
+            for (int i = 0; i < 200; i++)
+            {
+                Vector3 pt = (i < 20)
+                    ? new Vector3(-100000f + i * 10, -100000f + i * 10, -100000f + i * 10)
+                    : random.NextVector3(-60f, 60f);
+
+                List<int> list = new();
+                bvh.QueryPoint(pt, list);
+                list.Sort();
+
+                List<int> visited = new();
+                CollectingVisitor v = new(visited);
+                bvh.VisitPoint(pt, ref v);
+                visited.Sort();
+                Assert.That(visited, Is.EqualTo(list));
+            }
+
+            // Verify maxT < 1 and maxT > 1 against sequential indices
+            BoundingBox3D[] segBoxes =
+            {
+                new(new Vector3(10f, -1f, -1f), new Vector3(12f, 1f, 1f)),
+                new(new Vector3(20f, -1f, -1f), new Vector3(22f, 1f, 1f)),
+            };
+            using BvhAabb3D maxTBvh = new();
+            maxTBvh.Build(segBoxes);
+            Assert.That(maxTBvh.RayCastAny(Vector3.Zero, new Vector3(15f, 0f, 0f), 0.5f), Is.False);
+            Assert.That(maxTBvh.RayCastClosest(Vector3.Zero, new Vector3(15f, 0f, 0f), 1.5f, out int hitIdx, out float hitT), Is.True);
+            Assert.That(hitIdx, Is.EqualTo(0));
+            Assert.That(hitT, Is.EqualTo(10f / 15f).Within(1e-4f));
+
+            Assert.That(maxTBvh.RayCastClosest(new Vector3(13f, 0f, 0f), new Vector3(5f, 0f, 0f), 1f, out _, out _), Is.False);
+            Assert.That(maxTBvh.RayCastClosest(new Vector3(13f, 0f, 0f), new Vector3(5f, 0f, 0f), 1.5f, out int hitFarIdx, out float hitFarT), Is.True);
+            Assert.That(hitFarIdx, Is.EqualTo(1));
+            Assert.That(hitFarT, Is.EqualTo(7f / 5f).Within(1e-4f));
+
+            ClosestVisitor closestVisitor = new() { BestT = 2f };
+            maxTBvh.VisitRayClosest(Vector3.Zero, new Vector3(15f, 0f, 0f), 1.5f, ref closestVisitor);
+            Assert.That(closestVisitor.HasHit, Is.True);
+            Assert.That(closestVisitor.HitPayload, Is.EqualTo(0));
+            Assert.That(closestVisitor.BestT, Is.EqualTo(10f / 15f).Within(1e-4f));
+
+            // Verify VisitRayClosest with negative initialBestT across an internal-node tree
+            BoundingBox3D[] originInsideBoxes =
+            {
+                new(new Vector3(-5f, -1f, -1f), new Vector3(5f, 1f, 1f)),   // entryT = -0.5 for origin 0, disp (10,0,0)
+                new(new Vector3(-1f, -1f, -1f), new Vector3(5f, 1f, 1f)),   // entryT = -0.1
+                new(new Vector3(10f, -1f, -1f), new Vector3(12f, 1f, 1f)),
+                new(new Vector3(20f, -1f, -1f), new Vector3(22f, 1f, 1f)),
+                new(new Vector3(30f, -1f, -1f), new Vector3(32f, 1f, 1f)),
+                new(new Vector3(40f, -1f, -1f), new Vector3(42f, 1f, 1f)),
+            };
+            using BvhAabb3D insideBvh = new();
+            insideBvh.Build(originInsideBoxes, builder);
+            Assert.That(insideBvh.NodeCount, Is.GreaterThan(0));
+
+            ClosestVisitor negAllowed = new() { BestT = -0.25f };
+            insideBvh.VisitRayClosest(Vector3.Zero, new Vector3(10f, 0f, 0f), segmentMaxT: 1f, initialBestT: -0.25f, ref negAllowed);
+            Assert.That(negAllowed.HasHit, Is.True);
+            Assert.That(negAllowed.HitPayload, Is.EqualTo(0));
+            Assert.That(negAllowed.BestT, Is.EqualTo(-0.5f).Within(1e-4f));
+
+            ClosestVisitor negPruned = new() { BestT = -0.75f };
+            insideBvh.VisitRayClosest(Vector3.Zero, new Vector3(10f, 0f, 0f), segmentMaxT: 1f, initialBestT: -0.75f, ref negPruned);
+            Assert.That(negPruned.HasHit, Is.False);
+
+            // Verify stateful visitor interface contracts
+            List<int> statefulList = new();
+            StatefulLeafVisitor statefulLeaf = default;
+            Assert.That(statefulLeaf.OnLeaf(7, ref statefulList), Is.True);
+            Assert.That(statefulList, Is.EqualTo(new[] { 7 }));
+
+            var rayState = (HasHit: false, Payload: -1, BestT: 1f);
+            StatefulRayClosestVisitor statefulRay = default;
+            Assert.That(statefulRay.OnLeaf(9, 0.25f, 1f, ref rayState), Is.EqualTo(0.25f));
+            Assert.That(rayState, Is.EqualTo((true, 9, 0.25f)));
+
+            // Verify VisitOverlapAabb & VisitRayAll early-out
+            List<int> overlapTwo = new();
+            CollectingVisitor stopOne = new(overlapTwo, stopAfter: 1);
+            maxTBvh.VisitOverlapAabb(new BoundingBox3D(new Vector3(0f, -2f, -2f), new Vector3(30f, 2f, 2f)), ref stopOne);
+            Assert.That(overlapTwo.Count, Is.EqualTo(1));
+
+            List<int> rayAllOne = new();
+            CollectingVisitor rayStop = new(rayAllOne, stopAfter: 1);
+            maxTBvh.VisitRayAll(Vector3.Zero, new Vector3(30f, 0f, 0f), 1f, ref rayStop);
+            Assert.That(rayAllOne.Count, Is.EqualTo(1));
+
+            bvh.Clear();
+            Assert.That(bvh.NodeCount, Is.EqualTo(0));
+            Assert.That(bvh.LeafCount, Is.EqualTo(0));
+            Assert.That(bvh.NativeMemoryBytes, Is.EqualTo(0));
+        }
     }
 }
