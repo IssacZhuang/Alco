@@ -552,8 +552,9 @@ namespace Alco
             if (disposing)
             {
                 Clear();
-                _bvh.Dispose();
             }
+
+            _bvh.Dispose();
         }
     }
 }

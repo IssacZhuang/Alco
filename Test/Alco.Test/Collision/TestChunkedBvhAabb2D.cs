@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 
 namespace Alco.Test
 {
@@ -243,6 +244,109 @@ namespace Alco.Test
             Assert.That(index.TryGetPayload(hFar0, out _), Is.True);
             Assert.That(index.TryGetPayload(hFar1, out _), Is.True);
             Assert.That(index.TryGetPayload(hNeg, out _), Is.True);
+        }
+
+        private static HashSet<IntPtr> SnapshotBvhBuilderAllocations()
+        {
+            HashSet<IntPtr> ptrs = new();
+            foreach (AllocationTracker.PointerInfo info in AllocationTracker.GetAllocated())
+            {
+                if (info.stackTrace.Contains("BvhAabb2DBuilder", StringComparison.Ordinal))
+                {
+                    ptrs.Add(info.pointer);
+                }
+            }
+            return ptrs;
+        }
+
+        private static void ForceFullGc()
+        {
+            for (int i = 0; i < 3; i++)
+            {
+                GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+                GC.WaitForPendingFinalizers();
+            }
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+        }
+
+        /// <summary>Verifies parallel CommitDirty followed by Clear releases all worker scratch native buffers and stays reusable.</summary>
+        [Test(Description = "ChunkedBvhAabb2D parallel CommitDirty + Clear releases worker scratch native buffers")]
+        [NonParallelizable]
+        public void TestChunkedBvh2DParallelCommitClearReleasesWorkerScratch()
+        {
+            HashSet<IntPtr> baseline = SnapshotBvhBuilderAllocations();
+
+            using JobScheduler scheduler = new(frameWorkerCount: 4, backgroundWorkerCount: 1);
+            using ChunkedBvhAabb2D index = new(chunkSize: 16, treeBuildThreshold: 4, tlasMode: ChunkedTlasMode2D.MortonSimd);
+
+            for (int round = 0; round < 2; round++)
+            {
+                int payload = 1;
+                for (int cx = 0; cx < 4; cx++)
+                {
+                    for (int cy = 0; cy < 2; cy++)
+                    {
+                        for (int i = 0; i < 12; i++)
+                        {
+                            float x = cx * 16f + 1f + (i % 4) * 3f;
+                            float y = cy * 16f + 1f + (i / 4) * 3f;
+                            index.Add(new BoundingBox2D(new Vector2(x, y), new Vector2(x + 1f, y + 1f)), payload++);
+                        }
+                    }
+                }
+
+                index.CommitDirty(scheduler);
+                Assert.That(index.DirtyChunkCount, Is.EqualTo(0));
+                Assert.That(index.NativeMemoryBytes, Is.GreaterThan(0));
+
+                index.Clear();
+                Assert.That(index.EntryCount, Is.EqualTo(0));
+                Assert.That(index.ChunkCount, Is.EqualTo(0));
+                Assert.That(index.NativeMemoryBytes, Is.EqualTo(0));
+
+                HashSet<IntPtr> remaining = SnapshotBvhBuilderAllocations();
+                remaining.ExceptWith(baseline);
+                Assert.That(remaining, Is.Empty, $"Worker scratch native buffers leaked after Clear() on round {round}");
+            }
+        }
+
+        /// <summary>Verifies ChunkedCollisionWorld2D finalization frees unmanaged BVH and worker scratch buffers when not disposed explicitly.</summary>
+        [Test(Description = "ChunkedCollisionWorld2D finalization releases unmanaged BVH and worker scratch buffers")]
+        [NonParallelizable]
+        public void TestChunkedCollisionWorld2DFinalizationReleasesNativeMemory()
+        {
+            HashSet<IntPtr> baseline = SnapshotBvhBuilderAllocations();
+
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            static WeakReference<ChunkedCollisionWorld2D> CreateAndBuildWithoutDispose(JobScheduler scheduler)
+            {
+                ChunkedCollisionWorld2D world = new(chunkSize: 16, treeBuildThreshold: 4, tlasMode: ChunkedTlasMode2D.MortonSimd);
+                object target = new();
+                for (int cx = 0; cx < 4; cx++)
+                {
+                    for (int cy = 0; cy < 2; cy++)
+                    {
+                        for (int i = 0; i < 12; i++)
+                        {
+                            float x = cx * 16f + 1f + (i % 4) * 3f;
+                            float y = cy * 16f + 1f + (i / 4) * 3f;
+                            world.Add(target, new ShapeBox2D(new Vector2(x, y), new Vector2(0.5f, 0.5f)));
+                        }
+                    }
+                }
+
+                world.RebuildDirtyTrees(scheduler);
+                return new WeakReference<ChunkedCollisionWorld2D>(world);
+            }
+
+            using JobScheduler scheduler = new(frameWorkerCount: 4, backgroundWorkerCount: 1);
+            WeakReference<ChunkedCollisionWorld2D> worldRef = CreateAndBuildWithoutDispose(scheduler);
+            ForceFullGc();
+
+            Assert.That(worldRef.TryGetTarget(out _), Is.False, "ChunkedCollisionWorld2D should be garbage-collected");
+            HashSet<IntPtr> remaining = SnapshotBvhBuilderAllocations();
+            remaining.ExceptWith(baseline);
+            Assert.That(remaining, Is.Empty, "ChunkedCollisionWorld2D finalizer leaked BvhAabb2DBuilder native buffers");
         }
     }
 }

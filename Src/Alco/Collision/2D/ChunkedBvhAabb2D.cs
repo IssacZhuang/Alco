@@ -417,7 +417,7 @@ namespace Alco
         private readonly List<Chunk> _chunks = new();
         private readonly List<Chunk> _dirtyChunks = new();
         private readonly List<Chunk> _commitBatchChunks = new();
-        private readonly ConcurrentBag<BlasWorkerScratch> _workerScratchPool = new();
+        private readonly ConcurrentStack<BlasWorkerScratch> _workerScratchPool = new();
         private readonly DynamicBvhAabb2D _dynamicTlas = new(initialCapacity: 128, fattenMargin: 0f);
         private readonly BvhAabb2D _simdTlas = new();
         private readonly BvhAabb2DBuilder _sharedBuilder = new();
@@ -453,12 +453,16 @@ namespace Alco
         /// <summary>Gets the number of chunks with un-rebuilt local edits pending <see cref="CommitDirty"/>.</summary>
         public int DirtyChunkCount => _liveDirtyChunkCount;
 
-        /// <summary>Gets total unmanaged memory bytes used by the shared builder, TLAS, and all chunk BLAS storage.</summary>
+        /// <summary>Gets total unmanaged memory bytes used by the builders, TLAS, and all chunk BLAS storage.</summary>
         public long NativeMemoryBytes
         {
             get
             {
                 long total = _sharedBuilder.NativeMemoryBytes + _simdTlas.NativeMemoryBytes;
+                foreach (BlasWorkerScratch scratch in _workerScratchPool)
+                {
+                    total += scratch.Builder.NativeMemoryBytes;
+                }
                 for (int i = 0; i < _chunks.Count; i++)
                 {
                     total += _chunks[i].NativeMemoryBytes;
@@ -788,7 +792,7 @@ namespace Alco
 
         private void RebuildCommitBatchRange(int startIndex, int count)
         {
-            BlasWorkerScratch scratch = _workerScratchPool.TryTake(out BlasWorkerScratch? pooled)
+            BlasWorkerScratch scratch = _workerScratchPool.TryPop(out BlasWorkerScratch? pooled)
                 ? pooled
                 : new BlasWorkerScratch();
             try
@@ -803,7 +807,7 @@ namespace Alco
             }
             finally
             {
-                _workerScratchPool.Add(scratch);
+                _workerScratchPool.Push(scratch);
             }
         }
 
@@ -854,6 +858,10 @@ namespace Alco
             _dynamicTlas.Clear();
             _simdTlas.Clear();
             _sharedBuilder.Clear();
+            while (_workerScratchPool.TryPop(out BlasWorkerScratch? scratch))
+            {
+                scratch.Dispose();
+            }
             _simdTlasDirty = false;
 
             for (int i = 0; i < _highWaterMark; i++)
@@ -1448,10 +1456,6 @@ namespace Alco
             Clear();
             _simdTlas.Dispose();
             _sharedBuilder.Dispose();
-            while (_workerScratchPool.TryTake(out BlasWorkerScratch? scratch))
-            {
-                scratch.Dispose();
-            }
             _isDisposed = true;
         }
     }
