@@ -180,7 +180,7 @@ public sealed class TestDirectParticleRenderer
         var mat = new MaterialAsset
         {
             Name = "direct-dissolve",
-            Surface = "TestParticleSurface",
+            Surface = ShaderModule.FromExternal("TestParticleSurface"),
             Parameters = new Dictionary<string, ShaderValue>
             {
                 ["edgeWidth"] = 0.2f,

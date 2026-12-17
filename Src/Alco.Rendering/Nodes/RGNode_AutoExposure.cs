@@ -76,6 +76,17 @@ public sealed unsafe class RGNode_AutoExposure : IRenderGraphNode, IDisposable
         public bool Pending;
     }
 
+    /// <summary>Shared embedded shader module defining auto-exposure luminance/histogram structures.</summary>
+    public static readonly ShaderModule CommonModule =
+        ShaderModule.FromEmbedded(typeof(RGNode_AutoExposure).Assembly, "AlcoRendering_AutoExposure.slang");
+
+    private static readonly ShaderModule ClearModule =
+        ShaderModule.FromEmbedded(typeof(RGNode_AutoExposure).Assembly, "AutoExposureClear.slang", imports: [CommonModule]);
+    private static readonly ShaderModule HistogramModule =
+        ShaderModule.FromEmbedded(typeof(RGNode_AutoExposure).Assembly, "AutoExposureHistogram.slang", imports: [CommonModule]);
+    private static readonly ShaderModule AdaptModule =
+        ShaderModule.FromEmbedded(typeof(RGNode_AutoExposure).Assembly, "AutoExposureAdapt.slang", imports: [CommonModule]);
+
     private readonly RenderingSystem _rendering;
     private readonly RenderChain? _chain;
     private readonly Func<RenderGraphBuilder, RGTexture>? _inputProvider;
@@ -165,14 +176,9 @@ public sealed unsafe class RGNode_AutoExposure : IRenderGraphNode, IDisposable
         _readbackSlotNames = [$"{name}_Readback0", $"{name}_Readback1"];
 
         ShaderSystem shaderSystem = shaders ?? rendering.Shaders;
-        shaderSystem.Compiler.RegisterVirtualModule(
-            "AlcoRendering_AutoExposure",
-            "AlcoRendering_AutoExposure.slang",
-            LoadEmbeddedShaderSource("AlcoRendering_AutoExposure.slang"));
-
-        _clearShader = LoadComputeShader(shaderSystem, "AutoExposureClear");
-        _histogramShader = LoadComputeShader(shaderSystem, "AutoExposureHistogram");
-        _adaptShader = LoadComputeShader(shaderSystem, "AutoExposureAdapt");
+        _clearShader = shaderSystem.GetShader(ClearModule, ShaderKind.Compute);
+        _histogramShader = shaderSystem.GetShader(HistogramModule, ShaderKind.Compute);
+        _adaptShader = shaderSystem.GetShader(AdaptModule, ShaderKind.Compute);
 
         VerifyRootLayout<AutoExposureClearRoot>(_clearShader, "AutoExposureClearRoot");
         VerifyRootLayout<AutoExposureHistogramRoot>(_histogramShader, "AutoExposureHistogramRoot");
@@ -587,16 +593,6 @@ public sealed unsafe class RGNode_AutoExposure : IRenderGraphNode, IDisposable
         logLumRange = Math.Max(rawMax - rawMin, 0.25f);
     }
 
-    private static Shader LoadComputeShader(ShaderSystem shaderSystem, string moduleName)
-    {
-        return shaderSystem.GetShaderFromSource(
-            moduleName,
-            moduleName + ".slang",
-            LoadEmbeddedShaderSource(moduleName + ".slang"),
-            ShaderKind.Compute,
-            moduleName);
-    }
-
     private static void VerifyRootLayout<TRoot>(Shader shader, string rootTypeName) where TRoot : unmanaged
     {
         if ((uint)sizeof(TRoot) != shader.Root.SizeBytes || !shader.Reflection.MatchesStructLayout<TRoot>(rootTypeName))
@@ -604,14 +600,5 @@ public sealed unsafe class RGNode_AutoExposure : IRenderGraphNode, IDisposable
             throw new InvalidOperationException(
                 $"Shader '{shader.Name}' root struct '{rootTypeName}' ({shader.Root.SizeBytes}B) does not match {typeof(TRoot).Name} ({sizeof(TRoot)}B).");
         }
-    }
-
-    private static string LoadEmbeddedShaderSource(string logicalName)
-    {
-        Assembly assembly = typeof(RGNode_AutoExposure).Assembly;
-        using Stream stream = assembly.GetManifestResourceStream(logicalName)
-            ?? throw new FileNotFoundException($"Embedded shader '{logicalName}' was not found in {assembly.FullName}.");
-        using StreamReader reader = new(stream, Encoding.UTF8);
-        return reader.ReadToEnd();
     }
 }

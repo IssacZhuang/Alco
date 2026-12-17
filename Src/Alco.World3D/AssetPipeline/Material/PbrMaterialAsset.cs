@@ -1,5 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Numerics;
+using Alco.Graphics;
 using Alco.Rendering;
 
 namespace Alco.World3D;
@@ -11,10 +12,10 @@ namespace Alco.World3D;
 public sealed class PbrMaterialAsset : MaterialAsset
 {
     /// <summary>The built-in surface module every World3D pass composes with when the asset names none.</summary>
-    public const string DefaultSurfaceModule = "World3DPbrStandard";
+    public static ShaderModule DefaultSurfaceModule => AlcoWorld3DShaders.PbrStandard;
 
     /// <summary>Shared default PBR material targeting <see cref="DefaultSurfaceModule"/>.</summary>
-    public static PbrMaterialAsset Default { get; } = new() { Name = DefaultSurfaceModule };
+    public static PbrMaterialAsset Default { get; } = new() { Name = DefaultSurfaceModule.Name };
 
     /// <summary>Linear base color factor, multiplied with the base color texture.</summary>
     public Vector4 BaseColorFactor { get; set; } = Vector4.One;
@@ -82,11 +83,6 @@ public sealed class PbrMaterialAsset : MaterialAsset
             error = $"Material '{Name}' IOR ({Ior}) must be 0 or in [1, 3].";
             return false;
         }
-        if (Surface != null && string.IsNullOrWhiteSpace(Surface))
-        {
-            error = $"Material '{Name}' has a whitespace-only Surface module name.";
-            return false;
-        }
 
         WorldTextureHandle baseColorTex = default;
         WorldTextureHandle normalTex = default;
@@ -146,7 +142,7 @@ public sealed class PbrMaterialAsset : MaterialAsset
             EmissiveTexture = emissiveTex,
             Transmission = TransmissionFactor,
             Ior = Ior,
-            SurfaceModule = string.IsNullOrEmpty(Surface) ? DefaultSurfaceModule : Surface.Trim(),
+            SurfaceModule = Surface ?? DefaultSurfaceModule,
         };
         error = null;
         return true;

@@ -14,7 +14,7 @@ using Alco.Rendering;
 /// </summary>
 public sealed class AntiAliasingScene : IDisposable
 {
-    private const string Scene3DShaderSource = """
+    private static readonly ShaderModule Scene3DShaderModule = ShaderModule.FromSource("SandboxFXAAScene3D", """
         #language slang 2025
         module SandboxFXAAScene3D;
 
@@ -141,7 +141,7 @@ public sealed class AntiAliasingScene : IDisposable
             float3 srgb = pow(max(mapped, 0.0f), 1.0f / 2.2f);
             return float4(srgb, 1.0f);
         }
-        """;
+        """);
 
     private const float RawMouseCountScale = 5f;
     private static readonly Vector4 SkyClearColor = new(0.42f, 0.58f, 0.80f, 1.0f);
@@ -233,8 +233,7 @@ public sealed class AntiAliasingScene : IDisposable
         };
         ApplyCameraPreset(OverviewPreset);
 
-        Shader sceneShader = shaders.GetShaderFromSource(
-            "SandboxFXAAScene3D", "SandboxFXAAScene3D.slang", Scene3DShaderSource, ShaderKind.Graphics);
+        Shader sceneShader = shaders.GetShader(Scene3DShaderModule, ShaderKind.Graphics);
         _sceneMaterial = sceneShader.CreateMaterial("sandbox_fxaa_scene3d");
         _sceneMaterial.Rasterization = RasterizationState.CullNone;
         _sceneMaterial.Blend = BlendState.Opaque;

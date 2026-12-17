@@ -1,7 +1,6 @@
 using System.Numerics;
 using System.Reflection;
 using System.Runtime.InteropServices;
-using System.Text;
 using Alco.Graphics;
 using Alco.Graphics.LowLevel;
 using NUnit.Framework;
@@ -47,19 +46,10 @@ public unsafe class TestFXAANode
         }
 
         using ShaderCompiler compiler = new(target, Utility.CreateShaderOptions());
-        compiler.LoadModuleFromSource(
-            "AlcoRendering_FXAA",
-            "AlcoRendering_FXAA.slang",
-            LoadEmbeddedShader("AlcoRendering_FXAA.slang"));
-
-        ShaderModule computeModule = compiler.LoadModuleFromSource(
-            "FXAACompute",
-            "FXAACompute.slang",
-            LoadEmbeddedShader("FXAACompute.slang"));
-        ShaderModule graphicsModule = compiler.LoadModuleFromSource(
-            "FXAAGraphics",
-            "FXAAGraphics.slang",
-            LoadEmbeddedShader("FXAAGraphics.slang"));
+        Assembly assembly = typeof(RGNode_FXAA).Assembly;
+        ShaderModule fxaaLib = ShaderModule.FromEmbedded(assembly, "AlcoRendering_FXAA.slang");
+        LoadedShaderModule computeModule = compiler.LoadModule(ShaderModule.FromEmbedded(assembly, "FXAACompute.slang", imports: [fxaaLib]));
+        LoadedShaderModule graphicsModule = compiler.LoadModule(ShaderModule.FromEmbedded(assembly, "FXAAGraphics.slang", imports: [fxaaLib]));
 
         // Verify every Quality x Mode combination (Gamma) and every ColorSpace x Mode combination (Medium).
         for (int q = 0; q <= (int)FXAAQuality.Ultra; ++q)
@@ -379,7 +369,7 @@ public unsafe class TestFXAANode
     }
 
     private static void VerifyModuleLayout(
-        ShaderModule module,
+        LoadedShaderModule module,
         ShaderPipelineKind kind,
         int quality,
         int mode,
@@ -555,8 +545,8 @@ public unsafe class TestFXAANode
             """;
 
         Buffer depthBuffer = rendering.CreateBuffer<float>(depthValues);
-        Shader shader = rendering.Shaders.GetShaderFromSource(
-            "TestFxaaDepthSeed", "TestFxaaDepthSeed.slang", depthWriteSource, ShaderKind.Graphics);
+        Shader shader = rendering.Shaders.GetShader(
+            ShaderModule.FromSource("TestFxaaDepthSeed", depthWriteSource), ShaderKind.Graphics);
         Material material = shader.CreateMaterial("seed_depth");
         material.Rasterization = RasterizationState.CullNone;
 
@@ -892,15 +882,6 @@ public unsafe class TestFXAANode
             result[i] = new Vector4((float)halves[o + 0], (float)halves[o + 1], (float)halves[o + 2], (float)halves[o + 3]);
         }
         return result;
-    }
-
-    private static string LoadEmbeddedShader(string logicalName)
-    {
-        Assembly assembly = typeof(RGNode_FXAA).Assembly;
-        using Stream stream = assembly.GetManifestResourceStream(logicalName)
-            ?? throw new FileNotFoundException($"Embedded shader '{logicalName}' not found.");
-        using StreamReader reader = new(stream, Encoding.UTF8);
-        return reader.ReadToEnd();
     }
 
     private sealed class LambdaNode(Action<RenderGraphBuilder> setup) : IRenderGraphNode

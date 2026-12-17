@@ -238,7 +238,7 @@ public sealed class GpuBufferAtomicTests
             SearchPaths = [],
             CacheDirectory = TestFramework.TestUtility.GetShaderCacheDirectory(),
         });
-        return compiler.CompileSource(ModuleName, ModuleName + ".slang", AtomicSource, ShaderPipelineKind.Compute);
+        return compiler.Compile(ShaderModule.FromSource(ModuleName, AtomicSource), ShaderPipelineKind.Compute);
     }
 
     private static void AssertSpirvAtomics(ReadOnlySpan<byte> code)

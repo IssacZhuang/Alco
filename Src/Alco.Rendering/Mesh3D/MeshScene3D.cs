@@ -114,14 +114,13 @@ public sealed unsafe class MeshScene3D : AutoDisposable
     {
         _system = system ?? throw new ArgumentNullException(nameof(system));
         ShaderSystem resolvedShaders = shaders ?? system.Shaders;
-        AlcoMesh3DShaders.EnsureBuiltInModulesLoaded(resolvedShaders);
 
         _pool = new GpuInstancePool<MeshScene3DInstance>(system, resolvedShaders);
         _transientBuffers = new TransientBufferPool(system);
 
-        _scatterShader = resolvedShaders.GetShader(AlcoSprite2DShaders.GpuInstanceScatterModule, ShaderKind.Compute);
-        _resetArgsShader = resolvedShaders.GetShader(AlcoMesh3DShaders.MeshScene3DResetArgsModule, ShaderKind.Compute);
-        _cullShader = resolvedShaders.GetShader(AlcoMesh3DShaders.MeshScene3DCullModule, ShaderKind.Compute);
+        _scatterShader = resolvedShaders.GetShader(AlcoSprite2DShaders.GpuInstanceScatter, ShaderKind.Compute);
+        _resetArgsShader = resolvedShaders.GetShader(AlcoMesh3DShaders.MeshScene3DResetArgs, ShaderKind.Compute);
+        _cullShader = resolvedShaders.GetShader(AlcoMesh3DShaders.MeshScene3DCull, ShaderKind.Compute);
 
         VerifyLayouts();
 

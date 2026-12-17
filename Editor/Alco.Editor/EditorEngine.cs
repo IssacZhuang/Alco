@@ -60,6 +60,13 @@ public sealed class EditorEngine : GameEngine
     public EditorSystem EditorSystem => _editorSystem;
 
     /// <inheritdoc />
+    protected override void RegisterBuiltInShaderModules(ShaderModuleCatalog catalog)
+    {
+        base.RegisterBuiltInShaderModules(catalog);
+        catalog.RegisterBuiltIns(AlcoEffectsShaders.BuiltInModules);
+    }
+
+    /// <inheritdoc />
     public override IEnumerable<IAssetLoader> CreateDefaultAssetLoaders()
     {
         foreach (IAssetLoader loader in base.CreateDefaultAssetLoaders())
@@ -69,7 +76,7 @@ public sealed class EditorEngine : GameEngine
 
         // Particle effect assets (.afx) open in the particle effect document; the
         // loader also serves games that load effects through the editor's asset system.
-        yield return new AssetLoaderParticleEffect(AssetSystem, RenderingSystem.Shaders);
+        yield return new AssetLoaderParticleEffect(AssetSystem, RenderingSystem.Shaders, ShaderModules);
     }
 
     protected override void OnUpdate(float delta)

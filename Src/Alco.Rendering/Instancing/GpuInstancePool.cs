@@ -189,8 +189,7 @@ public sealed unsafe class GpuInstancePool<TInstance> : AutoDisposable, IInstanc
         }
 
         ShaderSystem resolvedShaders = shaders ?? system.Shaders;
-        AlcoSprite2DShaders.EnsureBuiltInModulesLoaded(resolvedShaders);
-        _scatterShader = resolvedShaders.GetShader(AlcoSprite2DShaders.GpuInstanceScatterModule, ShaderKind.Compute);
+        _scatterShader = resolvedShaders.GetShader(AlcoSprite2DShaders.GpuInstanceScatter, ShaderKind.Compute);
 
         if ((uint)sizeof(InstanceScatterRoot) != _scatterShader.Root.SizeBytes ||
             !_scatterShader.Reflection.MatchesStructLayout<InstanceScatterRoot>("InstanceScatterRoot"))

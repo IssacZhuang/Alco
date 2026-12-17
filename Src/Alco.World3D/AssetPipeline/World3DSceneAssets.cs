@@ -565,9 +565,7 @@ public sealed class World3DSceneAssets : IDisposable
             EmissiveTexture = emissiveTex,
             Transmission = transmission,
             Ior = ior,
-            SurfaceModule = string.IsNullOrWhiteSpace(material.Surface)
-                ? PbrMaterialAsset.DefaultSurfaceModule
-                : material.Surface.Trim(),
+            SurfaceModule = material.Surface ?? PbrMaterialAsset.DefaultSurfaceModule,
         };
         return true;
     }

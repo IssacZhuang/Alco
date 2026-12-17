@@ -48,7 +48,7 @@ public class TestParticleDispatchBatching
                     MaxParticles = 128,
                     EmissionRate = 100f,
                     Lifetime = new ParticleRange(1f, 2f),
-                    Behavior = "TestBehavior2D",
+                    Behavior = _engine.ShaderModules.Resolve("TestBehavior2D"),
                 },
             ],
         };
@@ -117,7 +117,7 @@ public class TestParticleDispatchBatching
                     MaxParticles = 128,
                     EmissionRate = 100f,
                     Lifetime = new ParticleRange(1f, 2f),
-                    Behavior = "TestBehavior3D",
+                    Behavior = _engine.ShaderModules.Resolve("TestBehavior3D"),
                 },
             ],
         };

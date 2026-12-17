@@ -21,6 +21,8 @@ public sealed class ShaderCompiler : IDisposable
     private const string BuiltinSharedSamplerVirtualPath = "/__alco_graphics_builtin__/SharedSampler.slang";
     private const string VirtualRoot = "/__alco_graphics_virtual__";
     private const string VirtualPrefix = "/__alco_graphics_virtual__/";
+    private const string EmbeddedRoot = "/__alco_graphics_embedded__";
+    private const string EmbeddedPrefix = "/__alco_graphics_embedded__/";
 
     private static readonly byte[] BuiltinModuleBytes = LoadEmbeddedShader("Core.slang");
     private static readonly byte[] BuiltinModuleSha256 = SHA256.HashData(BuiltinModuleBytes);
@@ -35,9 +37,14 @@ public sealed class ShaderCompiler : IDisposable
     private readonly string _builtinFingerprint;
     private readonly ShaderDiskCache? _diskCache;
     private readonly List<SessionSlot> _sessions = [];
+    private readonly List<SlangCompileSession> _retiredSessions = [];
     private readonly ConcurrentDictionary<string, VirtualModuleEntry> _virtualModules = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, byte[]> _inMemorySources = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, string> _virtualFileAliases = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, VirtualModuleEntry> _embeddedModules = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, byte[]> _embeddedSources = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, string> _embeddedFileAliases = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<ShaderModule, byte> _syncedModules = new();
     private readonly ConcurrentDictionary<string, CachedSourceHash> _sourceHashCache = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, CachedModuleMetadata> _moduleMetadataCache = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, CompiledShader> _compiledMemoryCache = new(StringComparer.Ordinal);
@@ -157,49 +164,154 @@ public sealed class ShaderCompiler : IDisposable
         return normalized;
     }
 
-    /// <summary>Registers an in-memory shader module source lazily without initializing a Slang compiler session.</summary>
-    /// <param name="moduleName">The unique logical module name.</param>
-    /// <param name="virtualPath">The virtual path used for diagnostics, relative includes, and dependency hashing.</param>
-    /// <param name="source">The Slang source text.</param>
-    public void RegisterVirtualModule(string moduleName, string virtualPath, string source)
+    /// <summary>Registers a <see cref="ShaderModule"/> and its declared imports with this compiler.</summary>
+    /// <param name="module">The shader module to register.</param>
+    public void RegisterModule(ShaderModule module)
     {
-        ArgumentException.ThrowIfNullOrEmpty(moduleName);
-        ArgumentException.ThrowIfNullOrEmpty(virtualPath);
-        ArgumentNullException.ThrowIfNull(source);
+        ArgumentNullException.ThrowIfNull(module);
+        ThrowIfDisposed();
+        SyncModule(module);
+    }
+
+    internal void SyncModule(ShaderModule module)
+    {
+        ArgumentNullException.ThrowIfNull(module);
         ThrowIfDisposed();
 
+        if (module.SourceKind != ShaderModuleSourceKind.InMemory && _syncedModules.ContainsKey(module))
+            return;
+
+        if (module.Imports.Count > 0)
+        {
+            HashSet<ShaderModule> visited = [module];
+            SyncImportsRecursive(module, visited);
+        }
+
+        SyncSelf(module);
+    }
+
+    private void SyncImportsRecursive(ShaderModule module, HashSet<ShaderModule> visited)
+    {
+        IReadOnlyList<ShaderModule> imports = module.Imports;
+        for (int i = 0; i < imports.Count; i++)
+        {
+            ShaderModule import = imports[i];
+            if (!visited.Add(import))
+                continue;
+            if (import.SourceKind != ShaderModuleSourceKind.InMemory && _syncedModules.ContainsKey(import))
+                continue;
+            if (import.Imports.Count > 0)
+                SyncImportsRecursive(import, visited);
+            SyncSelf(import);
+        }
+    }
+
+    private void SyncSelf(ShaderModule module)
+    {
+        switch (module.SourceKind)
+        {
+            case ShaderModuleSourceKind.InMemory:
+                if (module.TryGetSourceArrays(out byte[]? memBytes, out byte[]? memSha) &&
+                    module.TryGetSourceText(out string memText))
+                {
+                    RegisterVirtualModuleCore(module.Name, module.VirtualPath, memText, memBytes!, memSha!);
+                }
+                break;
+
+            case ShaderModuleSourceKind.Embedded:
+                if (module.TryGetSourceArrays(out byte[]? embBytes, out byte[]? embSha) &&
+                    module.TryGetSourceText(out string embText))
+                {
+                    RegisterEmbeddedModuleCore(module.Name, module.VirtualPath, embText, embBytes!, embSha!);
+                }
+                _syncedModules.TryAdd(module, 0);
+                break;
+
+            case ShaderModuleSourceKind.Asset:
+                if (!CanResolveFromExternalSources(module.VirtualPath) &&
+                    module.TryGetSourceArrays(out byte[]? assetBytes, out byte[]? assetSha) &&
+                    module.TryGetSourceText(out string assetText))
+                {
+                    RegisterEmbeddedModuleCore(module.Name, module.VirtualPath, assetText, assetBytes!, assetSha!);
+                }
+                _syncedModules.TryAdd(module, 0);
+                break;
+
+            case ShaderModuleSourceKind.External:
+                _syncedModules.TryAdd(module, 0);
+                break;
+        }
+    }
+
+    private bool CanResolveFromExternalSources(string path)
+    {
+        string norm = SlangPathUtility.NormalizePath(path);
+        if (_options.PathExists != null && _options.PathExists(norm))
+            return true;
+        if (_options.FileResolver != null && _options.FileResolver(norm) != null)
+            return true;
+        return File.Exists(norm);
+    }
+
+    private void RegisterVirtualModuleCore(string moduleName, string virtualPath, string source, byte[] utf8, byte[] sha)
+    {
         string normPath = SlangPathUtility.NormalizePath(virtualPath);
-        if (normPath.StartsWith(BuiltinPrefix, StringComparison.Ordinal))
-            throw new ArgumentException("The built-in shader path is reserved.", nameof(virtualPath));
+        if (normPath.StartsWith(BuiltinPrefix, StringComparison.Ordinal) ||
+            normPath.StartsWith(EmbeddedPrefix, StringComparison.Ordinal))
+        {
+            throw new ArgumentException("The built-in or embedded shader path is reserved.", nameof(virtualPath));
+        }
+
         if (_virtualModules.TryGetValue(moduleName, out VirtualModuleEntry? existing) &&
             string.Equals(existing.VirtualPath, normPath, StringComparison.Ordinal) &&
-            string.Equals(existing.Source, source, StringComparison.Ordinal))
+            existing.Sha256.AsSpan().SequenceEqual(sha))
         {
             return;
         }
 
-        byte[] utf8 = Encoding.UTF8.GetBytes(source);
-        byte[] sha = SHA256.HashData(utf8);
         VirtualModuleEntry entry = new(moduleName, normPath, source, utf8, sha);
-
         _virtualModules[moduleName] = entry;
         _inMemorySources[normPath] = utf8;
         RegisterVirtualAliases(moduleName, normPath);
         _sourceHashCache[normPath] = CachedSourceHash.ForMemory(sha);
 
-        if (existing != null)
+        if (existing != null && !string.Equals(existing.VirtualPath, normPath, StringComparison.Ordinal))
         {
-            if (!string.Equals(existing.VirtualPath, normPath, StringComparison.Ordinal))
-                _sourceHashCache.TryRemove(existing.VirtualPath, out _);
-            InvalidateModuleCaches(moduleName);
+            _inMemorySources.TryRemove(existing.VirtualPath, out _);
+            _sourceHashCache.TryRemove(existing.VirtualPath, out _);
         }
+        InvalidateModuleCaches(moduleName, existing?.VirtualPath);
     }
 
-    /// <summary>Loads and parses a shader module by name through search paths, virtual modules, and L1 IR cache.</summary>
-    /// <param name="moduleName">The module name without extension or relative module path.</param>
+    private void RegisterEmbeddedModuleCore(string moduleName, string virtualPath, string source, byte[] utf8, byte[] sha)
+    {
+        string normPath = SlangPathUtility.NormalizePath(virtualPath);
+        if (_embeddedModules.TryGetValue(moduleName, out VirtualModuleEntry? existing) &&
+            string.Equals(existing.VirtualPath, normPath, StringComparison.Ordinal) &&
+            existing.Sha256.AsSpan().SequenceEqual(sha))
+        {
+            return;
+        }
+
+        VirtualModuleEntry entry = new(moduleName, normPath, source, utf8, sha);
+        _embeddedModules[moduleName] = entry;
+        _embeddedSources[normPath] = utf8;
+        RegisterEmbeddedAliases(moduleName, normPath);
+    }
+
+    /// <summary>Loads and parses a <see cref="ShaderModule"/> into a session-bound <see cref="LoadedShaderModule"/>.</summary>
+    /// <param name="module">The shader module descriptor to load.</param>
     /// <param name="options">Optional per-request preprocessor defines.</param>
     /// <returns>A parsed or IR-restored module handle valid until this compiler is disposed.</returns>
-    public ShaderModule LoadModule(string moduleName, ShaderCompileOptions? options = null)
+    public LoadedShaderModule LoadModule(ShaderModule module, ShaderCompileOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(module);
+        ThrowIfDisposed();
+        SyncModule(module);
+        return LoadModuleByName(module.Name, options);
+    }
+
+    private LoadedShaderModule LoadModuleByName(string moduleName, ShaderCompileOptions? options = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(moduleName);
         ThrowIfDisposed();
@@ -208,182 +320,118 @@ public sealed class ShaderCompiler : IDisposable
         return LoadModuleCore(moduleName, explicitVirtualPath: null, explicitSource: null, explicitSha: null, options);
     }
 
-    /// <summary>Loads and parses a shader module from in-memory source text, using L1 IR cache when available.</summary>
-    /// <param name="moduleName">The unique logical module name.</param>
-    /// <param name="virtualPath">The virtual source path used for diagnostics and relative includes.</param>
-    /// <param name="source">The Slang source code.</param>
-    /// <param name="options">Optional per-request preprocessor defines.</param>
-    /// <returns>A parsed or IR-restored module handle valid until this compiler is disposed.</returns>
-    public ShaderModule LoadModuleFromSource(string moduleName, string virtualPath, string source, ShaderCompileOptions? options = null)
-    {
-        ArgumentException.ThrowIfNullOrEmpty(moduleName);
-        ArgumentException.ThrowIfNullOrEmpty(virtualPath);
-        ArgumentNullException.ThrowIfNull(source);
-        ThrowIfDisposed();
-
-        RegisterVirtualModule(moduleName, virtualPath, source);
-        VirtualModuleEntry vm = _virtualModules[moduleName];
-        return LoadModuleCore(moduleName, vm.VirtualPath, vm.Source, vm.Sha256, options);
-    }
-
-    /// <summary>Compiles a module's entry points selected automatically by <paramref name="pipeline"/>.</summary>
-    /// <param name="moduleName">The shader module name resolved through search paths.</param>
+    /// <summary>Compiles a <see cref="ShaderModule"/>'s entry points selected automatically by <paramref name="pipeline"/>.</summary>
+    /// <param name="module">The shader module to compile.</param>
     /// <param name="pipeline">The pipeline family used to select entry points automatically.</param>
     /// <param name="options">Optional defines, specialization arguments, and ABI override.</param>
     /// <returns>The compiled shader with target code and pure-managed reflection.</returns>
-    public CompiledShader Compile(string moduleName, ShaderPipelineKind pipeline = ShaderPipelineKind.All, ShaderCompileOptions? options = null)
+    public CompiledShader Compile(ShaderModule module, ShaderPipelineKind pipeline = ShaderPipelineKind.All, ShaderCompileOptions? options = null)
     {
-        ArgumentException.ThrowIfNullOrEmpty(moduleName);
-        if (TryLoadFromCache(moduleName, primaryPath: null, primarySha: null, pipeline.ToString(), options, out CompiledShader? cached))
+        ArgumentNullException.ThrowIfNull(module);
+        SyncModule(module);
+        (string? primaryPath, byte[]? primarySha) = GetInlineCacheIdentity(module);
+        if (TryLoadFromCache(module.Name, primaryPath, primarySha, pipeline.ToString(), options, out CompiledShader? cached))
             return cached!;
-        ShaderModule module = LoadModule(moduleName, options);
-        CompiledShader compiled = module.Compile(pipeline, options);
-        TrySaveToCache(moduleName, primaryPath: null, primarySha: null, pipeline.ToString(), options, compiled);
+        LoadedShaderModule loaded = LoadModuleByName(module.Name, options);
+        CompiledShader compiled = loaded.Compile(pipeline, options);
+        TrySaveToCache(module.Name, primaryPath, primarySha, pipeline.ToString(), options, compiled);
         return compiled;
     }
 
-    /// <summary>Compiles specific entry points by source function name, inferring each stage from shader reflection.</summary>
-    /// <param name="moduleName">The shader module name resolved through search paths.</param>
+    /// <summary>Compiles specific entry points of a <see cref="ShaderModule"/> by source function name.</summary>
+    /// <param name="module">The shader module to compile.</param>
     /// <param name="entryPointNames">The source entry-point names to compile in output order.</param>
     /// <param name="options">Optional defines, specialization arguments, and ABI override.</param>
     /// <returns>The compiled shader with target code and pure-managed reflection.</returns>
-    public CompiledShader Compile(string moduleName, ReadOnlySpan<string> entryPointNames, ShaderCompileOptions? options = null)
+    public CompiledShader Compile(ShaderModule module, ReadOnlySpan<string> entryPointNames, ShaderCompileOptions? options = null)
     {
-        ArgumentException.ThrowIfNullOrEmpty(moduleName);
+        ArgumentNullException.ThrowIfNull(module);
+        SyncModule(module);
+        (string? primaryPath, byte[]? primarySha) = GetInlineCacheIdentity(module);
         string selectorKey = BuildEntryNameKey(entryPointNames);
-        if (TryLoadFromCache(moduleName, primaryPath: null, primarySha: null, selectorKey, options, out CompiledShader? cached))
+        if (TryLoadFromCache(module.Name, primaryPath, primarySha, selectorKey, options, out CompiledShader? cached))
             return cached!;
-        ShaderModule module = LoadModule(moduleName, options);
-        CompiledShader compiled = module.Compile(entryPointNames, options);
-        TrySaveToCache(moduleName, primaryPath: null, primarySha: null, selectorKey, options, compiled);
+        LoadedShaderModule loaded = LoadModuleByName(module.Name, options);
+        CompiledShader compiled = loaded.Compile(entryPointNames, options);
+        TrySaveToCache(module.Name, primaryPath, primarySha, selectorKey, options, compiled);
         return compiled;
     }
 
-    /// <summary>Compiles specific entry points while validating each entry point's declared stage.</summary>
-    /// <param name="moduleName">The shader module name resolved through search paths.</param>
+    /// <summary>Compiles explicit entry points of a <see cref="ShaderModule"/> while validating each stage.</summary>
+    /// <param name="module">The shader module to compile.</param>
     /// <param name="entryPoints">The entry-point names and expected stages in output order.</param>
     /// <param name="options">Optional defines, specialization arguments, and ABI override.</param>
     /// <returns>The compiled shader with target code and pure-managed reflection.</returns>
-    public CompiledShader Compile(string moduleName, ReadOnlySpan<ShaderEntryRequest> entryPoints, ShaderCompileOptions? options = null)
+    public CompiledShader Compile(ShaderModule module, ReadOnlySpan<ShaderEntryRequest> entryPoints, ShaderCompileOptions? options = null)
     {
-        ArgumentException.ThrowIfNullOrEmpty(moduleName);
+        ArgumentNullException.ThrowIfNull(module);
+        SyncModule(module);
+        (string? primaryPath, byte[]? primarySha) = GetInlineCacheIdentity(module);
         string selectorKey = BuildEntryRequestKey(entryPoints);
-        if (TryLoadFromCache(moduleName, primaryPath: null, primarySha: null, selectorKey, options, out CompiledShader? cached))
+        if (TryLoadFromCache(module.Name, primaryPath, primarySha, selectorKey, options, out CompiledShader? cached))
             return cached!;
-        ShaderModule module = LoadModule(moduleName, options);
-        CompiledShader compiled = module.Compile(entryPoints, options);
-        TrySaveToCache(moduleName, primaryPath: null, primarySha: null, selectorKey, options, compiled);
+        LoadedShaderModule loaded = LoadModuleByName(module.Name, options);
+        CompiledShader compiled = loaded.Compile(entryPoints, options);
+        TrySaveToCache(module.Name, primaryPath, primarySha, selectorKey, options, compiled);
         return compiled;
     }
 
-    /// <summary>Compiles in-memory source selecting entry points automatically by <paramref name="pipeline"/>.</summary>
-    /// <param name="moduleName">The logical module name.</param>
-    /// <param name="virtualPath">The virtual path used for diagnostics and relative includes.</param>
-    /// <param name="source">The Slang source text.</param>
-    /// <param name="pipeline">The pipeline family used to select entry points automatically.</param>
-    /// <param name="options">Optional defines, specialization arguments, and ABI override.</param>
-    /// <returns>The compiled shader with target code and pure-managed reflection.</returns>
-    public CompiledShader CompileSource(
-        string moduleName,
-        string virtualPath,
-        string source,
-        ShaderPipelineKind pipeline = ShaderPipelineKind.All,
-        ShaderCompileOptions? options = null)
-    {
-        ArgumentException.ThrowIfNullOrEmpty(moduleName);
-        ArgumentException.ThrowIfNullOrEmpty(virtualPath);
-        ArgumentNullException.ThrowIfNull(source);
-        string normPath = SlangPathUtility.NormalizePath(virtualPath);
-        byte[] primarySha = SHA256.HashData(Encoding.UTF8.GetBytes(source));
-        if (TryLoadFromCache(moduleName, normPath, primarySha, pipeline.ToString(), options, out CompiledShader? cached))
-            return cached!;
-        ShaderModule module = LoadModuleFromSource(moduleName, virtualPath, source, options);
-        CompiledShader compiled = module.Compile(pipeline, options);
-        TrySaveToCache(moduleName, normPath, primarySha, pipeline.ToString(), options, compiled);
-        return compiled;
-    }
-
-    /// <summary>Compiles in-memory source for the named entry points, inferring stages from shader reflection.</summary>
-    /// <param name="moduleName">The logical module name.</param>
-    /// <param name="virtualPath">The virtual path used for diagnostics and relative includes.</param>
-    /// <param name="source">The Slang source text.</param>
-    /// <param name="entryPointNames">The source entry-point names to compile in output order.</param>
-    /// <param name="options">Optional defines, specialization arguments, and ABI override.</param>
-    /// <returns>The compiled shader with target code and pure-managed reflection.</returns>
-    public CompiledShader CompileSource(
-        string moduleName,
-        string virtualPath,
-        string source,
-        ReadOnlySpan<string> entryPointNames,
-        ShaderCompileOptions? options = null)
-    {
-        ArgumentException.ThrowIfNullOrEmpty(moduleName);
-        ArgumentException.ThrowIfNullOrEmpty(virtualPath);
-        ArgumentNullException.ThrowIfNull(source);
-        string normPath = SlangPathUtility.NormalizePath(virtualPath);
-        byte[] primarySha = SHA256.HashData(Encoding.UTF8.GetBytes(source));
-        string selectorKey = BuildEntryNameKey(entryPointNames);
-        if (TryLoadFromCache(moduleName, normPath, primarySha, selectorKey, options, out CompiledShader? cached))
-            return cached!;
-        ShaderModule module = LoadModuleFromSource(moduleName, virtualPath, source, options);
-        CompiledShader compiled = module.Compile(entryPointNames, options);
-        TrySaveToCache(moduleName, normPath, primarySha, selectorKey, options, compiled);
-        return compiled;
-    }
-
-    /// <summary>Compiles in-memory source for explicit entry points while validating each entry point's stage.</summary>
-    /// <param name="moduleName">The logical module name.</param>
-    /// <param name="virtualPath">The virtual path used for diagnostics and relative includes.</param>
-    /// <param name="source">The Slang source text.</param>
-    /// <param name="entryPoints">The entry-point names and expected stages in output order.</param>
-    /// <param name="options">Optional defines, specialization arguments, and ABI override.</param>
-    /// <returns>The compiled shader with target code and pure-managed reflection.</returns>
-    public CompiledShader CompileSource(
-        string moduleName,
-        string virtualPath,
-        string source,
-        ReadOnlySpan<ShaderEntryRequest> entryPoints,
-        ShaderCompileOptions? options = null)
-    {
-        ArgumentException.ThrowIfNullOrEmpty(moduleName);
-        ArgumentException.ThrowIfNullOrEmpty(virtualPath);
-        ArgumentNullException.ThrowIfNull(source);
-        string normPath = SlangPathUtility.NormalizePath(virtualPath);
-        byte[] primarySha = SHA256.HashData(Encoding.UTF8.GetBytes(source));
-        string selectorKey = BuildEntryRequestKey(entryPoints);
-        if (TryLoadFromCache(moduleName, normPath, primarySha, selectorKey, options, out CompiledShader? cached))
-            return cached!;
-        ShaderModule module = LoadModuleFromSource(moduleName, virtualPath, source, options);
-        CompiledShader compiled = module.Compile(entryPoints, options);
-        TrySaveToCache(moduleName, normPath, primarySha, selectorKey, options, compiled);
-        return compiled;
-    }
-
-    /// <summary>Compiles a pass template module composed with a surface module implementing its contract interface.</summary>
-    /// <param name="templateModuleName">The template module declaring generic entry points.</param>
-    /// <param name="surfaceModuleName">The companion module exporting a single struct implementing the template's contract.</param>
+    /// <summary>Compiles a pass template <see cref="ShaderModule"/> composed with a surface <see cref="ShaderModule"/>.</summary>
+    /// <param name="template">The template module declaring generic entry points.</param>
+    /// <param name="surface">The companion module exporting a single struct implementing the template's contract.</param>
     /// <param name="pipeline">The pipeline family used to select entry points; defaults to automatic inference.</param>
     /// <param name="options">Optional defines, value specialization arguments, and ABI override.</param>
     /// <returns>The compiled composed shader with target code and pure-managed reflection.</returns>
     public CompiledShader CompileComposed(
-        string templateModuleName,
-        string surfaceModuleName,
+        ShaderModule template,
+        ShaderModule surface,
         ShaderPipelineKind pipeline = ShaderPipelineKind.Auto,
         ShaderCompileOptions? options = null)
     {
-        ArgumentException.ThrowIfNullOrEmpty(templateModuleName);
-        ArgumentException.ThrowIfNullOrEmpty(surfaceModuleName);
-        string composedKey = $"{templateModuleName}+{surfaceModuleName}";
-        if (TryLoadFromCache(composedKey, primaryPath: null, primarySha: null, pipeline.ToString(), options, out CompiledShader? cached))
+        ArgumentNullException.ThrowIfNull(template);
+        ArgumentNullException.ThrowIfNull(surface);
+        SyncModule(template);
+        SyncModule(surface);
+
+        string composedKey = $"{template.Name}+{surface.Name}";
+        byte[]? combinedSha = CombineContentFingerprints(template, surface);
+        if (TryLoadFromCache(composedKey, primaryPath: null, combinedSha, pipeline.ToString(), options, out CompiledShader? cached))
             return cached!;
-        ShaderModule template = LoadModule(templateModuleName, options);
-        ShaderModule surface = LoadModule(surfaceModuleName, options);
-        CompiledShader compiled = template.CompileComposed(surface, pipeline, options);
-        TrySaveToCache(composedKey, primaryPath: null, primarySha: null, pipeline.ToString(), options, compiled);
+        LoadedShaderModule loadedTemplate = LoadModuleByName(template.Name, options);
+        LoadedShaderModule loadedSurface = LoadModuleByName(surface.Name, options);
+        CompiledShader compiled = loadedTemplate.CompileComposed(loadedSurface, pipeline, options);
+        TrySaveToCache(composedKey, primaryPath: null, combinedSha, pipeline.ToString(), options, compiled);
         return compiled;
     }
 
-    internal CachedModuleMetadata GetOrInspectModuleMetadata(string moduleName, ShaderCompileOptions? options = null)
+    internal CachedModuleMetadata GetOrInspectModuleMetadata(ShaderModule module, ShaderCompileOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(module);
+        ThrowIfDisposed();
+        SyncModule(module);
+        return GetOrInspectModuleMetadataByName(module.Name, options);
+    }
+
+    private static (string? PrimaryPath, byte[]? PrimarySha) GetInlineCacheIdentity(ShaderModule module)
+    {
+        if (module.SourceKind == ShaderModuleSourceKind.InMemory &&
+            module.TryGetSourceArrays(out _, out byte[]? sha))
+        {
+            return (module.VirtualPath, sha);
+        }
+        return (null, null);
+    }
+
+    private static byte[]? CombineContentFingerprints(ShaderModule template, ShaderModule surface)
+    {
+        string? left = template.ContentFingerprint;
+        string? right = surface.ContentFingerprint;
+        if (left == null && right == null)
+            return null;
+        return SHA256.HashData(Encoding.UTF8.GetBytes($"{left ?? string.Empty}|{right ?? string.Empty}"));
+    }
+
+    private CachedModuleMetadata GetOrInspectModuleMetadataByName(string moduleName, ShaderCompileOptions? options = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(moduleName);
         ThrowIfDisposed();
@@ -411,33 +459,13 @@ public sealed class ShaderCompiler : IDisposable
             return diskMeta;
         }
 
-        return CreateMetadataFromModule(LoadModule(moduleName, options));
-    }
-
-    internal CachedModuleMetadata GetOrInspectSourceMetadata(string moduleName, string virtualPath, string source, ShaderCompileOptions? options = null)
-    {
-        RegisterVirtualModule(moduleName, virtualPath, source);
-        VirtualModuleEntry vm = _virtualModules[moduleName];
-
-        List<(string Name, string Value)> sessionDefines = BuildSessionDefines(options?.Defines);
-        string moduleKey = BuildModuleCacheKey(moduleName, sessionDefines);
-        if (_moduleMetadataCache.TryGetValue(moduleKey, out CachedModuleMetadata? cached))
-            return cached;
-
-        if (_diskCache != null &&
-            _diskCache.TryReadModuleMetadata(moduleKey, dep => ResolveSourceHash(dep, vm.VirtualPath, vm.Sha256), out CachedModuleMetadata? diskMeta))
-        {
-            _moduleMetadataCache[moduleKey] = diskMeta;
-            return diskMeta;
-        }
-
-        return CreateMetadataFromModule(LoadModuleCore(moduleName, vm.VirtualPath, vm.Source, vm.Sha256, options));
+        return CreateMetadataFromModule(LoadModuleByName(moduleName, options));
     }
 
     internal void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(_disposed, this);
 
     internal CompiledShader CompileModuleInternal(
-        ShaderModule module,
+        LoadedShaderModule module,
         IReadOnlyList<SlangEntryPointRequest> requests,
         ShaderCompileOptions? options)
     {
@@ -448,8 +476,8 @@ public sealed class ShaderCompiler : IDisposable
     }
 
     internal CompiledShader CompileComposedInternal(
-        ShaderModule templateModule,
-        ShaderModule surfaceModule,
+        LoadedShaderModule templateModule,
+        LoadedShaderModule surfaceModule,
         IReadOnlyList<SlangEntryPointRequest> requests,
         ShaderCompileOptions? options)
     {
@@ -466,7 +494,7 @@ public sealed class ShaderCompiler : IDisposable
         return BuildCompiledShader(program, deps, options);
     }
 
-    private ShaderModule LoadModuleCore(
+    private LoadedShaderModule LoadModuleCore(
         string moduleName,
         string? explicitVirtualPath,
         string? explicitSource,
@@ -481,7 +509,7 @@ public sealed class ShaderCompiler : IDisposable
         {
             ThrowIfDisposed();
 
-            if (sessionEntry.LoadedModules.TryGetValue(moduleName, out ShaderModule? existing) &&
+            if (sessionEntry.LoadedModules.TryGetValue(moduleName, out LoadedShaderModule? existing) &&
                 (explicitShaHex == null || string.Equals(existing.SourceHash, explicitShaHex, StringComparison.Ordinal)))
             {
                 return existing;
@@ -492,7 +520,7 @@ public sealed class ShaderCompiler : IDisposable
                 SlangModuleHandle? alreadyLoaded = sessionEntry.Session.FindLoadedModule(moduleName);
                 if (alreadyLoaded != null)
                 {
-                    ShaderModule wrapped = new(this, sessionEntry.Session, alreadyLoaded, options, sourceHash: null);
+                    LoadedShaderModule wrapped = new(this, sessionEntry.Session, alreadyLoaded, options, sourceHash: null);
                     sessionEntry.LoadedModules[moduleName] = wrapped;
                     return wrapped;
                 }
@@ -501,7 +529,7 @@ public sealed class ShaderCompiler : IDisposable
             if (existing == null && _diskCache != null)
             {
                 HashSet<string> activeModules = new(StringComparer.Ordinal);
-                ShaderModule? restored = TryRestoreModuleFromIrLocked(
+                LoadedShaderModule? restored = TryRestoreModuleFromIrLocked(
                     sessionEntry, moduleName, moduleKey, explicitVirtualPath, explicitSha, options, activeModules);
                 if (restored != null)
                     return restored;
@@ -512,7 +540,7 @@ public sealed class ShaderCompiler : IDisposable
         }
     }
 
-    private ShaderModule? TryRestoreModuleFromIrLocked(
+    private LoadedShaderModule? TryRestoreModuleFromIrLocked(
         SessionEntry sessionEntry,
         string moduleName,
         string moduleKey,
@@ -548,7 +576,7 @@ public sealed class ShaderCompiler : IDisposable
 
                 _virtualModules.TryGetValue(impName, out VirtualModuleEntry? impVm);
                 string impKey = BuildModuleCacheKey(impName, sessionEntry.NormalizedDefines);
-                ShaderModule? restoredImp = TryRestoreModuleFromIrLocked(
+                LoadedShaderModule? restoredImp = TryRestoreModuleFromIrLocked(
                     sessionEntry, impName, impKey, impVm?.VirtualPath, impVm?.Sha256, options, activeModules);
                 if (restoredImp == null)
                 {
@@ -570,7 +598,7 @@ public sealed class ShaderCompiler : IDisposable
                 return null;
 
             string? sourceHash = explicitSha != null ? Convert.ToHexString(explicitSha) : null;
-            ShaderModule restored = new(
+            LoadedShaderModule restored = new(
                 this,
                 sessionEntry.Session,
                 handle,
@@ -591,7 +619,7 @@ public sealed class ShaderCompiler : IDisposable
         }
     }
 
-    private ShaderModule LoadModuleFromSourceOrResolverLocked(
+    private LoadedShaderModule LoadModuleFromSourceOrResolverLocked(
         SessionEntry sessionEntry,
         string moduleName,
         string moduleKey,
@@ -606,7 +634,7 @@ public sealed class ShaderCompiler : IDisposable
 
         string? sourceHash = explicitSha != null ? Convert.ToHexString(explicitSha) : null;
         string[]? extraDeps = explicitVirtualPath != null ? [explicitVirtualPath] : null;
-        ShaderModule loaded = new(this, sessionEntry.Session, handle, options, sourceHash, extraDeps);
+        LoadedShaderModule loaded = new(this, sessionEntry.Session, handle, options, sourceHash, extraDeps);
         sessionEntry.LoadedModules[moduleName] = loaded;
 
         if (_diskCache != null)
@@ -624,7 +652,7 @@ public sealed class ShaderCompiler : IDisposable
     private void PersistSessionModulesLocked(
         SessionEntry sessionEntry,
         string targetLogicalName,
-        ShaderModule targetModule,
+        LoadedShaderModule targetModule,
         string? primaryVirtualPath,
         byte[]? primarySha)
     {
@@ -671,7 +699,7 @@ public sealed class ShaderCompiler : IDisposable
                     directModuleDeps.Add(depModName);
                 }
             }
-            if (sessionEntry.LoadedModules.TryGetValue(name, out ShaderModule? cachedMod))
+            if (sessionEntry.LoadedModules.TryGetValue(name, out LoadedShaderModule? cachedMod))
             {
                 for (int m = 0; m < cachedMod.ImportedModules.Count; m++)
                 {
@@ -712,7 +740,7 @@ public sealed class ShaderCompiler : IDisposable
             string[] deps = filteredDepsByModule.TryGetValue(name, out string[]? d) ? d : [];
             for (int impIdx = 0; impIdx < orderedImports.Length; impIdx++)
             {
-                if (sessionEntry.LoadedModules.TryGetValue(orderedImports[impIdx], out ShaderModule? impLoaded) &&
+                if (sessionEntry.LoadedModules.TryGetValue(orderedImports[impIdx], out LoadedShaderModule? impLoaded) &&
                     impLoaded.DependencyPaths.Count > 0)
                 {
                     deps = MergeDependencyPaths(deps, impLoaded.DependencyPaths);
@@ -761,7 +789,7 @@ public sealed class ShaderCompiler : IDisposable
             }
             else if (!sessionEntry.LoadedModules.ContainsKey(name))
             {
-                sessionEntry.LoadedModules[name] = new ShaderModule(
+                sessionEntry.LoadedModules[name] = new LoadedShaderModule(
                     this, sessionEntry.Session, handle, loadOptions: null, sourceHash: null, deps, orderedImports);
             }
         }
@@ -846,6 +874,8 @@ public sealed class ShaderCompiler : IDisposable
                 continue;
             if (normalized.StartsWith(VirtualPrefix, StringComparison.Ordinal))
                 normalized = normalized[VirtualPrefix.Length..];
+            else if (normalized.StartsWith(EmbeddedPrefix, StringComparison.Ordinal))
+                normalized = normalized[EmbeddedPrefix.Length..];
             if (!filtered.Contains(normalized, StringComparer.Ordinal))
                 filtered.Add(normalized);
         }
@@ -885,43 +915,60 @@ public sealed class ShaderCompiler : IDisposable
         }
     }
 
-    private void RegisterVirtualAliases(string moduleName, string normPath)
+    private void RegisterVirtualAliases(string moduleName, string normPath) =>
+        RegisterAliases(_virtualFileAliases, moduleName, normPath);
+
+    private void RegisterEmbeddedAliases(string moduleName, string normPath) =>
+        RegisterAliases(_embeddedFileAliases, moduleName, normPath);
+
+    private static void RegisterAliases(ConcurrentDictionary<string, string> aliases, string moduleName, string normPath)
     {
         string fileName = Path.GetFileName(normPath);
         if (!string.IsNullOrEmpty(fileName))
         {
-            _virtualFileAliases[fileName] = normPath;
-            _virtualFileAliases[fileName.Replace('_', '-')] = normPath;
+            aliases[fileName] = normPath;
+            aliases[fileName.Replace('_', '-')] = normPath;
         }
-        _virtualFileAliases[moduleName + ".slang"] = normPath;
-        _virtualFileAliases[moduleName.Replace('_', '-') + ".slang"] = normPath;
+        aliases[moduleName + ".slang"] = normPath;
+        aliases[moduleName.Replace('_', '-') + ".slang"] = normPath;
     }
 
-    private bool TryResolveVirtualPath(string normalizedPath, out string canonicalPath)
+    private bool TryResolveVirtualPath(string normalizedPath, out string canonicalPath) =>
+        TryResolvePrefixedSourcePath(normalizedPath, VirtualPrefix, _inMemorySources, _virtualFileAliases, out canonicalPath);
+
+    private bool TryResolveEmbeddedPath(string normalizedPath, out string canonicalPath) =>
+        TryResolvePrefixedSourcePath(normalizedPath, EmbeddedPrefix, _embeddedSources, _embeddedFileAliases, out canonicalPath);
+
+    private static bool TryResolvePrefixedSourcePath(
+        string normalizedPath,
+        string prefix,
+        ConcurrentDictionary<string, byte[]> sources,
+        ConcurrentDictionary<string, string> aliases,
+        out string canonicalPath)
     {
-        if (normalizedPath.StartsWith(VirtualPrefix, StringComparison.Ordinal))
+        if (normalizedPath.StartsWith(prefix, StringComparison.Ordinal))
         {
-            string sub = normalizedPath[VirtualPrefix.Length..];
-            if (_inMemorySources.ContainsKey(sub))
+            string sub = normalizedPath[prefix.Length..];
+            if (sources.ContainsKey(sub))
             {
                 canonicalPath = sub;
                 return true;
             }
-            if (_virtualFileAliases.TryGetValue(sub, out string? mapped) && _inMemorySources.ContainsKey(mapped))
+            if (aliases.TryGetValue(sub, out string? mapped) && sources.ContainsKey(mapped))
             {
                 canonicalPath = mapped;
                 return true;
             }
             string dashedSub = sub.Replace('/', '-').Replace('_', '-');
-            if (_virtualFileAliases.TryGetValue(dashedSub, out mapped) && _inMemorySources.ContainsKey(mapped))
+            if (aliases.TryGetValue(dashedSub, out mapped) && sources.ContainsKey(mapped))
             {
                 canonicalPath = mapped;
                 return true;
             }
             string dashedFile = Path.GetFileName(sub).Replace('_', '-');
             if (!string.IsNullOrEmpty(dashedFile) &&
-                _virtualFileAliases.TryGetValue(dashedFile, out mapped) &&
-                _inMemorySources.ContainsKey(mapped))
+                aliases.TryGetValue(dashedFile, out mapped) &&
+                sources.ContainsKey(mapped))
             {
                 canonicalPath = mapped;
                 return true;
@@ -930,9 +977,15 @@ public sealed class ShaderCompiler : IDisposable
             return false;
         }
 
-        if (_inMemorySources.ContainsKey(normalizedPath))
+        if (sources.ContainsKey(normalizedPath))
         {
             canonicalPath = normalizedPath;
+            return true;
+        }
+
+        if (aliases.TryGetValue(normalizedPath, out string? bareMapped) && sources.ContainsKey(bareMapped))
+        {
+            canonicalPath = bareMapped;
             return true;
         }
 
@@ -958,6 +1011,14 @@ public sealed class ShaderCompiler : IDisposable
         if (norm.StartsWith(VirtualPrefix, StringComparison.Ordinal))
             return null;
 
+        if (norm.StartsWith(EmbeddedPrefix, StringComparison.Ordinal))
+        {
+            return TryResolveEmbeddedPath(norm, out string canonicalEmbedded) &&
+                   _embeddedSources.TryGetValue(canonicalEmbedded, out byte[]? embedded)
+                ? embedded
+                : null;
+        }
+
         if (_options.FileResolver != null)
         {
             string? resolved = _options.FileResolver(norm);
@@ -967,6 +1028,12 @@ public sealed class ShaderCompiler : IDisposable
 
         if (File.Exists(norm))
             return File.ReadAllBytes(norm);
+
+        if (TryResolveEmbeddedPath(norm, out string fallbackEmbedded) &&
+            _embeddedSources.TryGetValue(fallbackEmbedded, out byte[]? fallbackBytes))
+        {
+            return fallbackBytes;
+        }
 
         if (norm.Equals(BuiltinModuleRelativePath, StringComparison.OrdinalIgnoreCase))
             return BuiltinModuleBytes;
@@ -979,7 +1046,7 @@ public sealed class ShaderCompiler : IDisposable
     private SlangPathKind ProbeVirtualOrDiskPath(string path)
     {
         string norm = SlangPathUtility.NormalizePath(path);
-        if (norm == BuiltinRoot || norm == VirtualRoot)
+        if (norm == BuiltinRoot || norm == VirtualRoot || norm == EmbeddedRoot)
             return SlangPathKind.Directory;
         if (norm == BuiltinModuleVirtualPath || norm == BuiltinSharedSamplerVirtualPath)
             return SlangPathKind.File;
@@ -991,6 +1058,9 @@ public sealed class ShaderCompiler : IDisposable
         if (norm.StartsWith(VirtualPrefix, StringComparison.Ordinal))
             return SlangPathKind.None;
 
+        if (norm.StartsWith(EmbeddedPrefix, StringComparison.Ordinal))
+            return TryResolveEmbeddedPath(norm, out _) ? SlangPathKind.File : SlangPathKind.None;
+
         if (_options.PathExists != null && _options.PathExists(norm))
             return SlangPathKind.File;
         if (_options.FileResolver != null && _options.FileResolver(norm) != null)
@@ -999,6 +1069,8 @@ public sealed class ShaderCompiler : IDisposable
             return SlangPathKind.File;
         if (Directory.Exists(norm))
             return SlangPathKind.Directory;
+        if (TryResolveEmbeddedPath(norm, out _))
+            return SlangPathKind.File;
         if (norm.Equals(BuiltinModuleRelativePath, StringComparison.OrdinalIgnoreCase) ||
             norm.Equals(BuiltinSharedSamplerRelativePath, StringComparison.OrdinalIgnoreCase))
             return SlangPathKind.File;
@@ -1013,12 +1085,16 @@ public sealed class ShaderCompiler : IDisposable
             return norm;
         if (TryResolveVirtualPath(norm, out string canonicalVirtual))
             return canonicalVirtual;
+        if (norm.StartsWith(EmbeddedPrefix, StringComparison.Ordinal))
+            return TryResolveEmbeddedPath(norm, out string canonicalEmbedded) ? canonicalEmbedded : norm;
         if (_options.PathExists != null && _options.PathExists(norm))
             return norm;
         if (_options.FileResolver != null && _options.FileResolver(norm) != null)
             return norm;
         if (File.Exists(norm))
             return SlangPathUtility.NormalizePath(Path.GetFullPath(norm));
+        if (TryResolveEmbeddedPath(norm, out string fallbackEmbedded))
+            return fallbackEmbedded;
         if (norm.Equals(BuiltinModuleRelativePath, StringComparison.OrdinalIgnoreCase))
             return BuiltinModuleVirtualPath;
         if (norm.Equals(BuiltinSharedSamplerRelativePath, StringComparison.OrdinalIgnoreCase))
@@ -1253,24 +1329,58 @@ public sealed class ShaderCompiler : IDisposable
             return sha;
         }
 
+        if (TryResolveEmbeddedPath(norm, out string canonicalEmbedded) &&
+            _embeddedSources.TryGetValue(canonicalEmbedded, out byte[]? embeddedBytes))
+        {
+            byte[] sha = SHA256.HashData(embeddedBytes);
+            _sourceHashCache[norm] = CachedSourceHash.ForMemory(sha);
+            return sha;
+        }
+
         return null;
     }
 
-    private void InvalidateModuleCaches(string moduleName)
+    private void InvalidateModuleCaches(string moduleName, string? previousVirtualPath)
     {
         foreach (KeyValuePair<string, CachedModuleMetadata> pair in _moduleMetadataCache)
         {
-            if (string.Equals(pair.Value.ModuleName, moduleName, StringComparison.Ordinal))
+            if (string.Equals(pair.Value.ModuleName, moduleName, StringComparison.Ordinal) ||
+                pair.Value.ImportedModules.Contains(moduleName, StringComparer.Ordinal))
+            {
                 _moduleMetadataCache.TryRemove(pair.Key, out _);
+            }
         }
         foreach (KeyValuePair<string, CompiledShader> pair in _compiledMemoryCache)
         {
-            if (string.Equals(pair.Value.ModuleName, moduleName, StringComparison.Ordinal))
+            if (string.Equals(pair.Value.ModuleName, moduleName, StringComparison.Ordinal) ||
+                (previousVirtualPath != null && pair.Value.DependencyPaths.Contains(previousVirtualPath, StringComparer.Ordinal)))
+            {
                 _compiledMemoryCache.TryRemove(pair.Key, out _);
+            }
+        }
+        lock (_sessionLock)
+        {
+            if (_disposed)
+                return;
+            for (int i = _sessions.Count - 1; i >= 0; i--)
+            {
+                SessionEntry entry = _sessions[i].SessionEntry;
+                bool hasModule;
+                lock (entry.LoadLock)
+                {
+                    hasModule = entry.LoadedModules.ContainsKey(moduleName) ||
+                        entry.Session.FindLoadedModule(moduleName) != null;
+                }
+                if (hasModule)
+                {
+                    _sessions.RemoveAt(i);
+                    _retiredSessions.Add(entry.Session);
+                }
+            }
         }
     }
 
-    private static CachedModuleMetadata CreateMetadataFromModule(ShaderModule module) => new()
+    private static CachedModuleMetadata CreateMetadataFromModule(LoadedShaderModule module) => new()
     {
         ModuleName = module.Name,
         FilePath = module.FilePath,
@@ -1474,10 +1584,11 @@ public sealed class ShaderCompiler : IDisposable
 
     private static string[] BuildSearchPaths(IReadOnlyList<string> userPaths)
     {
-        string[] paths = new string[userPaths.Count + 2];
+        string[] paths = new string[userPaths.Count + 3];
         for (int i = 0; i < userPaths.Count; i++)
             paths[i] = SlangPathUtility.NormalizePath(userPaths[i]);
-        paths[^2] = VirtualRoot;
+        paths[^3] = VirtualRoot;
+        paths[^2] = EmbeddedRoot;
         paths[^1] = BuiltinRoot;
         return paths;
     }
@@ -1513,6 +1624,9 @@ public sealed class ShaderCompiler : IDisposable
             for (int i = 0; i < _sessions.Count; i++)
                 _sessions[i].SessionEntry.Session.Dispose();
             _sessions.Clear();
+            for (int i = 0; i < _retiredSessions.Count; i++)
+                _retiredSessions[i].Dispose();
+            _retiredSessions.Clear();
         }
         _nativeCompiler.Dispose();
     }
@@ -1553,15 +1667,15 @@ public sealed class ShaderCompiler : IDisposable
         public readonly Lock LoadLock = new();
         public readonly SlangCompileSession Session = session;
         public readonly List<(string Name, string Value)> NormalizedDefines = normalizedDefines;
-        public readonly Dictionary<string, ShaderModule> LoadedModules = new(StringComparer.Ordinal);
+        public readonly Dictionary<string, LoadedShaderModule> LoadedModules = new(StringComparer.Ordinal);
         public readonly HashSet<string> PersistedModules = new(StringComparer.Ordinal);
     }
 
     private readonly record struct SessionSlot(string Key, SessionEntry SessionEntry);
 }
 
-/// <summary>A parsed shader module handle owned by a live <see cref="ShaderCompiler"/>.</summary>
-public sealed class ShaderModule
+/// <summary>A parsed shader module handle loaded inside a live <see cref="ShaderCompiler"/> session.</summary>
+public sealed class LoadedShaderModule
 {
     private readonly ShaderCompiler _compiler;
     private readonly ShaderCompileOptions? _loadOptions;
@@ -1573,7 +1687,7 @@ public sealed class ShaderModule
     internal bool LoadedFromIrCache => Handle.LoadedFromIrCache;
     internal string? SourceHash { get; }
 
-    internal ShaderModule(
+    internal LoadedShaderModule(
         ShaderCompiler compiler,
         SlangCompileSession session,
         SlangModuleHandle handle,
@@ -1726,7 +1840,7 @@ public sealed class ShaderModule
     /// <param name="options">Optional value specialization arguments and ABI validation override.</param>
     /// <returns>The compiled composed shader with target code and reflection.</returns>
     public CompiledShader CompileComposed(
-        ShaderModule surfaceModule,
+        LoadedShaderModule surfaceModule,
         ShaderPipelineKind pipeline = ShaderPipelineKind.Auto,
         ShaderCompileOptions? options = null)
     {

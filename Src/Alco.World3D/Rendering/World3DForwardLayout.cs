@@ -9,7 +9,7 @@ public sealed partial class World3DScene
 {
     private readonly ForwardLayout _forwardLayout = new();
 
-    private readonly record struct ForwardBucket(string SurfaceModule, int FirstCandidate, int CandidateCount);
+    private readonly record struct ForwardBucket(ShaderModule SurfaceModule, int FirstCandidate, int CandidateCount);
 
     [StructLayout(LayoutKind.Sequential)]
     private readonly record struct ForwardCandidateGpu(uint InstanceSlot, uint BucketIndex);
@@ -18,7 +18,7 @@ public sealed partial class World3DScene
     {
         private const ulong CandidateBytes = 8;
 
-        private readonly Dictionary<int, string> _slots = [];
+        private readonly Dictionary<int, ShaderModule> _slots = [];
         private readonly List<ForwardBucket> _buckets = [];
         private readonly HashSet<GpuBuffer> _payloadPages = [];
         private ForwardCandidateGpu[] _cpuCandidates = [];
@@ -32,7 +32,7 @@ public sealed partial class World3DScene
         public GpuBuffer? Buffer => _buffer;
         public int CandidateCount { get; private set; }
 
-        public void SetSlot(int instanceSlot, bool isForwardBlend, string surfaceModule)
+        public void SetSlot(int instanceSlot, bool isForwardBlend, ShaderModule surfaceModule)
         {
             if (!isForwardBlend)
             {
@@ -73,8 +73,8 @@ public sealed partial class World3DScene
                 return false;
             }
 
-            Dictionary<string, List<int>> grouped = [];
-            foreach ((int slot, string moduleName) in _slots)
+            Dictionary<ShaderModule, List<int>> grouped = [];
+            foreach ((int slot, ShaderModule module) in _slots)
             {
                 InstanceEntry? inst = instances.GetSlot(slot);
                 if (inst == null)
@@ -96,12 +96,12 @@ public sealed partial class World3DScene
                 if (!hasResidentLod)
                     continue;
 
-                if (!grouped.TryGetValue(moduleName, out List<int>? list))
+                if (!grouped.TryGetValue(module, out List<int>? list))
                 {
                     if (grouped.Count >= 254)
                         continue;
                     list = [];
-                    grouped.Add(moduleName, list);
+                    grouped.Add(module, list);
                 }
                 list.Add(slot);
             }
@@ -113,11 +113,11 @@ public sealed partial class World3DScene
                 return false;
             }
 
-            List<string> orderedModules = [.. grouped.Keys];
-            orderedModules.Sort(StringComparer.Ordinal);
+            List<ShaderModule> orderedModules = [.. grouped.Keys];
+            orderedModules.Sort(static (a, b) => StringComparer.Ordinal.Compare(a.Name, b.Name));
 
             int total = 0;
-            foreach (string mod in orderedModules)
+            foreach (ShaderModule mod in orderedModules)
             {
                 int remaining = Math.Max(0, maxInstances - total);
                 if (remaining == 0)

@@ -68,9 +68,7 @@ public unsafe class TestMeshScene3D
         public MeshScene3DPassHeader PassHeader;
     }
 
-    private const string CustomSurfaceModule = "TestCustomMeshScene3DSurface";
-
-    private const string CustomSurfaceSource = """
+    private static readonly ShaderModule s_customSurfaceModule = ShaderModule.FromSource("TestCustomMeshScene3DSurface", """
         #language slang 2025
         module TestCustomMeshScene3DSurface;
 
@@ -114,9 +112,9 @@ public unsafe class TestMeshScene3D
                 return p.AlphaCutoff > 0.0 ? p.AlphaCutoff : 0.5;
             }
         }
-        """;
+        """, imports: [AlcoMesh3DShaders.MeshScene3DContract]);
 
-    private const string LayoutProbeShaderSource = """
+    private static readonly ShaderModule s_layoutProbeModule = ShaderModule.FromSource("TestMeshScene3DLayoutProbe", """
         #language slang 2025
         module TestMeshScene3DLayoutProbe;
 
@@ -143,7 +141,7 @@ public unsafe class TestMeshScene3D
                 return;
             }
         }
-        """;
+        """, imports: [AlcoMesh3DShaders.MeshScene3DContract]);
 
     /// <summary>Verifies MeshScene3D compute, vertex-pulling, and composed surface shaders compile and match C# layouts across all targets.</summary>
     [Parallelizable(ParallelScope.All)]
@@ -159,41 +157,11 @@ public unsafe class TestMeshScene3D
             return;
         }
 
-        ShaderCompilerOptions options = Utility.CreateShaderOptions(AlcoMesh3DShaders.CreateFileResolver());
-        using ShaderCompiler compiler = new(target, options);
+        using ShaderCompiler compiler = new(target, Utility.CreateShaderOptions());
 
-        AlcoSprite2DShaders.BuiltInModuleOrder.ToList().ForEach(moduleName =>
-            compiler.LoadModuleFromSource(moduleName, moduleName + ".slang", AlcoSprite2DShaders.LoadEmbeddedSource(moduleName + ".slang")));
-        foreach (string moduleName in AlcoMesh3DShaders.BuiltInModuleOrder)
-        {
-            _ = compiler.LoadModuleFromSource(
-                moduleName,
-                moduleName + ".slang",
-                AlcoMesh3DShaders.LoadEmbeddedSource(moduleName + ".slang"));
-        }
-
-        _ = compiler.LoadModuleFromSource(
-            CustomSurfaceModule,
-            CustomSurfaceModule + ".slang",
-            CustomSurfaceSource);
-
-        CompiledShader resetArgs = compiler.CompileSource(
-            AlcoMesh3DShaders.MeshScene3DResetArgsModule,
-            AlcoMesh3DShaders.MeshScene3DResetArgsModule + ".slang",
-            AlcoMesh3DShaders.LoadEmbeddedSource("MeshScene3DResetArgs.slang"),
-            ShaderPipelineKind.Compute);
-
-        CompiledShader cull = compiler.CompileSource(
-            AlcoMesh3DShaders.MeshScene3DCullModule,
-            AlcoMesh3DShaders.MeshScene3DCullModule + ".slang",
-            AlcoMesh3DShaders.LoadEmbeddedSource("MeshScene3DCull.slang"),
-            ShaderPipelineKind.Compute);
-
-        CompiledShader probe = compiler.CompileSource(
-            "TestMeshScene3DLayoutProbe",
-            "TestMeshScene3DLayoutProbe.slang",
-            LayoutProbeShaderSource,
-            ShaderPipelineKind.Compute);
+        CompiledShader resetArgs = compiler.Compile(AlcoMesh3DShaders.MeshScene3DResetArgs, ShaderPipelineKind.Compute);
+        CompiledShader cull = compiler.Compile(AlcoMesh3DShaders.MeshScene3DCull, ShaderPipelineKind.Compute);
+        CompiledShader probe = compiler.Compile(s_layoutProbeModule, ShaderPipelineKind.Compute);
 
         Assert.Multiple(() =>
         {
@@ -207,19 +175,19 @@ public unsafe class TestMeshScene3D
             Assert.That(probe.Reflection.MatchesStructLayout<LayoutProbeRoot>("LayoutProbeRoot"), Is.True);
         });
 
-        (string Surface, uint ExpectedMinTailBytes)[] surfaces =
+        (ShaderModule Surface, uint ExpectedMinTailBytes)[] surfaces =
         [
-            (AlcoMesh3DShaders.MeshScene3DSurfaceStandardModule, 4u),
-            (CustomSurfaceModule, (uint)sizeof(CustomMeshParams)),
+            (AlcoMesh3DShaders.MeshScene3DSurfaceStandard, 4u),
+            (s_customSurfaceModule, (uint)sizeof(CustomMeshParams)),
         ];
 
         string[] alphaSpecs = ["false", "true"];
-        foreach ((string surface, uint expectedTail) in surfaces)
+        foreach ((ShaderModule surface, uint expectedTail) in surfaces)
         {
             foreach (string alphaSpec in alphaSpecs)
             {
                 CompiledShader composed = compiler.CompileComposed(
-                    AlcoMesh3DShaders.MeshScene3DPassTemplateModule,
+                    AlcoMesh3DShaders.MeshScene3DPassTemplate,
                     surface,
                     ShaderPipelineKind.Graphics,
                     new ShaderCompileOptions { SpecializationArgs = [alphaSpec] });
@@ -423,13 +391,9 @@ public unsafe class TestMeshScene3D
             Texture texBlue = CreateRgbaTexture(rendering, 2, 2, (40, 120, 255, 255));
 
             Shader stdShader = AlcoMesh3DShaders.ComposeMeshScene3DSurface(
-                rendering.Shaders, AlcoMesh3DShaders.MeshScene3DSurfaceStandardModule, "TestMeshStd");
-            Shader overrideShader = AlcoMesh3DShaders.ComposeMeshScene3DSurfaceFromSource(
-                rendering.Shaders,
-                CustomSurfaceModule,
-                CustomSurfaceModule + ".slang",
-                CustomSurfaceSource,
-                "TestMeshOverride");
+                rendering.Shaders, AlcoMesh3DShaders.MeshScene3DSurfaceStandard, "TestMeshStd");
+            Shader overrideShader = AlcoMesh3DShaders.ComposeMeshScene3DSurface(
+                rendering.Shaders, s_customSurfaceModule, "TestMeshOverride");
 
             Material mainMat = stdShader.CreateMaterial("TestMeshStdMat", false);
             mainMat.Blend = BlendState.Opaque;
@@ -652,7 +616,7 @@ public unsafe class TestMeshScene3D
             Texture texRed = CreateRgbaTexture(rendering, 2, 2, (255, 40, 40, 255));
 
             Shader stdShader = AlcoMesh3DShaders.ComposeMeshScene3DSurface(
-                rendering.Shaders, AlcoMesh3DShaders.MeshScene3DSurfaceStandardModule, "TestMeshOriginStd");
+                rendering.Shaders, AlcoMesh3DShaders.MeshScene3DSurfaceStandard, "TestMeshOriginStd");
             Material mainMat = stdShader.CreateMaterial("TestMeshOriginStdMat", false);
             mainMat.Blend = BlendState.Opaque;
             mainMat.Rasterization = RasterizationState.CullNone;
@@ -731,8 +695,7 @@ public unsafe class TestMeshScene3D
             return;
         }
 
-        const string tagSurfaceModule = "TestBucketTagMdiSurface";
-        const string tagSurfaceSource = """
+        ShaderModule tagSurfaceModule = ShaderModule.FromSource("TestBucketTagMdiSurface", """
             #language slang 2025
             module TestBucketTagMdiSurface;
 
@@ -762,7 +725,7 @@ public unsafe class TestMeshScene3D
                     return float4(tex.rgb * tagColor * p.Tint.rgb, tex.a * p.Tint.a);
                 }
             }
-            """;
+            """, imports: [AlcoMesh3DShaders.MeshScene3DContract]);
 
         using (host!)
         {
@@ -774,12 +737,8 @@ public unsafe class TestMeshScene3D
             Texture depthTarget = CreateDepthTarget(rendering, width, height);
             Texture texWhite = CreateRgbaTexture(rendering, 2, 2, (255, 255, 255, 255));
 
-            Shader shader = AlcoMesh3DShaders.ComposeMeshScene3DSurfaceFromSource(
-                rendering.Shaders,
-                tagSurfaceModule,
-                tagSurfaceModule + ".slang",
-                tagSurfaceSource,
-                "TestBucketTagMdi");
+            Shader shader = AlcoMesh3DShaders.ComposeMeshScene3DSurface(
+                rendering.Shaders, tagSurfaceModule, "TestBucketTagMdi");
 
             Material matA = shader.CreateMaterial("MdiMatA", false);
             matA.Blend = BlendState.Opaque;

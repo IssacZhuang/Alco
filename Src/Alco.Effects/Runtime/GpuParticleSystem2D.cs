@@ -112,14 +112,14 @@ public sealed class GpuParticleSystem2D : AutoDisposable
 
     private readonly RenderingSystem _rendering;
     private readonly ShaderSystem _shaders;
-    private readonly string _renderTemplateModule;
+    private readonly ShaderModule _renderTemplateModule;
     private readonly ParticleBufferPool<GpuParticle2D, EmitterParams2D> _pool;
     private readonly Shader _resetArgsShader;
     private readonly Shader _initShader;
     private readonly TransientBufferPool _emitWorkPool;
     private readonly TransientBufferPool _simulateWorkPool;
 
-    private readonly ConcurrentDictionary<string, (Shader Emit, Shader Simulate)> _behaviorShaders = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<ShaderModule, (Shader Emit, Shader Simulate)> _behaviorShaders = new();
     private readonly ConcurrentDictionary<(MaterialAsset Asset, BlendState Blend), CachedMaterial> _materials = new(new MaterialKeyComparer());
     private readonly Dictionary<ParticleGroup2D, GroupTextureEntry> _groupTextures = [];
     private readonly List<ParticleGroup2D> _idleTextureGroups = [];
@@ -162,7 +162,7 @@ public sealed class GpuParticleSystem2D : AutoDisposable
         RenderingSystem rendering,
         int particleCapacity = 65536,
         int emitterSlots = 256,
-        string? renderTemplate = null)
+        ShaderModule? renderTemplate = null)
         : this(rendering, (rendering ?? throw new ArgumentNullException(nameof(rendering))).Shaders, particleCapacity, emitterSlots, renderTemplate)
     {
     }
@@ -173,18 +173,14 @@ public sealed class GpuParticleSystem2D : AutoDisposable
         ShaderSystem shaders,
         int particleCapacity = 65536,
         int emitterSlots = 256,
-        string? renderTemplate = null)
+        ShaderModule? renderTemplate = null)
     {
         ArgumentNullException.ThrowIfNull(rendering);
         ArgumentNullException.ThrowIfNull(shaders);
 
         _rendering = rendering;
         _shaders = shaders;
-        _renderTemplateModule = string.IsNullOrWhiteSpace(renderTemplate)
-            ? ParticleAssetPipeline.RenderModule2D
-            : renderTemplate.Trim();
-
-        AlcoEffectsShaders.EnsureBuiltInModulesLoaded(shaders);
+        _renderTemplateModule = renderTemplate ?? ParticleAssetPipeline.RenderModule2D;
 
         _pool = new ParticleBufferPool<GpuParticle2D, EmitterParams2D>(rendering, particleCapacity, emitterSlots);
         _pool.Reallocated += OnPoolReallocated;
@@ -869,20 +865,18 @@ public sealed class GpuParticleSystem2D : AutoDisposable
         }
     }
 
-    private (Shader Emit, Shader Simulate) GetBehaviorShaders(string? behavior)
+    private (Shader Emit, Shader Simulate) GetBehaviorShaders(ShaderModule? behavior)
     {
-        string moduleName = string.IsNullOrWhiteSpace(behavior)
-            ? ParticleAssetPipeline.DefaultBehavior2D
-            : behavior.Trim().Replace('-', '_');
+        ShaderModule module = behavior ?? ParticleAssetPipeline.DefaultBehavior2D;
 
-        if (_behaviorShaders.TryGetValue(moduleName, out (Shader Emit, Shader Simulate) cached))
+        if (_behaviorShaders.TryGetValue(module, out (Shader Emit, Shader Simulate) cached))
             return cached;
 
-        Shader emit = _shaders.Compose(ParticleAssetPipeline.EmitModule2D, moduleName, ShaderKind.Compute, $"particles2d_emit:{moduleName}");
-        Shader simulate = _shaders.Compose(ParticleAssetPipeline.SimulateModule2D, moduleName, ShaderKind.Compute, $"particles2d_sim:{moduleName}");
+        Shader emit = _shaders.Compose(ParticleAssetPipeline.EmitModule2D, module, ShaderKind.Compute, $"particles2d_emit:{module.Name}");
+        Shader simulate = _shaders.Compose(ParticleAssetPipeline.SimulateModule2D, module, ShaderKind.Compute, $"particles2d_sim:{module.Name}");
 
         var pair = (emit, simulate);
-        return _behaviorShaders.GetOrAdd(moduleName, pair);
+        return _behaviorShaders.GetOrAdd(module, pair);
     }
 
     private unsafe CachedMaterial GetOrCreateMaterial(ParticleGroup2D group)
@@ -894,11 +888,9 @@ public sealed class GpuParticleSystem2D : AutoDisposable
         if (_materials.TryGetValue(key, out CachedMaterial cached))
             return cached;
 
-        string surfaceModule = string.IsNullOrWhiteSpace(asset.Surface)
-            ? ParticleAssetPipeline.DefaultSurface
-            : asset.Surface.Trim().Replace('-', '_');
+        ShaderModule surfaceModule = asset.Surface ?? ParticleAssetPipeline.DefaultSurface;
 
-        Shader shader = _shaders.Compose(_renderTemplateModule, surfaceModule, ShaderKind.Graphics, $"particles2d:{surfaceModule}");
+        Shader shader = _shaders.Compose(_renderTemplateModule, surfaceModule, ShaderKind.Graphics, $"particles2d:{surfaceModule.Name}");
         Material material = ReferenceEquals(asset, _defaultAsset)
             ? shader.CreateMaterial($"particles2d:{asset.Name}")
             : asset.CreateMaterial(shader, $"particles2d:{asset.Name}", ParticleShaderKeys.Material + ".");

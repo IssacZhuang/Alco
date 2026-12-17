@@ -201,9 +201,7 @@ public sealed partial class World3DScene
             return;
 
         ShaderCompiler compiler = _system.Shaders.Compiler;
-        compiler.RegisterVirtualModule("World3DCloudCommon", "World3DCloudCommon.slang", ReadWorldShader("World3DCloudCommon"));
-        IReadOnlyList<ShaderTypeLayout> commonTypes = compiler.LoadModuleFromSource(
-            "World3DCloudCommon", "World3DCloudCommon.slang", ReadWorldShader("World3DCloudCommon")).GetTypes();
+        IReadOnlyList<ShaderTypeLayout> commonTypes = compiler.LoadModule(AlcoWorld3DShaders.Get("World3DCloudCommon")).GetTypes();
         GpuStore.ValidateLayout<CloudFrameGpu>(commonTypes.First(t => t.TypeName == "World3DCloudFrameGpu"));
 
         _cloudNoiseShader = LoadSceneCompute<CloudNoiseRoot>("World3DCloudNoise");

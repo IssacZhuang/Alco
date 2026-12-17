@@ -46,9 +46,7 @@ public sealed partial class World3DScene
                 return true;
 
             RenderingSystem system = _scene._system;
-            const string module = "World3DPointShadowSample";
-            IReadOnlyList<ShaderTypeLayout> layouts = system.Shaders.Compiler.LoadModuleFromSource(
-                module, module + ".slang", ReadWorldShader(module)).GetTypes();
+            IReadOnlyList<ShaderTypeLayout> layouts = system.Shaders.Compiler.LoadModule(AlcoWorld3DShaders.Get("World3DPointShadowSample")).GetTypes();
             GpuStore.ValidateLayout<World3DPointShadowFrameGpu>(layouts.First(t => t.TypeName == nameof(World3DPointShadowFrameGpu)));
             GpuStore.ValidateLayout<World3DPointShadowPageGpu>(layouts.First(t => t.TypeName == nameof(World3DPointShadowPageGpu)));
 
@@ -89,15 +87,14 @@ public sealed partial class World3DScene
 
             if (_pointShadowCullShader == null)
             {
-                const string module = "World3DPointShadowCull";
+                ShaderModule module = AlcoWorld3DShaders.Get("World3DPointShadowCull");
                 ShaderSystem shaders = _scene._system.Shaders;
-                IReadOnlyList<ShaderTypeLayout> layouts = shaders.Compiler.LoadModuleFromSource(module,
-                    module + ".slang", ReadWorldShader(module)).GetTypes();
+                IReadOnlyList<ShaderTypeLayout> layouts = shaders.Compiler.LoadModule(module).GetTypes();
                 GpuStore.ValidateLayout<PointShadowCandidateGpu>(layouts.First(t => t.TypeName == nameof(PointShadowCandidateGpu)));
                 GpuStore.ValidateLayout<PointShadowBatchGpu>(layouts.First(t => t.TypeName == nameof(PointShadowBatchGpu)));
                 Shader shader = shaders.GetShader(module, ShaderKind.Compute);
                 ValidateRoot<World3DPointShadowCullRoot>(shader.Reflection.Root
-                    ?? throw new InvalidOperationException($"{module} has no GPU root."));
+                    ?? throw new InvalidOperationException($"{module.Name} has no GPU root."));
                 _pointShadowCullShader = shader;
             }
 

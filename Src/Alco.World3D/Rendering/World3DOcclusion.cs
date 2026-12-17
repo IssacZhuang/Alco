@@ -304,9 +304,7 @@ public sealed partial class World3DScene
 
     private Shader LoadSceneCompute<T>(string name) where T : unmanaged
     {
-        ShaderSystem shaders = _system.Shaders;
-        shaders.Compiler.LoadModuleFromSource(name, name + ".slang", ReadWorldShader(name));
-        Shader shader = shaders.GetShader(name, ShaderKind.Compute);
+        Shader shader = _system.Shaders.GetShader(AlcoWorld3DShaders.Get(name), ShaderKind.Compute);
         ValidateRoot<T>(shader.Reflection.Root ?? throw new InvalidOperationException($"{name} has no GPU root."));
         return shader;
     }

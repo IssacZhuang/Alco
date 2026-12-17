@@ -16,9 +16,21 @@ public class AssetLoaderMaterialAsset : BaseAssetLoader<MaterialAsset>
     /// <param name="assetSystem">The asset system used to load referenced texture assets.</param>
     /// <param name="typeInfoResolver">Optional JSON type metadata resolver; reflection-based when null.</param>
     public AssetLoaderMaterialAsset(AssetSystem assetSystem, IJsonTypeInfoResolver? typeInfoResolver = null)
+        : this(assetSystem, shaderModules: null, typeInfoResolver)
+    {
+    }
+
+    /// <summary>Initializes a new instance of the <see cref="AssetLoaderMaterialAsset"/> class with shader module validation.</summary>
+    /// <param name="assetSystem">The asset system used to load referenced texture assets.</param>
+    /// <param name="shaderModules">Optional shader module catalog validating surface module references at load time.</param>
+    /// <param name="typeInfoResolver">Optional JSON type metadata resolver; reflection-based when null.</param>
+    public AssetLoaderMaterialAsset(
+        AssetSystem assetSystem,
+        ShaderModuleCatalog? shaderModules,
+        IJsonTypeInfoResolver? typeInfoResolver = null)
     {
         ArgumentNullException.ThrowIfNull(assetSystem);
-        _options = CreateJsonOptions(assetSystem, typeInfoResolver);
+        _options = CreateJsonOptions(assetSystem, shaderModules, typeInfoResolver);
     }
 
     /// <inheritdoc/>
@@ -35,6 +47,17 @@ public class AssetLoaderMaterialAsset : BaseAssetLoader<MaterialAsset>
     /// <param name="typeInfoResolver">Optional JSON type metadata resolver.</param>
     /// <returns>The configured read-only serializer options.</returns>
     public static JsonSerializerOptions CreateJsonOptions(AssetSystem assetSystem, IJsonTypeInfoResolver? typeInfoResolver = null)
+        => CreateJsonOptions(assetSystem, shaderModules: null, typeInfoResolver);
+
+    /// <summary>Creates the serializer options used to parse <c>.amat</c> material files.</summary>
+    /// <param name="assetSystem">The asset system used to resolve texture slots.</param>
+    /// <param name="shaderModules">Optional shader module catalog validating surface module references.</param>
+    /// <param name="typeInfoResolver">Optional JSON type metadata resolver.</param>
+    /// <returns>The configured read-only serializer options.</returns>
+    public static JsonSerializerOptions CreateJsonOptions(
+        AssetSystem assetSystem,
+        ShaderModuleCatalog? shaderModules,
+        IJsonTypeInfoResolver? typeInfoResolver = null)
     {
         ArgumentNullException.ThrowIfNull(assetSystem);
         var options = new JsonSerializerOptions(JsonSerializerDefaults.Web)
@@ -47,6 +70,7 @@ public class AssetLoaderMaterialAsset : BaseAssetLoader<MaterialAsset>
         options.Converters.Add(new JsonConverterMaterialVector3());
         options.Converters.Add(new JsonConverterMaterialVector4());
         options.Converters.Add(new JsonConverterShaderValue());
+        options.Converters.Add(new JsonConverterShaderModule(shaderModules));
         options.Converters.Add(new JsonConverterImage(assetSystem));
         options.Converters.Add(new JsonStringEnumConverter());
         options.MakeReadOnly();

@@ -159,8 +159,8 @@ public class Game : GameEngine
                 }
             };
             """;
-        _pulseMaterial = _canvas.CreateCustomSurfaceMaterialFromSource(
-            "SandboxPulseSurface", "SandboxPulseSurface.slang", PulseSurfaceSource, "SandboxPulse");
+        _pulseMaterial = _canvas.CreateCustomSurfaceMaterial(
+            ShaderModule.FromSource("SandboxPulseSurface", PulseSurfaceSource, imports: [AlcoGUIShaders.SurfaceContract]), "SandboxPulse");
         Vector4 glowColor = new(0.2f, 0.7f, 1.0f, 0.9f);
         float pulse = 0.6f;
         _pulseMaterial.SetData("Material.GlowColor", ref glowColor);

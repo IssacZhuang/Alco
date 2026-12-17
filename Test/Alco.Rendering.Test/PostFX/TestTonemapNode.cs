@@ -1,7 +1,6 @@
 using System.Numerics;
 using System.Reflection;
 using System.Runtime.InteropServices;
-using System.Text;
 using Alco.Graphics;
 using Alco.Graphics.LowLevel;
 using NUnit.Framework;
@@ -49,23 +48,11 @@ public unsafe class TestTonemapNode
         }
 
         using ShaderCompiler compiler = new(target, Utility.CreateShaderOptions());
-        compiler.LoadModuleFromSource(
-            "AlcoRendering_AutoExposure",
-            "AlcoRendering_AutoExposure.slang",
-            LoadEmbeddedShader("AlcoRendering_AutoExposure.slang"));
-        compiler.LoadModuleFromSource(
-            "AlcoRendering_Tonemap",
-            "AlcoRendering_Tonemap.slang",
-            LoadEmbeddedShader("AlcoRendering_Tonemap.slang"));
-
-        ShaderModule computeModule = compiler.LoadModuleFromSource(
-            "TonemapCompute",
-            "TonemapCompute.slang",
-            LoadEmbeddedShader("TonemapCompute.slang"));
-        ShaderModule graphicsModule = compiler.LoadModuleFromSource(
-            "TonemapGraphics",
-            "TonemapGraphics.slang",
-            LoadEmbeddedShader("TonemapGraphics.slang"));
+        Assembly assembly = typeof(RGNode_Tonemap).Assembly;
+        ShaderModule autoExposureLib = ShaderModule.FromEmbedded(assembly, "AlcoRendering_AutoExposure.slang");
+        ShaderModule tonemapLib = ShaderModule.FromEmbedded(assembly, "AlcoRendering_Tonemap.slang", imports: [autoExposureLib]);
+        LoadedShaderModule computeModule = compiler.LoadModule(ShaderModule.FromEmbedded(assembly, "TonemapCompute.slang", imports: [tonemapLib]));
+        LoadedShaderModule graphicsModule = compiler.LoadModule(ShaderModule.FromEmbedded(assembly, "TonemapGraphics.slang", imports: [tonemapLib]));
 
         for (int op = 0; op <= (int)TonemapType.Neutral; ++op)
         {
@@ -398,7 +385,7 @@ public unsafe class TestTonemapNode
     }
 
     private static void VerifyModuleLayout(
-        ShaderModule module,
+        LoadedShaderModule module,
         ShaderPipelineKind kind,
         int op,
         int dither,
@@ -912,15 +899,6 @@ public unsafe class TestTonemapNode
 
     private static Vector4 QuantizeHalf(Vector4 v) =>
         new((float)(Half)v.X, (float)(Half)v.Y, (float)(Half)v.Z, (float)(Half)v.W);
-
-    private static string LoadEmbeddedShader(string logicalName)
-    {
-        Assembly assembly = typeof(RGNode_Tonemap).Assembly;
-        using Stream stream = assembly.GetManifestResourceStream(logicalName)
-            ?? throw new FileNotFoundException($"Embedded shader '{logicalName}' not found.");
-        using StreamReader reader = new(stream, Encoding.UTF8);
-        return reader.ReadToEnd();
-    }
 
     private sealed class LambdaNode(Action<RenderGraphBuilder> setup) : IRenderGraphNode
     {

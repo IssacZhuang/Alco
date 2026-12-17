@@ -2,7 +2,6 @@ using System.Diagnostics.CodeAnalysis;
 using System.Numerics;
 using System.Reflection;
 using System.Runtime.InteropServices;
-using System.Text;
 using Alco.Graphics;
 using Alco.Graphics.LowLevel;
 using NUnit.Framework;
@@ -99,16 +98,14 @@ public unsafe class TestTextureCompressor
         }
 
         using ShaderCompiler compiler = new(target, Utility.CreateShaderOptions());
-        RegisterLib(compiler, "AlcoRendering_TextureCompression");
-        RegisterLib(compiler, "AlcoRendering_TextureCompressionLegacy");
-        RegisterLib(compiler, "AlcoRendering_TextureCompressionBc7");
+        Assembly assembly = typeof(TextureCompressor).Assembly;
+        compiler.RegisterModule(ShaderModule.FromEmbedded(assembly, "AlcoRendering_TextureCompression.slang"));
+        compiler.RegisterModule(ShaderModule.FromEmbedded(assembly, "AlcoRendering_TextureCompressionLegacy.slang"));
+        compiler.RegisterModule(ShaderModule.FromEmbedded(assembly, "AlcoRendering_TextureCompressionBc7.slang"));
 
         foreach (string moduleName in PassModules)
         {
-            ShaderModule module = compiler.LoadModuleFromSource(
-                moduleName,
-                moduleName + ".slang",
-                LoadEmbeddedShader(moduleName + ".slang"));
+            LoadedShaderModule module = compiler.LoadModule(ShaderModule.FromEmbedded(assembly, moduleName + ".slang"));
 
             for (int srgbFlag = 0; srgbFlag <= 1; ++srgbFlag)
             {
@@ -158,10 +155,8 @@ public unsafe class TestTextureCompressor
         {
             RenderingSystem rendering = host.RenderingSystem;
             TextureCompressor compressor = new(rendering);
-            Shader decodeShader = rendering.Shaders.GetShaderFromSource(
-                "TextureCompressionDecodeVerify",
-                "TextureCompressionDecodeVerify.slang",
-                DecodeVerifyShaderSource,
+            Shader decodeShader = rendering.Shaders.GetShader(
+                ShaderModule.FromSource("TextureCompressionDecodeVerify", DecodeVerifyShaderSource),
                 ShaderKind.Compute,
                 "TextureCompressionDecodeVerify");
 
@@ -627,20 +622,5 @@ public unsafe class TestTextureCompressor
             host = null;
             return false;
         }
-    }
-
-    private static void RegisterLib(ShaderCompiler compiler, string moduleName)
-    {
-        string fileName = moduleName + ".slang";
-        compiler.LoadModuleFromSource(moduleName, fileName, LoadEmbeddedShader(fileName));
-    }
-
-    private static string LoadEmbeddedShader(string logicalName)
-    {
-        Assembly assembly = typeof(TextureCompressor).Assembly;
-        using Stream stream = assembly.GetManifestResourceStream(logicalName)
-            ?? throw new FileNotFoundException($"Embedded shader '{logicalName}' not found.");
-        using StreamReader reader = new(stream, Encoding.UTF8);
-        return reader.ReadToEnd();
     }
 }

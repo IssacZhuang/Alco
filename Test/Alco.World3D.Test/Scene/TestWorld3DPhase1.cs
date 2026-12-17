@@ -18,8 +18,7 @@ public sealed class TestWorld3DPhase1
     // GBuffer, deferred lighting, tonemap, FXAA, and bloom's pyramid, blur and composite.
     private const int FullGraphWithoutDraws = 4 + 3 * RGNode_Bloom.StageCount + 1;
     private const int FullGraphWithDraws = FullGraphWithoutDraws + 2; // CullSelect and BuildArgs.
-    private const string SurfaceModule = "TestPhase1Surface";
-    private const string SurfaceSource = """
+    private static readonly ShaderModule s_surfaceModule = ShaderModule.FromSource("TestPhase1Surface", """
         #language slang 2025
         module TestPhase1Surface;
         import World3DSurface;
@@ -28,7 +27,7 @@ public sealed class TestWorld3DPhase1
         {
             public override float4 getBaseColor(SurfaceInput input) { return input.Material.BaseColor.bgra; }
         };
-        """;
+        """, imports: [AlcoWorld3DShaders.SurfaceContract]);
 
     private static readonly World3DCamera s_camera = new(default, Quaternion.Identity, MathF.PI / 2, 0.125f);
     private static readonly Vector3 s_panelMin = new(0, -0.75f, -0.75f);
@@ -278,8 +277,7 @@ public sealed class TestWorld3DPhase1
         WorldGeometryHandle backface = QueuePanel(scene, BackfaceIndices);
         AddInstance(scene, standard with { Geometry = backface, Transform = TransformAt(4, 0, 0) });
 
-        harness.System.Shaders.Compiler.LoadModuleFromSource(SurfaceModule, SurfaceModule + ".slang", SurfaceSource);
-        WorldMaterialHandle custom = RegisterMaterial(scene, new World3DMaterialDesc { BaseColor = new Vector4(1, 0, 0, 1), SurfaceModule = SurfaceModule });
+        WorldMaterialHandle custom = RegisterMaterial(scene, new World3DMaterialDesc { BaseColor = new Vector4(1, 0, 0, 1), SurfaceModule = s_surfaceModule });
         WorldGeometryHandle lodGeometry = QueuePanel(scene, PanelIndices);
         // Put the reduced LOD on a dedicated page, with its actual triangle vertices past the 4 MiB boundary.
         VertexPBR[] farVertices = new VertexPBR[GeometryPageBytes / VertexPBR.SizeInBytes + 1 + s_panelVertices.Length];

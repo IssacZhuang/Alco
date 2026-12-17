@@ -204,19 +204,11 @@ public unsafe class Game : GameEngine
         _renderContext = new RenderContext(RenderingSystem);
         _compressor = new TextureCompressor(RenderingSystem);
 
-        Shader comparisonShader = RenderingSystem.Shaders.GetShaderFromSource(
-            "TextureCompressionComparison",
-            "TextureCompressionComparison.slang",
-            ComparisonShaderSource,
-            ShaderKind.Graphics,
-            "TextureCompressionComparison");
+        Shader comparisonShader = RenderingSystem.Shaders.GetShader(
+            ShaderModule.FromSource("TextureCompressionComparison", ComparisonShaderSource), ShaderKind.Graphics);
         _comparisonMaterial = comparisonShader.CreateMaterial("comparison_panel");
-        _decodeShader = RenderingSystem.Shaders.GetShaderFromSource(
-            "SandboxTextureDecodeVerify",
-            "SandboxTextureDecodeVerify.slang",
-            DecodeVerifySource,
-            ShaderKind.Compute,
-            "SandboxTextureDecodeVerify");
+        _decodeShader = RenderingSystem.Shaders.GetShader(
+            ShaderModule.FromSource("SandboxTextureDecodeVerify", DecodeVerifySource), ShaderKind.Compute);
 
         ReloadSourceAndCompress();
     }

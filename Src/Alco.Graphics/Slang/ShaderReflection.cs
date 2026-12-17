@@ -350,7 +350,7 @@ public sealed class ShaderParameterInfo
     public required ShaderTypeLayout Type { get; init; }
 }
 
-/// <summary>Summary metadata for one entry point discovered in an uncompiled <see cref="ShaderModule"/>.</summary>
+/// <summary>Summary metadata for one entry point discovered in an uncompiled <see cref="LoadedShaderModule"/>.</summary>
 /// <param name="Name">The entry point function name.</param>
 /// <param name="Stage">The entry point shader stage.</param>
 /// <param name="HasGenericParameters">Whether the entry point declares generic specialization parameters.</param>

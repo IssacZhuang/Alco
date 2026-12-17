@@ -584,14 +584,15 @@ public sealed partial class World3DScene
         private Shader LoadCompute<T>(string name) where T : unmanaged
         {
             ShaderSystem shaders = _scene._system.Shaders;
-            IReadOnlyList<ShaderTypeLayout> types = shaders.Compiler.LoadModuleFromSource(name, name + ".slang", ReadWorldShader(name)).GetTypes();
+            ShaderModule module = AlcoWorld3DShaders.Get(name);
+            IReadOnlyList<ShaderTypeLayout> types = shaders.Compiler.LoadModule(module).GetTypes();
             if (typeof(T) == typeof(BuildArgsRoot))
             {
                 GpuStore.ValidateLayout<DrawCandidate>(RequireType(types, nameof(DrawCandidate)));
                 GpuStore.ValidateLayout<IndexedDrawArgs>(RequireType(types, nameof(IndexedDrawArgs)));
                 GpuStore.ValidateLayout<DrawRef>(RequireType(types, nameof(DrawRef)));
             }
-            Shader shader = shaders.GetShader(name, ShaderKind.Compute);
+            Shader shader = shaders.GetShader(module, ShaderKind.Compute);
             ValidateRoot<T>(shader.Reflection.Root ?? throw new InvalidOperationException($"{name} has no GPU root."));
             return shader;
         }

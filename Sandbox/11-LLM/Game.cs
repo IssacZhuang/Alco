@@ -155,8 +155,8 @@ public class Game : GameEngine
         };
         _camera.Transform.Position = new Vector3(-10f, 0f, 0f);
 
-        Shader cubeShader = RenderingSystem.Shaders.GetShaderFromSource(
-            "LlmSandboxCube", "LlmSandboxCube.slang", CubeShaderSource, ShaderKind.Graphics);
+        Shader cubeShader = RenderingSystem.Shaders.GetShader(
+            ShaderModule.FromSource("LlmSandboxCube", CubeShaderSource), ShaderKind.Graphics);
         _cubeMaterial = cubeShader.CreateMaterial("llm_cube");
         _cubeMaterial.Rasterization = RasterizationState.CullNone;
         _cubeMaterial.Blend = BlendState.Opaque;

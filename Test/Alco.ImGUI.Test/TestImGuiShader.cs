@@ -36,12 +36,11 @@ public sealed class TestImGuiShader
             return;
         }
 
-        string source = ImGUIResourceHelper.GetEmbeddedResourceString("ImGUI.slang");
         using ShaderCompiler compiler = new(target, new ShaderCompilerOptions
         {
             CacheDirectory = TestUtility.GetShaderCacheDirectory(),
         });
-        CompiledShader compiled = compiler.CompileSource("ImGUI", "ImGUI.slang", source, ShaderPipelineKind.Graphics);
+        CompiledShader compiled = compiler.Compile(ImGUIResourceHelper.ImGUIShaderModule, ShaderPipelineKind.Graphics);
 
         Assert.That(compiled.Stages, Has.Count.EqualTo(2));
         Assert.That(compiled.Reflection.FindEntryPoint("MainVS")?.Stage, Is.EqualTo(ShaderStageKind.Vertex));

@@ -29,7 +29,7 @@ public sealed partial class World3DScene
         {
             InstanceEntry? instance = _instances.GetSlot(slot);
             bool isForwardBlend = instance != null && instance.Material.Route.AlphaMode == World3DAlphaMode.Blend;
-            _forwardLayout.SetSlot(slot, isForwardBlend, instance?.Material.Route.SurfaceModule ?? "World3DPbrStandard");
+            _forwardLayout.SetSlot(slot, isForwardBlend, instance?.Material.Route.SurfaceModule ?? AlcoWorld3DShaders.PbrStandard);
 
             int count = 0;
             if (instance != null && !isForwardBlend)
@@ -62,13 +62,13 @@ public sealed partial class World3DScene
         return new DrawRoute(material.SurfaceModule, material.AlphaMode, cull);
     }
 
-    private readonly record struct MaterialRoute(string? SurfaceModule, World3DAlphaMode AlphaMode, bool DoubleSided)
+    private readonly record struct MaterialRoute(ShaderModule? SurfaceModule, World3DAlphaMode AlphaMode, bool DoubleSided)
     {
         /// <summary>Extracts only the material fields that affect pipeline routing.</summary>
         public MaterialRoute(in World3DMaterialDesc desc) : this(desc.SurfaceModule, desc.AlphaMode, desc.DoubleSided) { }
     }
 
-    private readonly record struct DrawRoute(string? SurfaceModule, World3DAlphaMode AlphaMode, CullMode Cull);
+    private readonly record struct DrawRoute(ShaderModule? SurfaceModule, World3DAlphaMode AlphaMode, CullMode Cull);
     private readonly record struct DrawKey(DrawRoute Route, GpuBuffer Page, uint PageId);
 
     [StructLayout(LayoutKind.Sequential)]

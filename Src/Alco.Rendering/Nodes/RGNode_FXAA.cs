@@ -87,6 +87,14 @@ public sealed unsafe class RGNode_FXAA : IRenderGraphNode
         public float ColorVisibilityFloor;
     }
 
+    private static readonly Assembly ShaderAssembly = typeof(RGNode_FXAA).Assembly;
+    private static readonly ShaderModule CommonModule =
+        ShaderModule.FromEmbedded(ShaderAssembly, "AlcoRendering_FXAA.slang");
+    private static readonly ShaderModule ComputeModule =
+        ShaderModule.FromEmbedded(ShaderAssembly, "FXAACompute.slang", imports: [CommonModule]);
+    private static readonly ShaderModule GraphicsModule =
+        ShaderModule.FromEmbedded(ShaderAssembly, "FXAAGraphics.slang", imports: [CommonModule]);
+
     private readonly RenderingSystem _rendering;
     private readonly RenderChain? _chain;
     private readonly Func<RenderGraphBuilder, RGTexture>? _inputProvider;
@@ -179,13 +187,8 @@ public sealed unsafe class RGNode_FXAA : IRenderGraphNode
         _outputTextureName = $"{name}_Output";
 
         ShaderSystem shaderSystem = shaders ?? rendering.Shaders;
-        shaderSystem.Compiler.RegisterVirtualModule(
-            "AlcoRendering_FXAA",
-            "AlcoRendering_FXAA.slang",
-            LoadEmbeddedShaderSource("AlcoRendering_FXAA.slang"));
-
-        Shader computeShader = LoadFxaaShader(shaderSystem, "FXAACompute", ShaderKind.Compute);
-        Shader graphicsShader = LoadFxaaShader(shaderSystem, "FXAAGraphics", ShaderKind.Graphics);
+        Shader computeShader = shaderSystem.GetShader(ComputeModule, ShaderKind.Compute);
+        Shader graphicsShader = shaderSystem.GetShader(GraphicsModule, ShaderKind.Graphics);
 
         _computeMaterial = computeShader.CreateMaterial($"{name}_Compute", (int)_quality, (int)_mode, (int)_colorSpace);
         _graphicsMaterial = graphicsShader.CreateMaterial($"{name}_Graphics", (int)_quality, (int)_mode, (int)_colorSpace);
@@ -524,16 +527,6 @@ public sealed unsafe class RGNode_FXAA : IRenderGraphNode
         currentColorSpace = _colorSpace;
     }
 
-    private static Shader LoadFxaaShader(ShaderSystem shaderSystem, string moduleName, ShaderKind kind)
-    {
-        return shaderSystem.GetShaderFromSource(
-            moduleName,
-            moduleName + ".slang",
-            LoadEmbeddedShaderSource(moduleName + ".slang"),
-            kind,
-            moduleName);
-    }
-
     private static void VerifyRootLayout<TRoot>(Material material, string rootTypeName) where TRoot : unmanaged
     {
         if ((uint)sizeof(TRoot) != material.Root.SizeBytes || !material.Reflection.MatchesStructLayout<TRoot>(rootTypeName))
@@ -541,14 +534,5 @@ public sealed unsafe class RGNode_FXAA : IRenderGraphNode
             throw new InvalidOperationException(
                 $"Shader '{material.Shader.Name}' root struct '{rootTypeName}' ({material.Root.SizeBytes}B) does not match {typeof(TRoot).Name} ({sizeof(TRoot)}B).");
         }
-    }
-
-    private static string LoadEmbeddedShaderSource(string logicalName)
-    {
-        Assembly assembly = typeof(RGNode_FXAA).Assembly;
-        using Stream stream = assembly.GetManifestResourceStream(logicalName)
-            ?? throw new FileNotFoundException($"Embedded shader '{logicalName}' was not found in {assembly.FullName}.");
-        using StreamReader reader = new(stream, Encoding.UTF8);
-        return reader.ReadToEnd();
     }
 }

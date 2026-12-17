@@ -407,8 +407,8 @@ public class CanvasBatchingTests
             255, 255, 255, 255,  255, 255, 255, 255,
         ]);
 
-        Material sharedMat = canvas.CreateCustomSurfaceMaterialFromSource(
-            "TintOverlaySurface", "TintOverlaySurface.slang", TintOverlaySurfaceSource, "TintOverlay");
+        Material sharedMat = canvas.CreateCustomSurfaceMaterial(
+            ShaderModule.FromSource("TintOverlaySurface", TintOverlaySurfaceSource, imports: [AlcoGUIShaders.SurfaceContract]), "TintOverlay");
         sharedMat.SetTexture("Material.Overlay", overlayTex);
         Vector4 initialAccent = new(1, 0, 0, 1);
         float blend = 1.0f;

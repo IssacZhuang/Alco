@@ -1,7 +1,6 @@
 using System.Numerics;
 using System.Reflection;
 using System.Runtime.InteropServices;
-using System.Text;
 using Alco.Graphics;
 using Alco.Graphics.LowLevel;
 using NUnit.Framework;
@@ -68,14 +67,13 @@ public unsafe class TestAutoExposureNode
         }
 
         using ShaderCompiler compiler = new(target, Utility.CreateShaderOptions());
-        compiler.LoadModuleFromSource(
-            "AlcoRendering_AutoExposure",
-            "AlcoRendering_AutoExposure.slang",
-            LoadEmbeddedShader("AlcoRendering_AutoExposure.slang"));
+        Assembly assembly = typeof(RGNode_AutoExposure).Assembly;
+        ShaderModule autoExposureLib = ShaderModule.FromEmbedded(assembly, "AlcoRendering_AutoExposure.slang");
+        compiler.RegisterModule(autoExposureLib);
 
-        VerifyTargetLayout<ExpectedClearRoot>(compiler, "AutoExposureClear", "AutoExposureClearRoot");
-        VerifyTargetLayout<ExpectedHistogramRoot>(compiler, "AutoExposureHistogram", "AutoExposureHistogramRoot");
-        VerifyTargetLayout<ExpectedAdaptRoot>(compiler, "AutoExposureAdapt", "AutoExposureAdaptRoot");
+        VerifyTargetLayout<ExpectedClearRoot>(compiler, ShaderModule.FromEmbedded(assembly, "AutoExposureClear.slang", imports: [autoExposureLib]), "AutoExposureClearRoot");
+        VerifyTargetLayout<ExpectedHistogramRoot>(compiler, ShaderModule.FromEmbedded(assembly, "AutoExposureHistogram.slang", imports: [autoExposureLib]), "AutoExposureHistogramRoot");
+        VerifyTargetLayout<ExpectedAdaptRoot>(compiler, ShaderModule.FromEmbedded(assembly, "AutoExposureAdapt.slang", imports: [autoExposureLib]), "AutoExposureAdaptRoot");
     }
 
     [Test]
@@ -611,21 +609,17 @@ public unsafe class TestAutoExposureNode
 
     private static void VerifyTargetLayout<TRoot>(
         ShaderCompiler compiler,
-        string moduleName,
+        ShaderModule module,
         string rootStructName)
         where TRoot : unmanaged
     {
-        CompiledShader compiled = compiler.CompileSource(
-            moduleName,
-            moduleName + ".slang",
-            LoadEmbeddedShader(moduleName + ".slang"),
-            ShaderPipelineKind.Compute);
+        CompiledShader compiled = compiler.Compile(module, ShaderPipelineKind.Compute);
 
-        Assert.That(compiled.Reflection.Root, Is.Not.Null, $"{moduleName} must reflect a [GPURoot] layout on {compiler.Target}.");
+        Assert.That(compiled.Reflection.Root, Is.Not.Null, $"{module.Name} must reflect a [GPURoot] layout on {compiler.Target}.");
         Assert.That(compiled.Reflection.Root!.SizeBytes, Is.EqualTo((uint)sizeof(TRoot)),
-            $"{moduleName} root byte size mismatch on {compiler.Target}.");
+            $"{module.Name} root byte size mismatch on {compiler.Target}.");
         Assert.That(compiled.Reflection.MatchesStructLayout<TRoot>(rootStructName), Is.True,
-            $"{moduleName} root field layout mismatch with {typeof(TRoot).Name} on {compiler.Target}.");
+            $"{module.Name} root field layout mismatch with {typeof(TRoot).Name} on {compiler.Target}.");
     }
 
     private static void ExecuteNoGpuFrame(RenderGraph graph, RenderContext context)
@@ -664,15 +658,6 @@ public unsafe class TestAutoExposureNode
             packed[o + 3] = (Half)pixels[i].W;
         }
         rendering.UploadTexture(texture, MemoryMarshal.AsBytes(packed.AsSpan()));
-    }
-
-    private static string LoadEmbeddedShader(string logicalName)
-    {
-        Assembly assembly = typeof(RGNode_AutoExposure).Assembly;
-        using Stream stream = assembly.GetManifestResourceStream(logicalName)
-            ?? throw new FileNotFoundException($"Embedded shader '{logicalName}' not found.");
-        using StreamReader reader = new(stream, Encoding.UTF8);
-        return reader.ReadToEnd();
     }
 
     private sealed class LambdaNode(Action<RenderGraphBuilder> setup) : IRenderGraphNode

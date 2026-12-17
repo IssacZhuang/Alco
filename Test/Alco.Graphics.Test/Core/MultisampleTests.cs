@@ -52,7 +52,7 @@ internal static unsafe class MultisampleTests
             new("pixelMain", ShaderStageKind.Pixel),
             new("meshMain", ShaderStageKind.Mesh),
         ];
-        CompiledShader compiled = compiler.CompileSource("regression_multisample", "regression_multisample.slang", MultisampleSource,
+        CompiledShader compiled = compiler.Compile(ShaderModule.FromSource("regression_multisample", MultisampleSource),
             mesh ? entries : entries[..^1]);
         ReadOnlySpan<ColorTargetDesc> targets = [new ColorTargetDesc { Format = Format.Rgba8Unorm }];
         ShaderStage vertex = compiled.GetGpuStage(ShaderStageKind.Vertex);

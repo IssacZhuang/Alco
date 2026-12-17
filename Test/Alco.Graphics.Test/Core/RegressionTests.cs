@@ -701,7 +701,7 @@ internal static unsafe class RegressionTests
         RunTimestamps(device, check);
         DeviceCaps caps = device.Caps;
         using ShaderCompiler compiler = new(device);
-        CompiledShader raster = compiler.CompileSource("regression_raster", "regression_raster.slang", RasterSource,
+        CompiledShader raster = compiler.Compile(ShaderModule.FromSource("regression_raster", RasterSource),
             ShaderPipelineKind.Graphics);
         RunRasterDefaults(device, raster, check);
         RunRasterFacing(device, compiler, check);
@@ -710,9 +710,9 @@ internal static unsafe class RegressionTests
         if (device.ActiveBackend == GraphicsBackend.VulkanCompact)
             RunVulkanCompactRejections(device, check);
         else RunMeshDraws(device, compiler, check);
-        CompiledShader consume = compiler.CompileSource("regression_consume", "regression_consume.slang", ConsumeSource,
+        CompiledShader consume = compiler.Compile(ShaderModule.FromSource("regression_consume", ConsumeSource),
             ShaderPipelineKind.Compute);
-        CompiledShader generate = compiler.CompileSource("regression_generate", "regression_generate.slang", GenerateSource,
+        CompiledShader generate = compiler.Compile(ShaderModule.FromSource("regression_generate", GenerateSource),
             ShaderPipelineKind.Compute);
         Console.WriteLine($"Root and texture-copy execution ({device.GetType().Name}):");
         RunRoots(device, consume, generate, check);
@@ -734,7 +734,7 @@ internal static unsafe class RegressionTests
                 addressCommands.SetValue(device, originalAddressCommands);
             }
         }
-        CompiledShader bc = compiler.CompileSource("regression_bc", "regression_bc.slang", BcSource, ShaderPipelineKind.Compute);
+        CompiledShader bc = compiler.Compile(ShaderModule.FromSource("regression_bc", BcSource), ShaderPipelineKind.Compute);
         RunBcTextures(device, bc.GetStage(ShaderStageKind.Compute).Code.ToArray(), check);
         RunTextureRequirements(device, check, "baseline");
         RunTextureUploadTiles(device, check);
@@ -757,7 +757,7 @@ internal static unsafe class RegressionTests
         }
         if (vulkan)
         {
-            CompiledShader empty = compiler.CompileSource("regression_long_entry", "regression_long_entry.slang", ComputeSource,
+            CompiledShader empty = compiler.Compile(ShaderModule.FromSource("regression_long_entry", ComputeSource),
                 ShaderPipelineKind.Compute);
             RunLongEntryPoint(device, empty.GetStage(ShaderStageKind.Compute).Code.ToArray(), check);
             RunQueueRecordings(device, check);
@@ -2072,7 +2072,7 @@ internal static unsafe class RegressionTests
         const int paddedIndirectTile = 5;
         const uint indirectStride = 32;
         using ShaderCompiler compiler = new(device);
-        CompiledShader compiled = compiler.CompileSource("regression_topology", "regression_topology.slang", TopologySource,
+        CompiledShader compiled = compiler.Compile(ShaderModule.FromSource("regression_topology", TopologySource),
         [
             new ShaderEntryRequest("vertexMain", ShaderStageKind.Vertex),
             new ShaderEntryRequest("plainVertexMain", ShaderStageKind.Vertex),
@@ -2276,7 +2276,7 @@ internal static unsafe class RegressionTests
             new("sampleMain", ShaderStageKind.Pixel),
             new("meshMain", ShaderStageKind.Mesh),
         ];
-        CompiledShader compiled = compiler.CompileSource("regression_coordinates", "regression_coordinates.slang", CoordinateSource,
+        CompiledShader compiled = compiler.Compile(ShaderModule.FromSource("regression_coordinates", CoordinateSource),
             mesh ? entries : entries[..^1]);
         ReadOnlySpan<(float Depth, float MinDepth, float MaxDepth)> probes =
         [
@@ -2483,7 +2483,7 @@ internal static unsafe class RegressionTests
 
     private static void RunRasterFacing(GPUDevice device, ShaderCompiler compiler, Action<bool, string> check)
     {
-        CompiledShader compiled = compiler.CompileSource("regression_facing", "regression_facing.slang", FacingSource,
+        CompiledShader compiled = compiler.Compile(ShaderModule.FromSource("regression_facing", FacingSource),
         [
             new ShaderEntryRequest("vertexMain", ShaderStageKind.Vertex),
             new ShaderEntryRequest("reverseVertexMain", ShaderStageKind.Vertex),
@@ -2596,7 +2596,7 @@ internal static unsafe class RegressionTests
 
     private static void RunStencilSampling(GPUDevice device, ShaderCompiler compiler, Action<bool, string> check)
     {
-        CompiledShader compiled = compiler.CompileSource("regression_stencil", "regression_stencil.slang", StencilSource,
+        CompiledShader compiled = compiler.Compile(ShaderModule.FromSource("regression_stencil", StencilSource),
             ShaderPipelineKind.Compute);
         ShaderStage compute = compiled.GetGpuStage(ShaderStageKind.Compute);
         ReadOnlySpan<Format> formats = [Format.S8Uint, Format.D24UnormS8Uint, Format.D32FloatS8Uint];
@@ -2723,7 +2723,7 @@ internal static unsafe class RegressionTests
 
     private static void RunMeshDraws(GPUDevice device, ShaderCompiler compiler, Action<bool, string> check)
     {
-        CompiledShader compiled = compiler.CompileSource("regression_mesh", "regression_mesh.slang", MeshSource,
+        CompiledShader compiled = compiler.Compile(ShaderModule.FromSource("regression_mesh", MeshSource),
         [
             new ShaderEntryRequest("meshMain", ShaderStageKind.Mesh),
             new ShaderEntryRequest("pixelMain", ShaderStageKind.Pixel),
@@ -2991,7 +2991,7 @@ internal static unsafe class RegressionTests
         const int outputBytes = outputWords * sizeof(uint);
         const uint guard = 0xa5b6c7d8;
         using ShaderCompiler compiler = new(device);
-        CompiledShader compiled = compiler.CompileSource("regression_buffer_views", "regression_buffer_views.slang", BufferViewSource,
+        CompiledShader compiled = compiler.Compile(ShaderModule.FromSource("regression_buffer_views", BufferViewSource),
             ShaderPipelineKind.Compute);
         GPUHeap[] sourceHeaps = new GPUHeap[entryCount];
         GPUHeap[] destinationHeaps = new GPUHeap[entryCount];
@@ -4032,16 +4032,16 @@ internal static unsafe class RegressionTests
         if (OperatingSystem.IsWindows())
         {
             using ShaderCompiler dxilCompiler = new(Alco.Graphics.ShaderTarget.Dxil);
-            CompiledShader dxil = dxilCompiler.CompileSource("regression_dxil_profile", "regression_dxil_profile.slang",
-                ComputeSource, ShaderPipelineKind.Compute);
+            CompiledShader dxil = dxilCompiler.Compile(ShaderModule.FromSource("regression_dxil_profile", ComputeSource),
+                ShaderPipelineKind.Compute);
             check(IsDxil(dxil.GetStage(ShaderStageKind.Compute).Code.Span), "DXIL defaults to shader model 6.6");
         }
         using (ShaderCompiler compiler = new(Alco.Graphics.ShaderTarget.Spirv))
         {
             try
             {
-                CompiledShader compiled = compiler.CompileSource("regression_spirv", "regression_spirv.slang",
-                    ComputeSource, ShaderPipelineKind.Compute);
+                CompiledShader compiled = compiler.Compile(ShaderModule.FromSource("regression_spirv", ComputeSource),
+                    ShaderPipelineKind.Compute);
                 ReadOnlySpan<byte> code = compiled.GetStage(ShaderStageKind.Compute).Code.Span;
                 check(IsSpirv15(code), "default shader compilation emits SPIR-V 1.5 or newer");
                 check(!HasSpirvUnitPointSize(code), "PointSize oracle rejects shaders without a PointSize output");
@@ -4052,12 +4052,12 @@ internal static unsafe class RegressionTests
             }
             try
             {
-                CompiledShader compiled = compiler.CompileSource("regression_task", "regression_task.slang", """
+                CompiledShader compiled = compiler.Compile(ShaderModule.FromSource("regression_task", """
                     struct Payload { uint Value; };
                     [shader("amplification")]
                     [numthreads(1,1,1)]
                     void taskMain() { Payload payload; payload.Value = 7; DispatchMesh(1,1,1,payload); }
-                    """, [new ShaderEntryRequest("taskMain", ShaderStageKind.Task)]);
+                    """), [new ShaderEntryRequest("taskMain", ShaderStageKind.Task)]);
                 CompiledShaderStage stage = compiled.GetStage("taskMain");
                 check((int)ShaderStageKind.Task == 1 << 7 && stage.Stage == ShaderStageKind.Task &&
                     IsSpirv15(stage.Code.Span), "Slang task/amplification stage 14 compiles and maps to ShaderStageKind.Task");
@@ -4098,8 +4098,8 @@ internal static unsafe class RegressionTests
                 foreach ((string name, string value, bool unit) in pointSizes)
                 {
                     string moduleName = "regression_point_size_" + name;
-                    CompiledShader compiled = optCompiler.CompileSource(moduleName, moduleName + ".slang",
-                        pointSizeSource.Replace("POINT_SIZE", value, StringComparison.Ordinal),
+                    CompiledShader compiled = optCompiler.Compile(
+                        ShaderModule.FromSource(moduleName, pointSizeSource.Replace("POINT_SIZE", value, StringComparison.Ordinal)),
                         ShaderPipelineKind.Graphics);
                     check(HasSpirvUnitPointSize(compiled.GetStage(ShaderStageKind.Vertex).Code.Span) == unit,
                         $"PointSize oracle recognizes {name} output independently of an unrelated unit store (optimization {optimization})");
@@ -4153,8 +4153,8 @@ internal static unsafe class RegressionTests
                 bool array = (variant & 4) != 0;
                 try
                 {
-                    CompiledShader compiled = metalCompiler.CompileSource("regression_vertex_id", "regression_vertex_id.slang",
-                        vertexIdSource, ShaderPipelineKind.Graphics, new ShaderCompileOptions
+                    CompiledShader compiled = metalCompiler.Compile(ShaderModule.FromSource("regression_vertex_id", vertexIdSource),
+                        ShaderPipelineKind.Graphics, new ShaderCompileOptions
                         {
                             Defines =
                             [
@@ -4181,7 +4181,7 @@ internal static unsafe class RegressionTests
             try
             {
                 using ShaderCompiler targetCompiler = new(target);
-                CompiledShader compiled = targetCompiler.CompileSource("regression_topology", "regression_topology.slang", TopologySource,
+                CompiledShader compiled = targetCompiler.Compile(ShaderModule.FromSource("regression_topology", TopologySource),
                 [
                     new ShaderEntryRequest("vertexMain", ShaderStageKind.Vertex),
                     new ShaderEntryRequest("pixelMain", ShaderStageKind.Pixel),
@@ -4195,7 +4195,7 @@ internal static unsafe class RegressionTests
                         System.Text.Encoding.UTF8.GetString(pxlCode).Contains("pixelMain(", StringComparison.Ordinal);
                 check(valid, $"topology vertex/pixel shaders compile to {target} with explicit unit SV_PointSize output");
 
-                CompiledShader facing = targetCompiler.CompileSource("regression_facing", "regression_facing.slang", FacingSource,
+                CompiledShader facing = targetCompiler.Compile(ShaderModule.FromSource("regression_facing", FacingSource),
                 [
                     new ShaderEntryRequest("vertexMain", ShaderStageKind.Vertex),
                     new ShaderEntryRequest("reverseVertexMain", ShaderStageKind.Vertex),
@@ -4218,8 +4218,7 @@ internal static unsafe class RegressionTests
                     check(facingValid, $"facing {facingEntries[entry]} compiles array varyings and front-face semantics to {target}");
                 }
 
-                CompiledShader coordinates = targetCompiler.CompileSource("regression_coordinates", "regression_coordinates.slang",
-                    CoordinateSource,
+                CompiledShader coordinates = targetCompiler.Compile(ShaderModule.FromSource("regression_coordinates", CoordinateSource),
                     [
                         new ShaderEntryRequest("vertexMain", ShaderStageKind.Vertex),
                         new ShaderEntryRequest("meshMain", ShaderStageKind.Mesh),
@@ -4255,8 +4254,9 @@ internal static unsafe class RegressionTests
                 {
                     FileResolver = (string path) => path.Replace('\\', '/').EndsWith("regression_empty.h", StringComparison.Ordinal) ? contents : null,
                 });
-                CompiledShader compiled = includeCompiler.CompileSource("regression_include", "regression_include.slang",
-                    "#include \"regression_empty.h\"\n" + ComputeSource, ShaderPipelineKind.Compute);
+                CompiledShader compiled = includeCompiler.Compile(
+                    ShaderModule.FromSource("regression_include", "#include \"regression_empty.h\"\n" + ComputeSource),
+                    ShaderPipelineKind.Compute);
                 check(IsSpirv15(compiled.GetStage(ShaderStageKind.Compute).Code.Span),
                     contents.Length == 0 ? "empty virtual include compiles" : "newline virtual include control compiles");
             }
@@ -4286,8 +4286,8 @@ internal static unsafe class RegressionTests
                     ShaderTypeLayout? root;
                     using (ShaderCompiler compiler = new(target))
                     {
-                        compiled = compiler.CompileSource("regression_view_" + name, "regression_view_" + name + ".slang",
-                            source, ShaderPipelineKind.Compute);
+                        compiled = compiler.Compile(ShaderModule.FromSource("regression_view_" + name, source),
+                            ShaderPipelineKind.Compute);
                         ReadOnlySpan<byte> code = compiled.GetStage(ShaderStageKind.Compute).Code.Span;
                         bool valid = target == Alco.Graphics.ShaderTarget.Spirv ? IsSpirv15(code) :
                             target == Alco.Graphics.ShaderTarget.Dxil ? IsDxil(code) :
@@ -4344,7 +4344,7 @@ internal static unsafe class RegressionTests
                     for (int iteration = 0; iteration < 3; ++iteration)
                     {
                         string name = $"regression_worker_{worker}_{iteration}";
-                        ShaderModule module = compiler.LoadModuleFromSource(name, name + ".slang", ConsumeSource);
+                        LoadedShaderModule module = compiler.LoadModule(ShaderModule.FromSource(name, ConsumeSource));
                         IReadOnlyList<ShaderModuleEntryPoint> entries = module.EntryPoints;
                         IReadOnlyList<string> dependencies = module.DependencyPaths;
                         bool anyGeneric = entries.Count > 0 && entries[0].HasGenericParameters;
@@ -4376,10 +4376,12 @@ internal static unsafe class RegressionTests
     private static void RunPinnedSearchPaths(Action<bool, string> check)
     {
         ShaderCompilerOptions options = new() { SearchPaths = [AppContext.BaseDirectory, Path.Combine(AppContext.BaseDirectory, "examples")] };
+        ShaderModule pinSearchWarmup = ShaderModule.FromSource("pin_search_warmup", ComputeSource);
+        ShaderModule pinSearch = ShaderModule.FromSource("pin_search", ComputeSource);
         for (int iteration = 0; iteration < 2; ++iteration)
         {
             using ShaderCompiler warmup = new(Alco.Graphics.ShaderTarget.Spirv, options);
-            warmup.LoadModuleFromSource("pin_search_warmup", "pin_search_warmup.slang", ComputeSource);
+            warmup.LoadModule(pinSearchWarmup);
         }
         GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, true, true);
         GC.WaitForPendingFinalizers();
@@ -4388,7 +4390,7 @@ internal static unsafe class RegressionTests
         for (int iteration = 0; iteration < 16; ++iteration)
         {
             using ShaderCompiler compiler = new(Alco.Graphics.ShaderTarget.Spirv, options);
-            compiler.LoadModuleFromSource("pin_search", "pin_search.slang", ComputeSource);
+            compiler.LoadModule(pinSearch);
         }
         GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, true, true);
         GC.WaitForPendingFinalizers();

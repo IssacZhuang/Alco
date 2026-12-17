@@ -83,12 +83,12 @@ public sealed class DirectParticleRenderer2D : AutoDisposable
     /// <param name="rendering">The owning rendering system.</param>
     /// <param name="particleCapacity">Fixed particle slot pool size.</param>
     /// <param name="styleCapacity">Maximum number of registered visual styles.</param>
-    /// <param name="renderTemplate">Optional custom particle pass template module name.</param>
+    /// <param name="renderTemplate">Optional custom particle pass template shader module.</param>
     public DirectParticleRenderer2D(
         RenderingSystem rendering,
         int particleCapacity = 2048,
         int styleCapacity = 64,
-        string? renderTemplate = null)
+        ShaderModule? renderTemplate = null)
         : this(rendering, (rendering ?? throw new ArgumentNullException(nameof(rendering))).Shaders, particleCapacity, styleCapacity, renderTemplate)
     {
     }
@@ -98,17 +98,15 @@ public sealed class DirectParticleRenderer2D : AutoDisposable
     /// <param name="shaders">The shader system used to compose particle surface shaders.</param>
     /// <param name="particleCapacity">Fixed particle slot pool size.</param>
     /// <param name="styleCapacity">Maximum number of registered visual styles.</param>
-    /// <param name="renderTemplate">Optional custom particle pass template module name.</param>
+    /// <param name="renderTemplate">Optional custom particle pass template shader module.</param>
     public DirectParticleRenderer2D(
         RenderingSystem rendering,
         ShaderSystem shaders,
         int particleCapacity = 2048,
         int styleCapacity = 64,
-        string? renderTemplate = null)
+        ShaderModule? renderTemplate = null)
     {
-        string templateModule = string.IsNullOrWhiteSpace(renderTemplate)
-            ? ParticleAssetPipeline.RenderModule2D
-            : renderTemplate.Trim();
+        ShaderModule templateModule = renderTemplate ?? ParticleAssetPipeline.RenderModule2D;
 
         _core = new DirectParticleRendererCore<GpuParticle2D, EmitterParams2D, GpuParticleSystem2D.ParticlePassData2D>(
             rendering,

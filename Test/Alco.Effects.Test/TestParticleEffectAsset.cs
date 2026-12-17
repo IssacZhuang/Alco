@@ -15,11 +15,18 @@ public class TestParticleEffectAsset
     public sealed class Host(GameEngineSetting setting) : GameEngine(setting)
     {
         /// <inheritdoc />
+        protected override void RegisterBuiltInShaderModules(ShaderModuleCatalog catalog)
+        {
+            base.RegisterBuiltInShaderModules(catalog);
+            catalog.RegisterBuiltIns(AlcoEffectsShaders.BuiltInModules);
+        }
+
+        /// <inheritdoc />
         public override IEnumerable<IAssetLoader> CreateDefaultAssetLoaders()
         {
             foreach (IAssetLoader loader in base.CreateDefaultAssetLoaders())
                 yield return loader;
-            yield return new AssetLoaderParticleEffect(AssetSystem);
+            yield return new AssetLoaderParticleEffect(AssetSystem, RenderingSystem.Shaders, ShaderModules);
         }
     }
 
@@ -107,9 +114,9 @@ public class TestParticleEffectAsset
             Assert.That(group.Shape.Radius, Is.EqualTo(3.0f));
             Assert.That(group.Shape.InnerRadius, Is.EqualTo(0.5f));
             Assert.That(group.Material, Is.Not.Null);
-            Assert.That(group.Material!.Surface, Is.EqualTo("TestParticleSurface"));
+            Assert.That(group.Material!.Surface?.Name, Is.EqualTo("TestParticleSurface"));
             Assert.That(group.Material.Textures.ContainsKey("noiseTexture"), Is.True);
-            Assert.That(group.Behavior, Is.EqualTo("TestBehavior2D"));
+            Assert.That(group.Behavior?.Name, Is.EqualTo("TestBehavior2D"));
             Assert.That(group.Texture, Is.Not.Null);
             Assert.That(group.Blend, Is.EqualTo(BlendState.Additive));
         });
@@ -158,9 +165,9 @@ public class TestParticleEffectAsset
         {
             Assert.That(group.Shape.Type, Is.EqualTo(ParticleShape3DType.Hemisphere));
             Assert.That(group.SimulationSpace, Is.EqualTo(ParticleSimulationSpace.Local));
-            Assert.That(group.Behavior, Is.EqualTo("TestBehavior3D"));
+            Assert.That(group.Behavior?.Name, Is.EqualTo("TestBehavior3D"));
             Assert.That(group.Material, Is.Not.Null);
-            Assert.That(group.Material!.Surface, Is.EqualTo("TestParticleSurface"));
+            Assert.That(group.Material!.Surface?.Name, Is.EqualTo("TestParticleSurface"));
         });
 
         EmitterParams3D baked = EmitterParams3D.FromAsset(group);
@@ -258,7 +265,7 @@ public class TestParticleEffectAsset
                 Assert.That(loaded.Groups, Has.Count.EqualTo(1));
                 Assert.That(loaded.Groups[0].Name, Is.EqualTo("Burst"));
                 Assert.That(loaded.Groups[0].Material, Is.Not.Null);
-                Assert.That(loaded.Groups[0].Material!.Surface, Is.EqualTo("TestParticleSurface"));
+                Assert.That(loaded.Groups[0].Material!.Surface?.Name, Is.EqualTo("TestParticleSurface"));
             });
         }
         finally

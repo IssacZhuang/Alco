@@ -13,8 +13,7 @@ namespace Alco.World3D.Test;
 [TestFixture]
 public sealed partial class TestWorld3DPhase3
 {
-    private const string CustomSurfaceModule = "TestPhase3CustomSurface";
-    private const string CustomSurfaceSource = """
+    private static readonly ShaderModule s_customSurfaceModule = ShaderModule.FromSource("TestPhase3CustomSurface", """
         #language slang 2025
         module TestPhase3CustomSurface;
         import World3DSurface;
@@ -41,7 +40,7 @@ public sealed partial class TestWorld3DPhase3
                 return float3(0.2, 4.5, 4.5);
             }
         };
-        """;
+        """, imports: [AlcoWorld3DShaders.SurfaceContract]);
 
     private static readonly Vector3 s_boxMin = new(-1f, -1f, -1f);
     private static readonly Vector3 s_boxMax = new(1f, 1f, 1f);
@@ -189,13 +188,11 @@ public sealed partial class TestWorld3DPhase3
         scene.RasterGi.IndirectDiffuseIntensity = 2.0f;
         scene.RasterGi.TemporalBlendSpeed = 20f;
 
-        harness.System.Shaders.Compiler.RegisterVirtualModule(CustomSurfaceModule, CustomSurfaceModule + ".slang", CustomSurfaceSource);
-
         Assert.That(scene.TryAttachSector(out WorldSectorHandle sector), Is.True);
         Assert.That(scene.TryRegisterGeometry(s_boxMin, s_boxMax, out WorldGeometryHandle boxGeom), Is.True);
         Assert.That(scene.TryQueueGeometryLod(boxGeom, 0, s_boxVertices, s_boxIndices), Is.True);
         Assert.That(scene.TryRegisterMaterial(new World3DMaterialDesc { BaseColor = Vector4.One, Roughness = 0.8f }, out WorldMaterialHandle whiteMat), Is.True);
-        Assert.That(scene.TryRegisterMaterial(new World3DMaterialDesc { SurfaceModule = CustomSurfaceModule }, out WorldMaterialHandle customMat), Is.True);
+        Assert.That(scene.TryRegisterMaterial(new World3DMaterialDesc { SurfaceModule = s_customSurfaceModule }, out WorldMaterialHandle customMat), Is.True);
 
         // White receiving floor.
         Assert.That(scene.TryAddInstance(new World3DInstanceDesc(sector, boxGeom, whiteMat,

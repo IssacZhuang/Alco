@@ -43,7 +43,10 @@ internal sealed unsafe class EffectsTestHost : IDisposable
         Shaders = RenderingSystem.Shaders;
 
         if (includeEffectsBuiltIns)
-            AlcoEffectsShaders.EnsureBuiltInModulesLoaded(Shaders);
+        {
+            foreach (ShaderModule module in AlcoEffectsShaders.BuiltInModules)
+                Shaders.Compiler.RegisterModule(module);
+        }
     }
 
     /// <summary>Creates compiler options resolving test shader files and any extra directories.</summary>

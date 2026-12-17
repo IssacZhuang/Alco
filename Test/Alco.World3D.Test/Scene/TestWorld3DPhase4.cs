@@ -11,8 +11,7 @@ namespace Alco.World3D.Test;
 [TestFixture]
 public sealed class TestWorld3DPhase4
 {
-    private const string CustomSurfaceModule = "TestPhase4CustomGlassSurface";
-    private const string CustomSurfaceSource = """
+    private static readonly ShaderModule s_customSurfaceModule = ShaderModule.FromSource("TestPhase4CustomGlassSurface", """
         #language slang 2025
         module TestPhase4CustomGlassSurface;
         import World3DSurface;
@@ -29,7 +28,7 @@ public sealed class TestWorld3DPhase4
                 return float3(0.35, 3.2, 2.8);
             }
         };
-        """;
+        """, imports: [AlcoWorld3DShaders.SurfaceContract]);
 
     private static readonly Vector3 s_boxMin = new(-1f, -1f, -1f);
     private static readonly Vector3 s_boxMax = new(1f, 1f, 1f);
@@ -166,8 +165,6 @@ public sealed class TestWorld3DPhase4
             Assert.That(scene.TryRemoveInstance(handle), Is.True);
 
         // 2. Back-to-front compositing + Hi-Z occlusion + custom ISurface + depth-safe glass refraction.
-        h.System.Shaders.Compiler.RegisterVirtualModule(CustomSurfaceModule, CustomSurfaceModule + ".slang", CustomSurfaceSource);
-
         Assert.That(scene.TryRegisterMaterial(new World3DMaterialDesc
         {
             BaseColor = new Vector4(0.15f, 0.15f, 0.15f, 1.0f),
@@ -193,7 +190,7 @@ public sealed class TestWorld3DPhase4
         {
             AlphaMode = World3DAlphaMode.Blend,
             DoubleSided = true,
-            SurfaceModule = CustomSurfaceModule,
+            SurfaceModule = s_customSurfaceModule,
         }, out WorldMaterialHandle customMat), Is.True);
 
         // Center background emissive wall at X = 20.

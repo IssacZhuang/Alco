@@ -32,7 +32,7 @@ public class TestParticleMaterialModule
         var mat = new MaterialAsset
         {
             Name = "dissolve",
-            Surface = "TestParticleSurface",
+            Surface = ShaderModule.FromExternal("TestParticleSurface"),
             Parameters = new Dictionary<string, ShaderValue>
             {
                 ["edgeWidth"] = 0.25f,

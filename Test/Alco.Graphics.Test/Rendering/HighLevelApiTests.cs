@@ -369,7 +369,7 @@ public sealed class HighLevelApiTests
         (GPUDevice device, RenderingSystem system) = CreateNoGpuSystem();
         try
         {
-            Shader shader = system.Shaders.GetShaderFromSource("hl_root_field", "hl_root_field.slang", GraphicsPassShaderSource);
+            Shader shader = system.Shaders.GetShader(ShaderModule.FromSource("hl_root_field", GraphicsPassShaderSource));
             Material material = shader.CreateMaterial("hl_mat");
 
             RootField<GPUTextureId> albedo = shader.Root.GetField<GPUTextureId>("Albedo");
@@ -470,8 +470,8 @@ public sealed class HighLevelApiTests
         (GPUDevice device, RenderingSystem system) = CreateNoGpuSystem();
         try
         {
-            Shader gfxShader = system.Shaders.GetShaderFromSource("hl_draw", "hl_draw.slang", GraphicsPassShaderSource);
-            Shader cmpShader = system.Shaders.GetShaderFromSource("hl_cmp", "hl_cmp.slang", ComputePassShaderSource);
+            Shader gfxShader = system.Shaders.GetShader(ShaderModule.FromSource("hl_draw", GraphicsPassShaderSource));
+            Shader cmpShader = system.Shaders.GetShader(ShaderModule.FromSource("hl_cmp", ComputePassShaderSource));
             Material gfxMat = gfxShader.CreateMaterial("hl_gfx_mat");
             gfxMat.SetTexture("Albedo", system.TextureWhite);
             gfxMat.SetSampler("Sampler", system.Samplers.LinearClamp);

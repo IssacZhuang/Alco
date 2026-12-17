@@ -147,26 +147,18 @@ public sealed partial class World3DScene
 
     private sealed class ForwardPrograms : IDisposable
     {
-        private const string StandardSurfaceModule = "World3DPbrStandard";
-        private const string BaseForwardTemplate = "World3DForward";
-        private const string TracerForwardTemplate = "World3DForwardTracer";
-
         private readonly ShaderSystem _shaders;
-        private readonly string _forwardTemplate;
-        private readonly Dictionary<string, Material> _materials = [];
+        private readonly ShaderModule _forwardTemplate;
+        private readonly Dictionary<ShaderModule, Material> _materials = [];
 
         public ForwardPrograms(RenderingSystem system, bool useRayQuery)
         {
             _shaders = system.Shaders;
-            _forwardTemplate = useRayQuery ? TracerForwardTemplate : BaseForwardTemplate;
-            ShaderCompiler compiler = _shaders.Compiler;
-            compiler.RegisterVirtualModule(BaseForwardTemplate, BaseForwardTemplate + ".slang", ReadWorldShader(BaseForwardTemplate));
-            if (useRayQuery)
-                compiler.RegisterVirtualModule(TracerForwardTemplate, TracerForwardTemplate + ".slang", ReadWorldShader(TracerForwardTemplate));
-            GetMaterial(StandardSurfaceModule);
+            _forwardTemplate = useRayQuery ? AlcoWorld3DShaders.ForwardTracerTemplate : AlcoWorld3DShaders.ForwardTemplate;
+            GetMaterial(AlcoWorld3DShaders.PbrStandard);
         }
 
-        public Material GetMaterial(string surfaceModule)
+        public Material GetMaterial(ShaderModule surfaceModule)
         {
             if (_materials.TryGetValue(surfaceModule, out Material? material))
                 return material;

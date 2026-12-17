@@ -1175,7 +1175,7 @@ public sealed partial class ParticleEffectDocument
     /// <summary>The behavior module combo: default, the built-ins and every .slang file stem.</summary>
     private void DrawBehaviorRow(PropertyTable table, ParticleGroup group, GroupUiState state)
     {
-        string currentName = group.Behavior ?? string.Empty;
+        string currentName = group.Behavior?.Name ?? string.Empty;
         string[] candidates = GetBehaviorCandidates(currentName);
         int currentIndex = currentName.Length == 0 ? 0 : Math.Max(Array.IndexOf(candidates, currentName), 0);
 
@@ -1212,9 +1212,9 @@ public sealed partial class ParticleEffectDocument
         {
             try
             {
-                AlcoEffectsShaders.EnsureBuiltInModulesLoaded(Context.RenderingSystem.Shaders);
-                _ = Context.RenderingSystem.Shaders.Compiler.LoadModule(picked);
-                group.Behavior = picked;
+                ShaderModule module = Context.ShaderModules.Resolve(picked);
+                _ = Context.RenderingSystem.Shaders.Compiler.LoadModule(module);
+                group.Behavior = module;
                 state.ReferenceError = string.Empty;
                 OnStructuralEdit();
             }
@@ -1233,13 +1233,13 @@ public sealed partial class ParticleEffectDocument
         {
             var stems = new SortedSet<string>(StringComparer.Ordinal)
             {
-                _is3D ? ParticleAssetPipeline.DefaultBehavior3D : ParticleAssetPipeline.DefaultBehavior2D,
+                (_is3D ? ParticleAssetPipeline.DefaultBehavior3D : ParticleAssetPipeline.DefaultBehavior2D).Name,
             };
-            foreach (string assetPath in Context.AssetSystem.AllAssetNames)
+            foreach (ShaderModule module in Context.ShaderModules.AllModules)
             {
-                if (assetPath.EndsWith(FileExt.ShaderSlang, StringComparison.OrdinalIgnoreCase))
+                if (module.SourceKind == ShaderModuleSourceKind.Asset)
                 {
-                    stems.Add(Path.GetFileNameWithoutExtension(assetPath));
+                    stems.Add(module.Name);
                 }
             }
             _behaviorCandidates = ["(Default)", .. stems];

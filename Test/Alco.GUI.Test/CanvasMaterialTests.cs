@@ -54,8 +54,8 @@ public class CanvasMaterialTests
         Texture stencil = host.CreateStencilTarget(128, 128);
         try
         {
-            Material mat = canvas.CreateCustomSurfaceMaterialFromSource(
-                "NoGpuTestSurface", "NoGpuTestSurface.slang", CustomSurfaceSource, "NoGpuCustom");
+            Material mat = canvas.CreateCustomSurfaceMaterial(
+                ShaderModule.FromSource("NoGpuTestSurface", CustomSurfaceSource, imports: [AlcoGUIShaders.SurfaceContract]), "NoGpuCustom");
             Vector4 red = new(1, 0, 0, 1);
             float mix = 0.5f;
             mat.SetData("Material.Accent", ref red);
@@ -186,8 +186,8 @@ public class CanvasMaterialTests
         Texture target = host.CreateColorTarget(200, 200);
         try
         {
-            Material custom = canvas.CreateCustomSurfaceMaterialFromSource(
-                "NoGpuTestSurface", "NoGpuTestSurface.slang", CustomSurfaceSource, "ControlCustom");
+            Material custom = canvas.CreateCustomSurfaceMaterial(
+                ShaderModule.FromSource("NoGpuTestSurface", CustomSurfaceSource, imports: [AlcoGUIShaders.SurfaceContract]), "ControlCustom");
 
             // Compressed 9-slice: Size=10x10 smaller than borders (16+16) -> 4 positive patches (single draw!)
             UIImage sliced = new()
@@ -325,7 +325,7 @@ public class CanvasMaterialTests
         using Canvas canvas = host.RenderingSystem.CreateCanvas(
             new TestInputTracker(), font, new Vector2(128, 128), shaders: customShaders);
 
-        Material mat = canvas.CreateCustomSurfaceMaterial("CustomResolverSurface", "ResolvedViaCustomShaderSystem");
+        Material mat = canvas.CreateCustomSurfaceMaterial(ShaderModule.FromExternal("CustomResolverSurface"), "ResolvedViaCustomShaderSystem");
         Assert.That(mat, Is.Not.Null);
         Assert.That(canvas.Shaders, Is.SameAs(customShaders));
     }
@@ -344,7 +344,7 @@ public class CanvasMaterialTests
             new TestInputTracker(), font, new Vector2(128, 128), shaders: customShaders);
 
         _ = canvas.SvgRenderer;
-        Shader cachedInCustom = customShaders.GetShader("SvgRasterize", ShaderKind.Compute);
+        Shader cachedInCustom = customShaders.GetShader(SvgRenderer.ShaderModule, ShaderKind.Compute);
         Assert.That(cachedInCustom.IsDisposed, Is.False);
     }
 }

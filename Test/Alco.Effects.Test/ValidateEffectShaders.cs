@@ -25,14 +25,14 @@ public sealed unsafe class ValidateEffectShaders
     {
         using var compiler = CreateCompiler(target);
 
-        CompiledShader reset = compiler.Compile("GpuParticleResetArgs", ShaderPipelineKind.Compute);
+        CompiledShader reset = compiler.Compile(AlcoEffectsShaders.ParticleResetArgs, ShaderPipelineKind.Compute);
         Assert.That(reset.Target, Is.EqualTo(target));
         Assert.That(reset.Stages, Has.Count.EqualTo(1));
         Assert.That(reset.Reflection.Root, Is.Not.Null);
         Assert.That(reset.Reflection.Root!.Find("drawArgs")?.SizeBytes, Is.EqualTo(8u));
         Assert.That(reset.Reflection.Root.Find("drawCount")?.SizeBytes, Is.EqualTo(4u));
 
-        foreach (string initModule in new[] { "GpuParticleInit2D", "GpuParticleInit3D" })
+        foreach (ShaderModule initModule in new[] { AlcoEffectsShaders.ParticleInit2D, AlcoEffectsShaders.ParticleInit3D })
         {
             CompiledShader init = compiler.Compile(initModule, ShaderPipelineKind.Compute);
             Assert.That(init.Stages, Has.Count.EqualTo(1));
@@ -49,19 +49,19 @@ public sealed unsafe class ValidateEffectShaders
     {
         using var compiler = CreateCompiler(target);
 
-        (string Template, string Behavior)[] cases =
+        (ShaderModule Template, ShaderModule Behavior)[] cases =
         [
-            ("GpuParticleEmit2D", "AlcoParticles_Default2D"),
-            ("GpuParticleEmit2D", "TestBehavior2D"),
-            ("GpuParticleEmit3D", "AlcoParticles_Default3D"),
-            ("GpuParticleEmit3D", "TestBehavior3D"),
-            ("GpuParticleSimulate2D", "AlcoParticles_Default2D"),
-            ("GpuParticleSimulate2D", "TestBehavior2D"),
-            ("GpuParticleSimulate3D", "AlcoParticles_Default3D"),
-            ("GpuParticleSimulate3D", "TestBehavior3D"),
+            (AlcoEffectsShaders.ParticleEmit2D, AlcoEffectsShaders.DefaultBehavior2D),
+            (AlcoEffectsShaders.ParticleEmit2D, ShaderModule.FromExternal("TestBehavior2D")),
+            (AlcoEffectsShaders.ParticleEmit3D, AlcoEffectsShaders.DefaultBehavior3D),
+            (AlcoEffectsShaders.ParticleEmit3D, ShaderModule.FromExternal("TestBehavior3D")),
+            (AlcoEffectsShaders.ParticleSimulate2D, AlcoEffectsShaders.DefaultBehavior2D),
+            (AlcoEffectsShaders.ParticleSimulate2D, ShaderModule.FromExternal("TestBehavior2D")),
+            (AlcoEffectsShaders.ParticleSimulate3D, AlcoEffectsShaders.DefaultBehavior3D),
+            (AlcoEffectsShaders.ParticleSimulate3D, ShaderModule.FromExternal("TestBehavior3D")),
         ];
 
-        foreach ((string template, string behavior) in cases)
+        foreach ((ShaderModule template, ShaderModule behavior) in cases)
         {
             CompiledShader compiled = compiler.CompileComposed(template, behavior, ShaderPipelineKind.Compute);
             Assert.That(compiled.Target, Is.EqualTo(target));
@@ -80,23 +80,23 @@ public sealed unsafe class ValidateEffectShaders
     {
         using var compiler = CreateCompiler(target);
 
-        (string Template, string Surface, string? ProbeField)[] cases =
+        (ShaderModule Template, ShaderModule Surface, string? ProbeField)[] cases =
         [
-            ("GpuParticle2D", "ParticleSurfaceDefault", null),
-            ("GpuParticle2D", "TestParticleSurface", "Material.edgeWidth"),
-            ("GpuParticle3D", "ParticleSurfaceDefault", null),
-            ("GpuParticle3D", "TestParticleSurface", "Material.noiseScale"),
-            ("GpuTrail2D", "TrailSurfaceDefault", null),
-            ("GpuTrail2D", "TrailSurfaceSmoke", "Material.smokeColor"),
-            ("GpuTrail2D", "TrailContractProbe", null),
-            ("GpuTrail2D", "TrailInheritedSurface", null),
-            ("GpuTrail3D", "TrailSurfaceDefault", null),
-            ("GpuTrail3D", "TrailSurfaceSmoke", "Material.smokeColor"),
-            ("GpuTrail3D", "TrailContractProbe", null),
-            ("GpuTrail3D", "TrailInheritedSurface", null),
+            (AlcoEffectsShaders.ParticleRender2D, AlcoEffectsShaders.ParticleSurfaceDefault, null),
+            (AlcoEffectsShaders.ParticleRender2D, ShaderModule.FromExternal("TestParticleSurface"), "Material.edgeWidth"),
+            (AlcoEffectsShaders.ParticleRender3D, AlcoEffectsShaders.ParticleSurfaceDefault, null),
+            (AlcoEffectsShaders.ParticleRender3D, ShaderModule.FromExternal("TestParticleSurface"), "Material.noiseScale"),
+            (AlcoEffectsShaders.TrailRender2D, AlcoEffectsShaders.TrailSurfaceDefault, null),
+            (AlcoEffectsShaders.TrailRender2D, AlcoEffectsShaders.TrailSurfaceSmoke, "Material.smokeColor"),
+            (AlcoEffectsShaders.TrailRender2D, ShaderModule.FromExternal("TrailContractProbe"), null),
+            (AlcoEffectsShaders.TrailRender2D, ShaderModule.FromExternal("TrailInheritedSurface"), null),
+            (AlcoEffectsShaders.TrailRender3D, AlcoEffectsShaders.TrailSurfaceDefault, null),
+            (AlcoEffectsShaders.TrailRender3D, AlcoEffectsShaders.TrailSurfaceSmoke, "Material.smokeColor"),
+            (AlcoEffectsShaders.TrailRender3D, ShaderModule.FromExternal("TrailContractProbe"), null),
+            (AlcoEffectsShaders.TrailRender3D, ShaderModule.FromExternal("TrailInheritedSurface"), null),
         ];
 
-        foreach ((string template, string surface, string? probeField) in cases)
+        foreach ((ShaderModule template, ShaderModule surface, string? probeField) in cases)
         {
             CompiledShader compiled = compiler.CompileComposed(template, surface, ShaderPipelineKind.Graphics);
             Assert.That(compiled.Target, Is.EqualTo(target));
@@ -173,7 +173,7 @@ public sealed unsafe class ValidateEffectShaders
             """;
 
         using var compiler = CreateCompiler(ShaderTarget.SpirvCompact);
-        CompiledShader probe = compiler.CompileSource("EffectsLayoutProbe", "EffectsLayoutProbe.slang", probeSource, ShaderPipelineKind.Compute);
+        CompiledShader probe = compiler.Compile(ShaderModule.FromSource("EffectsLayoutProbe", probeSource), ShaderPipelineKind.Compute);
         ShaderRootLayout root = probe.Reflection.Root!;
 
         Assert.Multiple(() =>
@@ -208,7 +208,7 @@ public sealed unsafe class ValidateEffectShaders
 
     /// <summary>Built-in embedded effects modules persist and reload cleanly via ShaderCompiler disk cache.</summary>
     [Test]
-    public void BuiltInEffectsShadersSupportDiskCachingAndCreateFileResolver()
+    public void BuiltInEffectsShadersSupportDiskCaching()
     {
         string cacheDir = Path.Combine(Path.GetTempPath(), $"AlcoEffectsShaderCache_{Guid.NewGuid():N}");
         Directory.CreateDirectory(cacheDir);
@@ -221,32 +221,30 @@ public sealed unsafe class ValidateEffectShaders
 
             using (var compiler1 = new ShaderCompiler(ShaderTarget.SpirvCompact, opts1))
             {
-                for (int i = 0; i < AlcoEffectsShaders.BuiltInModuleOrder.Count; i++)
-                {
-                    string moduleName = AlcoEffectsShaders.BuiltInModuleOrder[i];
-                    compiler1.LoadModuleFromSource(moduleName, moduleName + ".slang",
-                        AlcoEffectsShaders.LoadEmbeddedSource(moduleName + ".slang"));
-                }
-
-                CompiledShader first = compiler1.CompileComposed("GpuParticle2D", "ParticleSurfaceDefault", ShaderPipelineKind.Graphics);
+                CompiledShader first = compiler1.CompileComposed(
+                    AlcoEffectsShaders.ParticleRender2D,
+                    AlcoEffectsShaders.ParticleSurfaceDefault,
+                    ShaderPipelineKind.Graphics);
                 Assert.That(first.Stages, Has.Count.EqualTo(2));
             }
 
             Assert.That(Directory.GetFiles(Path.Combine(cacheDir, "programs"), "*.agshader"), Is.Not.Empty,
-                "Disk cache must persist compiled shaders whose dependencies were registered via LoadModuleFromSource.");
+                "Disk cache must persist compiled shaders from embedded ShaderModule instances.");
             Assert.That(Directory.GetFiles(Path.Combine(cacheDir, "modules"), "*.agmod"), Is.Not.Empty,
-                "Disk cache must persist L1 Slang module IR artifacts.");
+                "Disk cache must persist L1 module IR artifacts.");
 
             int cacheHits = 0;
             var opts2 = new ShaderCompilerOptions
             {
                 CacheDirectory = cacheDir,
-                FileResolver = AlcoEffectsShaders.CreateFileResolver(),
                 Log = msg => { if (msg.StartsWith("Shader cache hit:", StringComparison.Ordinal)) cacheHits++; },
             };
             using (var compiler2 = new ShaderCompiler(ShaderTarget.SpirvCompact, opts2))
             {
-                CompiledShader cached = compiler2.CompileComposed("GpuParticle2D", "ParticleSurfaceDefault", ShaderPipelineKind.Graphics);
+                CompiledShader cached = compiler2.CompileComposed(
+                    AlcoEffectsShaders.ParticleRender2D,
+                    AlcoEffectsShaders.ParticleSurfaceDefault,
+                    ShaderPipelineKind.Graphics);
                 Assert.That(cached.Stages, Has.Count.EqualTo(2));
             }
             Assert.That(cacheHits, Is.EqualTo(1));
@@ -266,12 +264,8 @@ public sealed unsafe class ValidateEffectShaders
         }
 
         var compiler = new ShaderCompiler(target, EffectsTestHost.CreateCompilerOptions());
-        for (int i = 0; i < AlcoEffectsShaders.BuiltInModuleOrder.Count; i++)
-        {
-            string moduleName = AlcoEffectsShaders.BuiltInModuleOrder[i];
-            compiler.LoadModuleFromSource(moduleName, moduleName + ".slang",
-                AlcoEffectsShaders.LoadEmbeddedSource(moduleName + ".slang"));
-        }
+        foreach (ShaderModule module in AlcoEffectsShaders.BuiltInModules)
+            compiler.RegisterModule(module);
         return compiler;
     }
 }

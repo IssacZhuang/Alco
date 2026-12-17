@@ -31,8 +31,8 @@ public class MaterialAsset : IJsonOnDeserialized
     [JsonIgnore]
     public string? SourceFile { get; set; }
 
-    /// <summary>Gets or sets the surface shader module name; null selects the caller's default surface.</summary>
-    public string? Surface { get; set; }
+    /// <summary>Gets or sets the surface shader module; null selects the caller's default surface.</summary>
+    public ShaderModule? Surface { get; set; }
 
     /// <summary>Gets or sets authored texture bindings keyed by shader parameter name inside the material block.</summary>
     public IReadOnlyDictionary<string, Image> Textures
@@ -169,10 +169,9 @@ public class MaterialAsset : IJsonOnDeserialized
         material.SetRawData(field.Name, bytes);
     }
 
-    /// <summary>Normalizes deserialized module names, texture slots, parameter names, and specialization keys.</summary>
+    /// <summary>Normalizes deserialized texture slots, parameter names, and specialization keys.</summary>
     void IJsonOnDeserialized.OnDeserialized()
     {
-        Surface = string.IsNullOrWhiteSpace(Surface) ? null : Surface.Trim();
         Textures = NormalizeSlots(Textures);
         Parameters = NormalizeNames(Parameters);
         Specializations = NormalizeNames(Specializations);

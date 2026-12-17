@@ -69,7 +69,7 @@ internal sealed class DirectParticleRendererCore<TParticle, TParams, TPassData> 
 
     private readonly RenderingSystem _rendering;
     private readonly ShaderSystem _shaders;
-    private readonly string _renderTemplateModule;
+    private readonly ShaderModule _renderTemplateModule;
     private readonly string _shaderTagPrefix;
     private readonly Alco.Graphics.Buffer _quadIndices;
     private readonly Alco.Graphics.Buffer _particlesBuffer;
@@ -116,7 +116,7 @@ internal sealed class DirectParticleRendererCore<TParticle, TParams, TPassData> 
     public unsafe DirectParticleRendererCore(
         RenderingSystem rendering,
         ShaderSystem shaders,
-        string renderTemplateModule,
+        ShaderModule renderTemplateModule,
         string shaderTagPrefix,
         string defaultAssetName,
         int particleCapacity,
@@ -124,6 +124,7 @@ internal sealed class DirectParticleRendererCore<TParticle, TParams, TPassData> 
     {
         ArgumentNullException.ThrowIfNull(rendering);
         ArgumentNullException.ThrowIfNull(shaders);
+        ArgumentNullException.ThrowIfNull(renderTemplateModule);
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(particleCapacity, 0);
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(styleCapacity, 0);
 
@@ -132,8 +133,6 @@ internal sealed class DirectParticleRendererCore<TParticle, TParams, TPassData> 
         _renderTemplateModule = renderTemplateModule;
         _shaderTagPrefix = shaderTagPrefix;
         _defaultAsset = new MaterialAsset { Name = defaultAssetName };
-
-        AlcoEffectsShaders.EnsureBuiltInModulesLoaded(shaders);
 
         _materialModules = new ParticleMaterialModules(_materialLock);
         _stagingPool = new TransientBufferPool(rendering);
@@ -542,11 +541,9 @@ internal sealed class DirectParticleRendererCore<TParticle, TParams, TPassData> 
             return cached;
         }
 
-        string surfaceModule = string.IsNullOrWhiteSpace(asset.Surface)
-            ? ParticleAssetPipeline.DefaultSurface
-            : asset.Surface.Trim().Replace('-', '_');
+        ShaderModule surfaceModule = asset.Surface ?? ParticleAssetPipeline.DefaultSurface;
 
-        Shader shader = _shaders.Compose(_renderTemplateModule, surfaceModule, ShaderKind.Graphics, $"{_shaderTagPrefix}:{surfaceModule}");
+        Shader shader = _shaders.Compose(_renderTemplateModule, surfaceModule, ShaderKind.Graphics, $"{_shaderTagPrefix}:{surfaceModule.Name}");
         Material material = ReferenceEquals(asset, _defaultAsset)
             ? shader.CreateMaterial($"{_shaderTagPrefix}:{asset.Name}")
             : asset.CreateMaterial(shader, $"{_shaderTagPrefix}:{asset.Name}", ParticleShaderKeys.Material + ".");

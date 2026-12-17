@@ -159,19 +159,19 @@ public sealed class ValidateShader
             Assert.Ignore($"The bundled shader compiler cannot emit {target} on this host.");
 
         using ShaderCompiler compiler = new(target, World3DTestHost.CreateShaderOptions(searchPaths: []));
-        MotionVectorUtility.RegisterShaderModule(compiler);
-        RegisterAllWorld3DModules(compiler);
+        AlcoWorld3DShaders.RegisterAll(compiler);
 
         string customSurfacePath = Path.Combine(TestContext.CurrentContext.TestDirectory,
             "Assets", "Shaders", "Materials", "ParameterizedSurface.slang");
         Assert.That(File.Exists(customSurfacePath), Is.True, $"Missing test surface shader '{customSurfacePath}'.");
-        compiler.RegisterVirtualModule("ParameterizedSurface", "ParameterizedSurface.slang", File.ReadAllText(customSurfacePath));
+        ShaderModule parameterizedSurface = ShaderModule.FromSource("ParameterizedSurface", File.ReadAllText(customSurfacePath), "ParameterizedSurface.slang");
+        compiler.RegisterModule(parameterizedSurface);
 
         ValidateSharedStructReflection(compiler);
 
         foreach (string library in s_libraryModules)
         {
-            ShaderModule module = compiler.LoadModule(library);
+            LoadedShaderModule module = compiler.LoadModule(AlcoWorld3DShaders.Get(library));
             Assert.That(module, Is.Not.Null, library);
         }
 
@@ -189,7 +189,7 @@ public sealed class ValidateShader
         void ValidateKernel(string kernel, uint rootBytes, string? collectWork = null)
         {
             ShaderCompileOptions? options = collectWork == null ? null : new() { SpecializationArgs = [collectWork] };
-            CompiledShader compiled = compiler.Compile(kernel, ShaderPipelineKind.Compute, options);
+            CompiledShader compiled = compiler.Compile(AlcoWorld3DShaders.Get(kernel), ShaderPipelineKind.Compute, options);
             ShaderRootLayout root = compiled.Reflection.Root
                 ?? throw new AssertionException($"Kernel '{kernel}' ({target}) did not reflect a [GPURoot].");
             Assert.That(root.SizeBytes, Is.EqualTo(rootBytes), $"{kernel} ({target}) root size");
@@ -293,40 +293,40 @@ public sealed class ValidateShader
             }
         }
 
-        ReadOnlySpan<string> surfaces = ["World3DPbrStandard", "ParameterizedSurface"];
+        ShaderModule[] surfaces = [AlcoWorld3DShaders.PbrStandard, parameterizedSurface];
         ReadOnlySpan<string> alphaSpecs = ["false", "true"];
-        (string Template, uint RootBytes)[] rasterTemplates =
+        (ShaderModule Template, uint RootBytes)[] rasterTemplates =
         [
-            ("World3DGBuffer", 64u),
-            ("World3DShadowDepth", 40u),
-            ("World3DRsm", 80u),
+            (AlcoWorld3DShaders.GBufferTemplate, 64u),
+            (AlcoWorld3DShaders.ShadowDepthTemplate, 40u),
+            (AlcoWorld3DShaders.RsmTemplate, 80u),
         ];
 
-        foreach (string surface in surfaces)
+        foreach (ShaderModule surface in surfaces)
         {
-            foreach ((string template, uint rootBytes) in rasterTemplates)
+            foreach ((ShaderModule template, uint rootBytes) in rasterTemplates)
             {
                 foreach (string alphaTest in alphaSpecs)
                 {
                     CompiledShader compiled = compiler.CompileComposed(template, surface, ShaderPipelineKind.Graphics,
                         new ShaderCompileOptions { SpecializationArgs = [alphaTest] });
                     ShaderRootLayout root = compiled.Reflection.Root
-                        ?? throw new AssertionException($"{template}+{surface} ({target}) missing [GPURoot].");
-                    Assert.That(root.SizeBytes, Is.EqualTo(rootBytes), $"{template}+{surface} ({target}, alphaTest={alphaTest})");
+                        ?? throw new AssertionException($"{template.Name}+{surface.Name} ({target}) missing [GPURoot].");
+                    Assert.That(root.SizeBytes, Is.EqualTo(rootBytes), $"{template.Name}+{surface.Name} ({target}, alphaTest={alphaTest})");
                 }
             }
 
-            CompiledShader voxelize = compiler.CompileComposed("World3DVoxelVoxelize", surface, ShaderPipelineKind.Compute);
-            Assert.That(voxelize.Reflection.Root?.SizeBytes, Is.EqualTo(136u), $"World3DVoxelVoxelize+{surface} ({target})");
+            CompiledShader voxelize = compiler.CompileComposed(AlcoWorld3DShaders.VoxelVoxelizeTemplate, surface, ShaderPipelineKind.Compute);
+            Assert.That(voxelize.Reflection.Root?.SizeBytes, Is.EqualTo(136u), $"World3DVoxelVoxelize+{surface.Name} ({target})");
 
-            CompiledShader forward = compiler.CompileComposed("World3DForward", surface, ShaderPipelineKind.Graphics);
-            Assert.That(forward.Reflection.Root?.SizeBytes, Is.EqualTo(128u), $"World3DForward+{surface} ({target})");
+            CompiledShader forward = compiler.CompileComposed(AlcoWorld3DShaders.ForwardTemplate, surface, ShaderPipelineKind.Graphics);
+            Assert.That(forward.Reflection.Root?.SizeBytes, Is.EqualTo(128u), $"World3DForward+{surface.Name} ({target})");
             if (target is ShaderTarget.Spirv or ShaderTarget.SpirvCompact)
             {
                 Assert.That(HasSpirvCapability(forward.GetStage(ShaderStageKind.Vertex).Code.Span, SpirvCapabilityRayQueryKhr),
-                    Is.False, $"World3DForward+{surface} VS ({target}) must not emit OpCapability RayQueryKHR.");
+                    Is.False, $"World3DForward+{surface.Name} VS ({target}) must not emit OpCapability RayQueryKHR.");
                 Assert.That(HasSpirvCapability(forward.GetStage(ShaderStageKind.Pixel).Code.Span, SpirvCapabilityRayQueryKhr),
-                    Is.False, $"World3DForward+{surface} PS ({target}) must not emit OpCapability RayQueryKHR.");
+                    Is.False, $"World3DForward+{surface.Name} PS ({target}) must not emit OpCapability RayQueryKHR.");
             }
         }
 
@@ -335,17 +335,18 @@ public sealed class ValidateShader
 
         foreach (string tracerLib in s_tracerLibraryModules)
         {
-            ShaderModule module = compiler.LoadModule(tracerLib);
+            LoadedShaderModule module = compiler.LoadModule(AlcoWorld3DShaders.Get(tracerLib));
             Assert.That(module, Is.Not.Null, tracerLib);
         }
 
         foreach ((string kernel, uint rootBytes) in s_tracerComputeKernels)
         {
+            ShaderModule kernelModule = AlcoWorld3DShaders.Get(kernel);
             if (kernel == "World3DTracerGiBvhFallback")
             {
                 foreach (string collectWork in new[] { "false", "true" })
                 {
-                    CompiledShader variant = compiler.Compile(kernel, ShaderPipelineKind.Compute,
+                    CompiledShader variant = compiler.Compile(kernelModule, ShaderPipelineKind.Compute,
                         new ShaderCompileOptions { SpecializationArgs = [collectWork] });
                     ShaderRootLayout variantRoot = variant.Reflection.Root
                         ?? throw new AssertionException($"Tracer kernel '{kernel}' ({target}, collectWork={collectWork}) did not reflect a [GPURoot].");
@@ -361,7 +362,7 @@ public sealed class ValidateShader
                 continue;
             }
 
-            CompiledShader compiled = compiler.Compile(kernel, ShaderPipelineKind.Compute);
+            CompiledShader compiled = compiler.Compile(kernelModule, ShaderPipelineKind.Compute);
             ShaderRootLayout root = compiled.Reflection.Root
                 ?? throw new AssertionException($"Tracer kernel '{kernel}' ({target}) did not reflect a [GPURoot].");
             Assert.That(root.SizeBytes, Is.EqualTo(rootBytes), $"{kernel} ({target}) root size");
@@ -374,14 +375,14 @@ public sealed class ValidateShader
             }
         }
 
-        foreach (string surface in surfaces)
+        foreach (ShaderModule surface in surfaces)
         {
-            CompiledShader forwardTracer = compiler.CompileComposed("World3DForwardTracer", surface, ShaderPipelineKind.Graphics);
-            Assert.That(forwardTracer.Reflection.Root?.SizeBytes, Is.EqualTo(128u), $"World3DForwardTracer+{surface} ({target})");
+            CompiledShader forwardTracer = compiler.CompileComposed(AlcoWorld3DShaders.ForwardTracerTemplate, surface, ShaderPipelineKind.Graphics);
+            Assert.That(forwardTracer.Reflection.Root?.SizeBytes, Is.EqualTo(128u), $"World3DForwardTracer+{surface.Name} ({target})");
             if (target == ShaderTarget.Spirv)
             {
                 Assert.That(HasSpirvCapability(forwardTracer.GetStage(ShaderStageKind.Pixel).Code.Span, SpirvCapabilityRayQueryKhr),
-                    Is.True, $"World3DForwardTracer+{surface} PS ({target}) must emit OpCapability RayQueryKHR.");
+                    Is.True, $"World3DForwardTracer+{surface.Name} PS ({target}) must emit OpCapability RayQueryKHR.");
             }
         }
     }
@@ -447,23 +448,9 @@ public sealed class ValidateShader
         return false;
     }
 
-    private static void RegisterAllWorld3DModules(ShaderCompiler compiler)
-    {
-        Assembly assembly = typeof(World3DScene).Assembly;
-        foreach (string resource in assembly.GetManifestResourceNames())
-        {
-            if (!resource.EndsWith(".slang", StringComparison.OrdinalIgnoreCase))
-                continue;
-            string moduleName = resource[..^".slang".Length];
-            using Stream stream = assembly.GetManifestResourceStream(resource)!;
-            using StreamReader reader = new(stream);
-            compiler.RegisterVirtualModule(moduleName, resource, reader.ReadToEnd());
-        }
-    }
-
     private static void ValidateSharedStructReflection(ShaderCompiler compiler)
     {
-        IReadOnlyList<ShaderTypeLayout> sceneTypes = compiler.LoadModule("World3DSceneData").GetTypes();
+        IReadOnlyList<ShaderTypeLayout> sceneTypes = compiler.LoadModule(AlcoWorld3DShaders.SceneData).GetTypes();
         AssertStruct(sceneTypes, "World3DInstanceSpatialGpu", 112u, "ObjectToCell", rowMajor: true);
         AssertStruct(sceneTypes, "World3DView", 192u, "CameraVP", rowMajor: true);
         AssertStruct(sceneTypes, "World3DCullViewGpu", 128u, "ViewProj", rowMajor: true);
@@ -475,10 +462,10 @@ public sealed class ValidateShader
         AssertStruct(sceneTypes, "World3DGeometryLodGpu", 64u);
         AssertStruct(sceneTypes, "World3DVertexGpu", 48u);
 
-        IReadOnlyList<ShaderTypeLayout> shadowTypes = compiler.LoadModule("World3DShadowSample").GetTypes();
+        IReadOnlyList<ShaderTypeLayout> shadowTypes = compiler.LoadModule(AlcoWorld3DShaders.Get("World3DShadowSample")).GetTypes();
         AssertStruct(shadowTypes, "World3DShadowFrameGpu", 672u);
 
-        IReadOnlyList<ShaderTypeLayout> clusterTypes = compiler.LoadModule("World3DLightClusterCommon").GetTypes();
+        IReadOnlyList<ShaderTypeLayout> clusterTypes = compiler.LoadModule(AlcoWorld3DShaders.Get("World3DLightClusterCommon")).GetTypes();
         AssertStruct(clusterTypes, "World3DLightClusterGridGpu", 24u);
         AssertStruct(clusterTypes, "World3DLightClusterFrameGpu", 48u);
         AssertStruct(clusterTypes, "World3DLocalLightingFrameGpu", 72u);
@@ -486,24 +473,24 @@ public sealed class ValidateShader
         AssertStruct(clusterTypes, "World3DClusterLightGpu", 48u);
         AssertStruct(clusterTypes, "World3DLightClusterCountersGpu", 16u);
 
-        IReadOnlyList<ShaderTypeLayout> pointShadowTypes = compiler.LoadModule("World3DPointShadowSample").GetTypes();
+        IReadOnlyList<ShaderTypeLayout> pointShadowTypes = compiler.LoadModule(AlcoWorld3DShaders.Get("World3DPointShadowSample")).GetTypes();
         AssertStruct(pointShadowTypes, "World3DPointShadowFrameGpu", 24u);
         AssertStruct(pointShadowTypes, "World3DPointShadowPageGpu", 48u);
 
-        IReadOnlyList<ShaderTypeLayout> pointShadowCullTypes = compiler.LoadModule("World3DPointShadowCull").GetTypes();
+        IReadOnlyList<ShaderTypeLayout> pointShadowCullTypes = compiler.LoadModule(AlcoWorld3DShaders.Get("World3DPointShadowCull")).GetTypes();
         AssertStruct(pointShadowCullTypes, "PointShadowCandidateGpu", 8u);
         AssertStruct(pointShadowCullTypes, "PointShadowBatchGpu", 16u);
 
-        IReadOnlyList<ShaderTypeLayout> giTypes = compiler.LoadModule("World3DGiCommon").GetTypes();
+        IReadOnlyList<ShaderTypeLayout> giTypes = compiler.LoadModule(AlcoWorld3DShaders.Get("World3DGiCommon")).GetTypes();
         AssertStruct(giTypes, "World3DSharedGiFrameGpu", 64u);
 
-        IReadOnlyList<ShaderTypeLayout> radCacheTypes = compiler.LoadModule("World3DTracerRadianceCache").GetTypes();
+        IReadOnlyList<ShaderTypeLayout> radCacheTypes = compiler.LoadModule(AlcoWorld3DShaders.Get("World3DTracerRadianceCache")).GetTypes();
         AssertStruct(radCacheTypes, "World3DTracerGiFrameGpu", 112u);
         AssertStruct(radCacheTypes, "World3DTracerRadCacheProbeGpu", 32u);
         AssertStruct(radCacheTypes, "World3DTracerGiReservoirGpu", 32u);
         AssertStruct(radCacheTypes, "World3DTracerRadianceCacheCountersGpu", 32u);
 
-        IReadOnlyList<ShaderTypeLayout> voxelTypes = compiler.LoadModule("World3DVoxelCommon").GetTypes();
+        IReadOnlyList<ShaderTypeLayout> voxelTypes = compiler.LoadModule(AlcoWorld3DShaders.Get("World3DVoxelCommon")).GetTypes();
         AssertStruct(voxelTypes, "World3DVoxelCascadeGpu", 32u);
         AssertStruct(voxelTypes, "World3DVoxelEvictBoxGpu", 32u);
         AssertStruct(voxelTypes, "World3DVoxelCandidateGpu", 16u);
@@ -511,7 +498,7 @@ public sealed class ValidateShader
         AssertStruct(voxelTypes, "World3DVoxelCountersGpu", 40u);
         AssertStruct(voxelTypes, "World3DVoxelFrameGpu", 496u);
 
-        IReadOnlyList<ShaderTypeLayout> cloudTypes = compiler.LoadModule("World3DCloudCommon").GetTypes();
+        IReadOnlyList<ShaderTypeLayout> cloudTypes = compiler.LoadModule(AlcoWorld3DShaders.Get("World3DCloudCommon")).GetTypes();
         AssertStruct(cloudTypes, "World3DCloudFrameGpu", 176u);
     }
 

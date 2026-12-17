@@ -151,7 +151,7 @@ internal static class MaterialTests
             system = new RenderingSystem(device, 16 * 1024 * 1024, shaderOptions: shaderOptions);
             using (ShaderCompiler compiler = new(device, shaderOptions))
             {
-                ShaderModule materialModule = compiler.LoadModuleFromSource("material", "material.slang", MaterialShaderSource);
+                LoadedShaderModule materialModule = compiler.LoadModule(ShaderModule.FromSource("material", MaterialShaderSource));
                 shader = new Shader(system, materialModule, name: "material_test");
             }
 
@@ -393,12 +393,11 @@ internal static class MaterialTests
         {
             using (ShaderCompiler compiler = new(device, new ShaderCompilerOptions { CacheDirectory = TestFramework.TestUtility.GetShaderCacheDirectory() }))
             {
-                ShaderModule rasterModule = compiler.LoadModuleFromSource(module, module + ".slang", ScopedShaderSource);
+                LoadedShaderModule rasterModule = compiler.LoadModule(ShaderModule.FromSource(module, ScopedShaderSource));
                 graphics = new Shader(system, rasterModule, ShaderKind.Graphics);
-                ShaderModule directModule = compiler.LoadModuleFromSource(module + "_write", module + "_write.slang", ScopedWriteSource);
+                LoadedShaderModule directModule = compiler.LoadModule(ShaderModule.FromSource(module + "_write", ScopedWriteSource));
                 direct = new Shader(system, directModule);
-                ShaderModule indirectModule = compiler.LoadModuleFromSource(module + "_indirect", module + "_indirect.slang",
-                    ScopedWriteIndirectSource);
+                LoadedShaderModule indirectModule = compiler.LoadModule(ShaderModule.FromSource(module + "_indirect", ScopedWriteIndirectSource));
                 indirect = new Shader(system, indirectModule);
                 if (device.ActiveBackend != GraphicsBackend.VulkanCompact)
                     mesh = new Shader(system, rasterModule, ShaderKind.Mesh);
@@ -2040,7 +2039,7 @@ internal static class MaterialTests
                 CacheDirectory = TestFramework.TestUtility.GetShaderCacheDirectory(),
             }))
             {
-                shader = new Shader(system, compiler, "material", name: "recorded_buffers");
+                shader = new Shader(system, compiler, ShaderModule.FromExternal("material"), name: "recorded_buffers");
             }
             Material material = shader.CreateMaterial("buffer_rebinding");
             Matrix4x4 identity = Matrix4x4.Identity;
@@ -2589,7 +2588,7 @@ internal static class MaterialTests
     private static unsafe (uint TextureSlot, WeakReference Buffer, GPURange BufferRange) CreateRetainedMaterial(RenderingSystem system,
         ShaderCompiler compiler)
     {
-        Shader shader = new(system, compiler, "material", name: "gc_test");
+        Shader shader = new(system, compiler, ShaderModule.FromExternal("material"), name: "gc_test");
         Material material = shader.CreateMaterial("gc_retention");
         Texture retained = system.CreateTexture(new TextureDesc
         {
@@ -2820,7 +2819,7 @@ internal static class MaterialTests
             }
             """;
 
-        Shader shader = system.Shaders.GetShaderFromSource(module, module + ".slang", source);
+        Shader shader = system.Shaders.GetShader(ShaderModule.FromSource(module, source));
         ShaderVariant first = shader.CreateMaterial("first_expression", "SmallShape", "1|2", "4").Variant;
         ShaderVariant second = shader.CreateMaterial("second_expression", "SmallShape", "1", "2|4").Variant;
         check(first != second && !first.Compiled.GetStage(ShaderStageKind.Vertex).Code.Span.SequenceEqual(
@@ -3028,9 +3027,12 @@ internal static class MaterialTests
             PathExists = path => ResolveVirtual(path) != null,
         });
 
-        Shader computeComposed = shaders.Compose("mat_test_cs_template", "mat_test_surface");
-        Shader computeComposedSame = shaders.Compose("mat_test_cs_template", "mat_test_surface");
-        Shader graphicsComposed = shaders.Compose("mat_test_gfx_template", "mat_test_surface");
+        ShaderModule csTemplate = ShaderModule.FromExternal("mat_test_cs_template");
+        ShaderModule gfxTemplate = ShaderModule.FromExternal("mat_test_gfx_template");
+        ShaderModule surfaceMod = ShaderModule.FromExternal("mat_test_surface");
+        Shader computeComposed = shaders.Compose(csTemplate, surfaceMod);
+        Shader computeComposedSame = shaders.Compose(csTemplate, surfaceMod);
+        Shader graphicsComposed = shaders.Compose(gfxTemplate, surfaceMod);
         check(ReferenceEquals(computeComposed, computeComposedSame), "ShaderSystem interns composed shaders by (template, surface, kind)");
         check(computeComposed.Kind == ShaderKind.Compute && graphicsComposed.Kind == ShaderKind.Graphics,
             "ShaderSystem.Compose infers Compute and Graphics shader kinds automatically");
@@ -3218,10 +3220,10 @@ internal static class MaterialTests
             system = new RenderingSystem(device, 8 * 1024 * 1024);
             using (ShaderCompiler compiler = new(device, shaderOptions))
             {
-                ShaderModule module = compiler.LoadModuleFromSource("auto_pso_mat", "auto_pso_mat.slang", MaterialShaderSource);
+                LoadedShaderModule module = compiler.LoadModule(ShaderModule.FromSource("auto_pso_mat", MaterialShaderSource));
                 shader = new Shader(system, module, name: "auto_pso_mat");
             }
-            specializedShader = system.Shaders.GetShaderFromSource("auto_pso_spec", "auto_pso_spec.slang", specializedSource);
+            specializedShader = system.Shaders.GetShader(ShaderModule.FromSource("auto_pso_spec", specializedSource));
 
             target = system.CreateTexture(new TextureDesc
             {
@@ -3494,7 +3496,7 @@ internal static class MaterialTests
             List<Task> shutdownTasks = new(8);
             try
             {
-                Shader systemOwnedShader = shutdownSystem.Shaders.GetShaderFromSource("shutdown_warm_sys", "shutdown_warm_sys.slang", specializedSource);
+                Shader systemOwnedShader = shutdownSystem.Shaders.GetShader(ShaderModule.FromSource("shutdown_warm_sys", specializedSource));
                 for (int index = 0; index < 4; ++index)
                 {
                     PipelineState state = new() { WriteMask = (byte)(index + 1) };
@@ -3514,8 +3516,7 @@ internal static class MaterialTests
             {
                 try
                 {
-                    ShaderModule specModule = standaloneCompiler.LoadModuleFromSource("shutdown_warm_standalone",
-                        "shutdown_warm_standalone.slang", specializedSource);
+                    LoadedShaderModule specModule = standaloneCompiler.LoadModule(ShaderModule.FromSource("shutdown_warm_standalone", specializedSource));
                     standaloneShader = new Shader(standaloneSystem, specModule, name: "shutdown_warm_standalone");
                     for (int index = 0; index < 4; ++index)
                     {

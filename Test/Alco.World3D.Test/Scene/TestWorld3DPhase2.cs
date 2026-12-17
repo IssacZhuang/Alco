@@ -11,8 +11,7 @@ namespace Alco.World3D.Test;
 [TestFixture]
 public sealed class TestWorld3DPhase2
 {
-    private const string MaskSurfaceModule = "TestPhase2MaskSurface";
-    private const string MaskSurfaceSource = """
+    private static readonly ShaderModule s_maskSurfaceModule = ShaderModule.FromSource("TestPhase2MaskSurface", """
         #language slang 2025
         module TestPhase2MaskSurface;
         import World3DSurface;
@@ -25,7 +24,7 @@ public sealed class TestWorld3DPhase2
                 return float4(input.Material.BaseColor.rgb, alpha);
             }
         };
-        """;
+        """, imports: [AlcoWorld3DShaders.SurfaceContract]);
 
     private static readonly Vector3 s_quadMin = new(0, -1f, -1f);
     private static readonly Vector3 s_quadMax = new(0, 1f, 1f);
@@ -299,7 +298,6 @@ public sealed class TestWorld3DPhase2
         Assert.That(maxShadowDiff, Is.GreaterThan(80), "Shadowed ground must brighten dramatically when CastsShadow=false.");
 
         // Replace caster with a half-masked custom ISurface quad above ground (UV.x < 0.5 opaque, >= 0.5 discarded).
-        harness.System.Shaders.Compiler.RegisterVirtualModule(MaskSurfaceModule, MaskSurfaceModule + ".slang", MaskSurfaceSource);
         Assert.That(scene.TryRemoveInstance(caster), Is.True);
         Assert.That(scene.TryRegisterGeometry(s_quadMin, s_quadMax, out WorldGeometryHandle panelGeom), Is.True);
         // Horizontal panel oriented facing +Z at Z=4 with UV spanning X in [-1, 1] -> [0, 1].
@@ -318,7 +316,7 @@ public sealed class TestWorld3DPhase2
             AlphaMode = World3DAlphaMode.Mask,
             AlphaCutoff = 0.5f,
             DoubleSided = true,
-            SurfaceModule = MaskSurfaceModule,
+            SurfaceModule = s_maskSurfaceModule,
         }, out WorldMaterialHandle maskMat), Is.True);
         // Place high enough out of direct camera view (+Z=12, sun directly down + slightly -Y so left side x<0 casts shadow at x<0, right side x>=0 stays lit).
         scene.Lighting = scene.Lighting with { DirectionToSun = Vector3.Normalize(new Vector3(0f, -0.05f, 1f)) };

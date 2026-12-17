@@ -85,7 +85,7 @@ internal static unsafe class SharedSamplerTests
             {
                 CacheDirectory = TestFramework.TestUtility.GetShaderCacheDirectory(),
             });
-            CompiledShader compiled = compiler.CompileSource(ModuleName, ModuleName + ".slang", ShaderSource, ShaderPipelineKind.Graphics);
+            CompiledShader compiled = compiler.Compile(ShaderModule.FromSource(ModuleName, ShaderSource), ShaderPipelineKind.Graphics);
             ReadOnlySpan<string> entryPoints = ["vertexMain", "pixelMain"];
             for (int index = 0; index < entryPoints.Length; ++index)
             {
@@ -126,7 +126,7 @@ internal static unsafe class SharedSamplerTests
             context = new RenderContext(system, 256);
             using (ShaderCompiler compiler = new(device, shaderOptions))
             {
-                ShaderModule module = compiler.LoadModuleFromSource(ModuleName, ModuleName + ".slang", ShaderSource);
+                LoadedShaderModule module = compiler.LoadModule(ShaderModule.FromSource(ModuleName, ShaderSource));
                 shader = new Shader(system, module);
             }
             RootLayout root = shader.Root;

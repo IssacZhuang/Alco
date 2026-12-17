@@ -53,7 +53,8 @@ public class TestEngineShaderSystem
             Shader shader;
             using (GameEngine engine = new(setting))
             {
-                shader = engine.RenderingSystem.Shaders.GetShader("EngineResolvedCompute");
+                ShaderModule module = engine.ShaderModules.Resolve("EngineResolvedCompute");
+                shader = engine.RenderingSystem.Shaders.GetShader(module);
                 Assert.That(shader.Kind, Is.EqualTo(ShaderKind.Compute));
                 Assert.That(shader.IsDisposed, Is.False);
                 Assert.That(Directory.GetFiles(Path.Combine(cacheDir, "programs"), "*.agshader"), Is.Not.Empty);

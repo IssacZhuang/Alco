@@ -133,7 +133,7 @@ public sealed unsafe class MultiDrawTests
     }
 
     private static CompiledShader Compile(ShaderCompiler compiler) =>
-        compiler.CompileSource(ModuleName, ModuleName + ".slang", Source, ShaderPipelineKind.Graphics);
+        compiler.Compile(ShaderModule.FromSource(ModuleName, Source), ShaderPipelineKind.Graphics);
 
     private static void RunReadback(GPUDevice device)
     {
@@ -143,7 +143,7 @@ public sealed unsafe class MultiDrawTests
         const int height = 8;
         using ShaderCompiler compiler = new(device, new ShaderCompilerOptions { CacheDirectory = TestFramework.TestUtility.GetShaderCacheDirectory() });
         CompiledShader shader = Compile(compiler);
-        CompiledShader rewriteShader = compiler.CompileSource("rewrite_draw_args", "rewrite_draw_args.slang", RewriteSource, ShaderPipelineKind.Compute);
+        CompiledShader rewriteShader = compiler.Compile(ShaderModule.FromSource("rewrite_draw_args", RewriteSource), ShaderPipelineKind.Compute);
         GPUPipeline? pipeline = null;
         GPUPipeline? rewritePipeline = null;
         GPUTextureHeap colorHeap = default;

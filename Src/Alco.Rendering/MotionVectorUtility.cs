@@ -8,11 +8,7 @@ public static class MotionVectorUtility
     /// <summary>The render-size format for unjittered previous-minus-current UV displacement, with +X right and +Y down.</summary>
     public const Format TargetFormat = Format.Rg16Float;
 
-    /// <summary>Registers the shared <c>AlcoRendering_MotionVectors</c> Slang projection functions.</summary>
-    public static void RegisterShaderModule(ShaderCompiler compiler)
-    {
-        const string module = "AlcoRendering_MotionVectors";
-        const string path = module + ".slang";
-        compiler.RegisterVirtualModule(module, path, AlcoMesh3DShaders.LoadEmbeddedSource(path));
-    }
+    /// <summary>Shared embedded shader module providing motion-vector projection utilities.</summary>
+    public static readonly ShaderModule ShaderModule =
+        ShaderModule.FromEmbedded(typeof(MotionVectorUtility).Assembly, "AlcoRendering_MotionVectors.slang");
 }

@@ -18,16 +18,26 @@ public class AssetLoaderParticleEffect : BaseAssetLoader<ParticleEffect>
 
     /// <summary>Creates the loader without eager shader-module validation.</summary>
     public AssetLoaderParticleEffect(AssetSystem assetSystem, IJsonTypeInfoResolver? typeInfoResolver = null)
-        : this(assetSystem, null, typeInfoResolver)
+        : this(assetSystem, shaderSystem: null, shaderModules: null, typeInfoResolver)
     {
     }
 
     /// <summary>Creates the loader with serializer options from <see cref="CreateJsonOptions"/> and optional behavior validation.</summary>
     public AssetLoaderParticleEffect(AssetSystem assetSystem, ShaderSystem? shaderSystem, IJsonTypeInfoResolver? typeInfoResolver = null)
+        : this(assetSystem, shaderSystem, shaderModules: null, typeInfoResolver)
+    {
+    }
+
+    /// <summary>Creates the loader with shader module catalog resolution and optional behavior validation.</summary>
+    public AssetLoaderParticleEffect(
+        AssetSystem assetSystem,
+        ShaderSystem? shaderSystem,
+        ShaderModuleCatalog? shaderModules,
+        IJsonTypeInfoResolver? typeInfoResolver = null)
     {
         ArgumentNullException.ThrowIfNull(assetSystem);
         _shaderSystem = shaderSystem;
-        _options = CreateJsonOptions(assetSystem, typeInfoResolver);
+        _options = CreateJsonOptions(assetSystem, shaderModules, typeInfoResolver);
     }
 
     /// <inheritdoc />
@@ -44,6 +54,16 @@ public class AssetLoaderParticleEffect : BaseAssetLoader<ParticleEffect>
     /// disallowed unmapped members, and polymorphic dispatch over <see cref="ParticleEffect"/>.
     /// </summary>
     public static JsonSerializerOptions CreateJsonOptions(AssetSystem assetSystem, IJsonTypeInfoResolver? typeInfoResolver = null)
+        => CreateJsonOptions(assetSystem, shaderModules: null, typeInfoResolver);
+
+    /// <summary>
+    /// Creates the serializer options particle effect files parse with: camelCase, comments and trailing commas,
+    /// disallowed unmapped members, shader module resolution, and polymorphic dispatch over <see cref="ParticleEffect"/>.
+    /// </summary>
+    public static JsonSerializerOptions CreateJsonOptions(
+        AssetSystem assetSystem,
+        ShaderModuleCatalog? shaderModules,
+        IJsonTypeInfoResolver? typeInfoResolver = null)
     {
         ArgumentNullException.ThrowIfNull(assetSystem);
         var options = new JsonSerializerOptions(JsonSerializerDefaults.Web)
@@ -58,6 +78,7 @@ public class AssetLoaderParticleEffect : BaseAssetLoader<ParticleEffect>
         options.Converters.Add(new JsonConverterParticleVector2());
         options.Converters.Add(new JsonConverterParticleRange());
         options.Converters.Add(new JsonConverterParticleColor());
+        options.Converters.Add(new JsonConverterShaderModule(shaderModules));
         options.Converters.Add(new JsonConverterImage(assetSystem));
         options.Converters.Add(new JsonConverterMaterialAsset(assetSystem));
         options.Converters.Add(new JsonConverterBlendState());
@@ -125,17 +146,18 @@ public class AssetLoaderParticleEffect : BaseAssetLoader<ParticleEffect>
 
         foreach (ParticleGroup group in groups)
         {
-            if (string.IsNullOrEmpty(group.Behavior))
+            if (group.Behavior == null)
                 continue;
             try
             {
-                AlcoEffectsShaders.EnsureBuiltInModulesLoaded(shaders);
+                shaders.Compiler.RegisterModule(AlcoEffectsShaders.ParticleCore2D);
+                shaders.Compiler.RegisterModule(AlcoEffectsShaders.ParticleCore3D);
                 shaders.Compiler.LoadModule(group.Behavior);
             }
             catch (Exception exception)
             {
                 throw new InvalidDataException(
-                    $"Particle effect asset '{filename}' references unknown behavior module '{group.Behavior}': {exception.Message}",
+                    $"Particle effect asset '{filename}' references unknown behavior module '{group.Behavior.Name}': {exception.Message}",
                     exception);
             }
         }

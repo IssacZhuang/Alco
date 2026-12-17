@@ -19,11 +19,10 @@ public sealed partial class World3DScene
             _sharedGi = new SharedGiController(scene);
             ShaderSystem shaders = scene._system.Shaders;
 
-            const string lightingModule = "World3DDeferredLighting";
-            _deferredLightingShader = shaders.GetShaderFromSource(lightingModule, lightingModule + ".slang",
-                ReadWorldShader(lightingModule), ShaderKind.Compute);
+            ShaderModule lightingModule = AlcoWorld3DShaders.Get("World3DDeferredLighting");
+            _deferredLightingShader = shaders.GetShader(lightingModule, ShaderKind.Compute);
             ValidateRoot<DeferredLightingRoot>(_deferredLightingShader.Reflection.Root
-                ?? throw new InvalidOperationException($"{lightingModule} did not reflect a root layout."));
+                ?? throw new InvalidOperationException($"{lightingModule.Name} did not reflect a root layout."));
         }
 
         public bool RequiresHiZ => Ssr.Enabled || (RasterGi.Enabled && (RasterGi.SsrtgiEnabled || RasterGi.BentConesEnabled));

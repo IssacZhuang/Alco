@@ -194,7 +194,7 @@ public sealed class GraphicsCoreTests
             {
                 using ShaderCompiler compiler = new(ShaderTarget.Spirv, options);
                 GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, true, true);
-                CompiledShader compiled = compiler.CompileSource("test_preprocessor", "test_preprocessor.slang", """
+                CompiledShader compiled = compiler.Compile(ShaderModule.FromSource("test_preprocessor", """
                     #if TEST_NUMBER != 37 || TEST_ALIAS != 37
                     #error Session macro names or values were not preserved
                     #endif
@@ -205,7 +205,7 @@ public sealed class GraphicsCoreTests
                     [shader("compute")]
                     [numthreads(1,1,1)]
                     void computeMain() {}
-                    """, ShaderPipelineKind.Compute);
+                    """), ShaderPipelineKind.Compute);
                 check(IsSpirv(compiled.GetStage(ShaderStageKind.Compute).Code.Span),
                     "compiler macro names, values, expansion and UTF-8 includes survive session creation and compacting GC");
             }
@@ -216,23 +216,23 @@ public sealed class GraphicsCoreTests
             try
             {
                 using ShaderCompiler isolatedBase = new(ShaderTarget.Spirv);
-                isolatedBase.CompileSource("test_per_call_macros", "test_per_call_macros.slang", """
+                isolatedBase.Compile(ShaderModule.FromSource("test_per_call_macros", """
                     #if PER_CALL_MACRO != 19
                     #error Per-call macro was not applied
                     #endif
                     [shader("compute")]
                     [numthreads(1,1,1)]
                     void computeMain() {}
-                    """, ShaderPipelineKind.Compute, new ShaderCompileOptions { Defines = [("PER_CALL_MACRO", "19")] });
+                    """), ShaderPipelineKind.Compute, new ShaderCompileOptions { Defines = [("PER_CALL_MACRO", "19")] });
 
-                CompiledShader clean = isolatedBase.CompileSource("test_preprocessor_scope", "test_preprocessor_scope.slang", """
+                CompiledShader clean = isolatedBase.Compile(ShaderModule.FromSource("test_preprocessor_scope", """
                     #if defined(TEST_NUMBER) || defined(TEST_ALIAS) || defined(TEST_INCLUDE) || defined(PER_CALL_MACRO)
                     #error Preprocessor macros leaked from another session
                     #endif
                     [shader("compute")]
                     [numthreads(1,1,1)]
                     void computeMain() {}
-                    """, ShaderPipelineKind.Compute);
+                    """), ShaderPipelineKind.Compute);
                 check(IsSpirv(clean.GetStage(ShaderStageKind.Compute).Code.Span),
                     "preprocessor macros do not leak across compilers or pooled per-define sessions");
             }
@@ -241,10 +241,12 @@ public sealed class GraphicsCoreTests
                 check(false, $"Slang preprocessor macro isolation regression: {exception.Message}");
             }
             const string pinProbeSource = "[shader(\"compute\")] [numthreads(1,1,1)] void computeMain() {}";
+            ShaderModule pinWarmup = ShaderModule.FromSource("pin_warmup", pinProbeSource);
+            ShaderModule pinProbe = ShaderModule.FromSource("pin_probe", pinProbeSource);
             for (int iteration = 0; iteration < 2; ++iteration)
             {
                 using ShaderCompiler warmup = new(ShaderTarget.Spirv, options);
-                warmup.LoadModuleFromSource("pin_warmup", "pin_warmup.slang", pinProbeSource);
+                warmup.LoadModule(pinWarmup);
             }
             GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, true, true);
             GC.WaitForPendingFinalizers();
@@ -253,7 +255,7 @@ public sealed class GraphicsCoreTests
             for (int iteration = 0; iteration < 16; ++iteration)
             {
                 using ShaderCompiler compiler = new(ShaderTarget.Spirv, options);
-                compiler.LoadModuleFromSource("pin_probe", "pin_probe.slang", pinProbeSource);
+                compiler.LoadModule(pinProbe);
             }
             GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, true, true);
             GC.WaitForPendingFinalizers();

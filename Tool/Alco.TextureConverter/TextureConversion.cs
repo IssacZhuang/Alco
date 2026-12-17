@@ -11,7 +11,7 @@ namespace Alco.TextureConverter;
 
 internal static unsafe class TextureConversion
 {
-    private const string DecodeVerifySource = """
+    private static readonly ShaderModule DecodeVerifyModule = ShaderModule.FromSource("TextureConverterDecodeVerify", """
         #language slang 2025
         module TextureConverterDecodeVerify;
 
@@ -38,7 +38,7 @@ internal static unsafe class TextureConversion
             uint pixel = thread.y * root.Extent.x + thread.x;
             gpu_store<float4>(root.Output, pixel, source.Load(int3(thread.xy, 0)));
         }
-        """;
+        """);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct VerifyRoot
@@ -86,12 +86,7 @@ internal static unsafe class TextureConversion
         TextureCompressor compressor = new(renderingSystem);
         compressor.WarmUp(targetFormat, convertLinearToSrgb: false);
         Shader? verifyShader = options.Verify
-            ? renderingSystem.Shaders.GetShaderFromSource(
-                "TextureConverterDecodeVerify",
-                "TextureConverterDecodeVerify.slang",
-                DecodeVerifySource,
-                ShaderKind.Compute,
-                "TextureConverterDecodeVerify")
+            ? renderingSystem.Shaders.GetShader(DecodeVerifyModule, ShaderKind.Compute)
             : null;
 
         Dictionary<string, bool?> metaCache = new(StringComparer.OrdinalIgnoreCase);

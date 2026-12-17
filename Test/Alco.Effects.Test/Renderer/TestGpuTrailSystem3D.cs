@@ -108,7 +108,7 @@ public sealed class TestGpuTrailSystem3D
         var effect = new TrailEffect3D
         {
             ExpectedPoints = 32,
-            Material = new MaterialAsset { Surface = surfaceName },
+            Material = new MaterialAsset { Surface = ShaderModule.FromExternal(surfaceName) },
         };
         Assert.That(system.TryCreateInstance(effect, Vector3.Zero, out TrailEffectInstance3D trail), Is.True);
         using (trail)

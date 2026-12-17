@@ -269,22 +269,16 @@ public sealed partial class World3DScene
                 return;
 
             ShaderSystem shaders = _scene._system.Shaders;
-            ShaderCompiler compiler = shaders.Compiler;
-            const string cacheModule = "World3DTracerRadianceCache";
-            string cacheSource = ReadWorldShader(cacheModule);
-            compiler.RegisterVirtualModule(cacheModule, cacheModule + ".slang", cacheSource);
-            IReadOnlyList<ShaderTypeLayout> cacheTypes = compiler.LoadModuleFromSource(
-                cacheModule, cacheModule + ".slang", cacheSource).GetTypes();
+            ShaderModule cacheModule = AlcoWorld3DShaders.Get("World3DTracerRadianceCache");
+            IReadOnlyList<ShaderTypeLayout> cacheTypes = shaders.Compiler.LoadModule(cacheModule).GetTypes();
             GpuStore.ValidateLayout<TracerGiFrameGpu>(cacheTypes.First(t => t.TypeName == "World3DTracerGiFrameGpu"));
             GpuStore.ValidateLayout<World3DTracerRadianceCacheCounters>(
                 cacheTypes.First(t => t.TypeName == "World3DTracerRadianceCacheCountersGpu"));
 
-            _radCacheShader = _scene.LoadSceneCompute<TracerRadianceCacheRoot>(cacheModule);
+            _radCacheShader = _scene.LoadSceneCompute<TracerRadianceCacheRoot>(cacheModule.Name);
             _radCacheUpdateShader = _scene.LoadSceneCompute<TracerRadCacheUpdateRoot>("World3DTracerRadCacheUpdate");
             _restirShader = _scene.LoadSceneCompute<TracerGiRestirRoot>("World3DTracerGiRestir");
-            const string fallbackModule = "World3DTracerGiBvhFallback";
-            Shader fallbackShader = shaders.GetShaderFromSource(
-                fallbackModule, fallbackModule + ".slang", ReadWorldShader(fallbackModule), ShaderKind.Compute);
+            Shader fallbackShader = shaders.GetShader(AlcoWorld3DShaders.Get("World3DTracerGiBvhFallback"), ShaderKind.Compute);
             _bvhFallbackMaterial = SharedGiController.CreateCollectWorkMaterial<TracerGiBvhFallbackRoot>(
                 fallbackShader, collectWork: false);
             _giShadersLoaded = true;

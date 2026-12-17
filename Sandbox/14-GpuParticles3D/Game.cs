@@ -180,8 +180,8 @@ public unsafe class Game : GameEngine
             DepthStencilState = DepthStencilState.Read,
         };
 
-        Shader propsShader = RenderingSystem.Shaders.GetShaderFromSource(
-            "SandboxPropsCube3D", "SandboxPropsCube3D.slang", PropsShaderSource, ShaderKind.Graphics);
+        Shader propsShader = RenderingSystem.Shaders.GetShader(
+            ShaderModule.FromSource("SandboxPropsCube3D", PropsShaderSource), ShaderKind.Graphics);
         _propsMaterial = propsShader.CreateMaterial("SandboxProps");
         _propsMaterial.Blend = BlendState.Opaque;
         _propsMaterial.Rasterization = RasterizationState.CullNone;
@@ -275,12 +275,19 @@ public unsafe class Game : GameEngine
         }
     }
 
+    /// <inheritdoc />
+    protected override void RegisterBuiltInShaderModules(ShaderModuleCatalog catalog)
+    {
+        base.RegisterBuiltInShaderModules(catalog);
+        catalog.RegisterBuiltIns(AlcoEffectsShaders.BuiltInModules);
+    }
+
     /// <summary>Registers the particle effect asset loader (<c>.afx</c>) on top of the defaults.</summary>
     public override IEnumerable<IAssetLoader> CreateDefaultAssetLoaders()
     {
         foreach (IAssetLoader loader in base.CreateDefaultAssetLoaders())
             yield return loader;
-        yield return new AssetLoaderParticleEffect(AssetSystem, RenderingSystem.Shaders);
+        yield return new AssetLoaderParticleEffect(AssetSystem, RenderingSystem.Shaders, ShaderModules);
     }
 
     private InstanceEntry Spawn(string effectName, Vector3 position, int seed)

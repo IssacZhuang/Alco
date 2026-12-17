@@ -85,7 +85,7 @@ public sealed class TestSmokeTrailNoise
             * Matrix4x4.CreateOrthographicLeftHanded(8f, 1f, 0.1f, 10f);
         var material = new MaterialAsset
         {
-            Surface = "TrailSurfaceSmoke",
+            Surface = AlcoEffectsShaders.TrailSurfaceSmoke,
             Parameters = new Dictionary<string, ShaderValue>
             {
                 ["smokeColor"] = Vector4.One,
@@ -113,7 +113,7 @@ public sealed class TestSmokeTrailNoise
     public void SharedMaterialPreservesPremultipliedColorGradient(string surfaceName)
     {
         using var capture = new GpuCapture();
-        var material = new MaterialAsset { Surface = surfaceName };
+        var material = new MaterialAsset { Surface = ShaderModule.FromExternal(surfaceName) };
         var snapshot = new Snapshot(new Vector3(-0.5f, 0f, 0.1f), new Vector3(0.5f, 0f, 0.1f),
             Age: 0.25f, Color0: new Vector4(0.8f, 0.2f, 0.1f, 0.4f), Color1: new Vector4(0f, 0.6f, 0.9f, 0.8f));
         foreach (bool is3D in new[] { false, true })
@@ -134,7 +134,7 @@ public sealed class TestSmokeTrailNoise
     {
         const int width = 512, height = 512;
         using var capture = new GpuCapture();
-        var material = new MaterialAsset { Surface = "TrailContractProbe" };
+        var material = new MaterialAsset { Surface = ShaderModule.FromExternal("TrailContractProbe") };
         var snapshot = new Snapshot(new Vector3(0f, 0f, 0.125f), new Vector3(0.5f, 0f, 0.125f),
             HalfWidth: 0.1f, UserData: new Vector4(0.125f, 0.25f, 0f, 0f));
         byte[] pixels2D = capture.Capture(material, false, 0.37f, snapshot, width, height);

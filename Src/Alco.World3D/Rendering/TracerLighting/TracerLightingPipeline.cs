@@ -23,15 +23,10 @@ public sealed partial class World3DScene
             _sharedGi = new SharedGiController(scene);
 
             ShaderSystem shaders = scene._system.Shaders;
-            ShaderCompiler compiler = shaders.Compiler;
-            compiler.RegisterVirtualModule("World3DTracerCommon", "World3DTracerCommon.slang", ReadWorldShader("World3DTracerCommon"));
-            compiler.RegisterVirtualModule("World3DNormalCone", "World3DNormalCone.slang", ReadWorldShader("World3DNormalCone"));
-
-            const string lightingModule = "World3DDeferredLighting";
-            _deferredLightingShader = shaders.GetShaderFromSource(lightingModule, lightingModule + ".slang",
-                ReadWorldShader(lightingModule), ShaderKind.Compute);
+            ShaderModule lightingModule = AlcoWorld3DShaders.Get("World3DDeferredLighting");
+            _deferredLightingShader = shaders.GetShader(lightingModule, ShaderKind.Compute);
             ValidateRoot<DeferredLightingRoot>(_deferredLightingShader.Reflection.Root
-                ?? throw new InvalidOperationException($"{lightingModule} did not reflect a root layout."));
+                ?? throw new InvalidOperationException($"{lightingModule.Name} did not reflect a root layout."));
         }
 
         public bool RequiresHiZ => _scene.Tracer.Gi.Enabled && (_scene.Tracer.Gi.SsrtgiEnabled || _scene.Tracer.Gi.BentConesEnabled);

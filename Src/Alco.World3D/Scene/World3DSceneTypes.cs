@@ -1,4 +1,5 @@
 using System.Numerics;
+using Alco.Graphics;
 
 namespace Alco.World3D;
 
@@ -100,8 +101,8 @@ public readonly record struct World3DMaterialDesc
     public float Transmission { get; init; }
     /// <summary>Index of refraction in [1, 3] for dielectrics and transmissive glass; default 0 resolves to 1.5.</summary>
     public float Ior { get; init; }
-    /// <summary>The Slang module exporting an ISurface implementation, or null for the standard PBR surface.</summary>
-    public string? SurfaceModule { get; init; }
+    /// <summary>The shader module exporting an ISurface implementation, or null for the standard PBR surface.</summary>
+    public ShaderModule? SurfaceModule { get; init; }
 }
 
 /// <summary>Describes an instance's resources, placement, and sector ownership.</summary>

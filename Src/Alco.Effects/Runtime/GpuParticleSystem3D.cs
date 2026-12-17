@@ -114,14 +114,14 @@ public sealed class GpuParticleSystem3D : AutoDisposable
 
     private readonly RenderingSystem _rendering;
     private readonly ShaderSystem _shaders;
-    private readonly string _renderTemplateModule;
+    private readonly ShaderModule _renderTemplateModule;
     private readonly ParticleBufferPool<GpuParticle3D, EmitterParams3D> _pool;
     private readonly Shader _resetArgsShader;
     private readonly Shader _initShader;
     private readonly TransientBufferPool _emitWorkPool;
     private readonly TransientBufferPool _simulateWorkPool;
 
-    private readonly ConcurrentDictionary<string, (Shader Emit, Shader Simulate)> _behaviorShaders = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<ShaderModule, (Shader Emit, Shader Simulate)> _behaviorShaders = new();
     private readonly ConcurrentDictionary<(MaterialAsset Asset, BlendState Blend), CachedMaterial> _materials = new(new MaterialKeyComparer());
     private readonly Dictionary<ParticleGroup3D, GroupTextureEntry> _groupTextures = [];
     private readonly List<ParticleGroup3D> _idleTextureGroups = [];
@@ -167,7 +167,7 @@ public sealed class GpuParticleSystem3D : AutoDisposable
         RenderingSystem rendering,
         int particleCapacity = 65536,
         int emitterSlots = 256,
-        string? renderTemplate = null)
+        ShaderModule? renderTemplate = null)
         : this(rendering, (rendering ?? throw new ArgumentNullException(nameof(rendering))).Shaders, particleCapacity, emitterSlots, renderTemplate)
     {
     }
@@ -178,18 +178,14 @@ public sealed class GpuParticleSystem3D : AutoDisposable
         ShaderSystem shaders,
         int particleCapacity = 65536,
         int emitterSlots = 256,
-        string? renderTemplate = null)
+        ShaderModule? renderTemplate = null)
     {
         ArgumentNullException.ThrowIfNull(rendering);
         ArgumentNullException.ThrowIfNull(shaders);
 
         _rendering = rendering;
         _shaders = shaders;
-        _renderTemplateModule = string.IsNullOrWhiteSpace(renderTemplate)
-            ? ParticleAssetPipeline.RenderModule3D
-            : renderTemplate.Trim();
-
-        AlcoEffectsShaders.EnsureBuiltInModulesLoaded(shaders);
+        _renderTemplateModule = renderTemplate ?? ParticleAssetPipeline.RenderModule3D;
 
         _pool = new ParticleBufferPool<GpuParticle3D, EmitterParams3D>(rendering, particleCapacity, emitterSlots);
         _pool.Reallocated += OnPoolReallocated;
@@ -933,20 +929,18 @@ public sealed class GpuParticleSystem3D : AutoDisposable
         }
     }
 
-    private (Shader Emit, Shader Simulate) GetBehaviorShaders(string? behavior)
+    private (Shader Emit, Shader Simulate) GetBehaviorShaders(ShaderModule? behavior)
     {
-        string moduleName = string.IsNullOrWhiteSpace(behavior)
-            ? ParticleAssetPipeline.DefaultBehavior3D
-            : behavior.Trim().Replace('-', '_');
+        ShaderModule module = behavior ?? ParticleAssetPipeline.DefaultBehavior3D;
 
-        if (_behaviorShaders.TryGetValue(moduleName, out (Shader Emit, Shader Simulate) cached))
+        if (_behaviorShaders.TryGetValue(module, out (Shader Emit, Shader Simulate) cached))
             return cached;
 
-        Shader emit = _shaders.Compose(ParticleAssetPipeline.EmitModule3D, moduleName, ShaderKind.Compute, $"particles3d_emit:{moduleName}");
-        Shader simulate = _shaders.Compose(ParticleAssetPipeline.SimulateModule3D, moduleName, ShaderKind.Compute, $"particles3d_sim:{moduleName}");
+        Shader emit = _shaders.Compose(ParticleAssetPipeline.EmitModule3D, module, ShaderKind.Compute, $"particles3d_emit:{module.Name}");
+        Shader simulate = _shaders.Compose(ParticleAssetPipeline.SimulateModule3D, module, ShaderKind.Compute, $"particles3d_sim:{module.Name}");
 
         var pair = (emit, simulate);
-        return _behaviorShaders.GetOrAdd(moduleName, pair);
+        return _behaviorShaders.GetOrAdd(module, pair);
     }
 
     private unsafe CachedMaterial GetOrCreateMaterial(ParticleGroup3D group)
@@ -958,11 +952,9 @@ public sealed class GpuParticleSystem3D : AutoDisposable
         if (_materials.TryGetValue(key, out CachedMaterial cached))
             return cached;
 
-        string surfaceModule = string.IsNullOrWhiteSpace(asset.Surface)
-            ? ParticleAssetPipeline.DefaultSurface
-            : asset.Surface.Trim().Replace('-', '_');
+        ShaderModule surfaceModule = asset.Surface ?? ParticleAssetPipeline.DefaultSurface;
 
-        Shader shader = _shaders.Compose(_renderTemplateModule, surfaceModule, ShaderKind.Graphics, $"particles3d:{surfaceModule}");
+        Shader shader = _shaders.Compose(_renderTemplateModule, surfaceModule, ShaderKind.Graphics, $"particles3d:{surfaceModule.Name}");
         Material material = ReferenceEquals(asset, _defaultAsset)
             ? shader.CreateMaterial($"particles3d:{asset.Name}")
             : asset.CreateMaterial(shader, $"particles3d:{asset.Name}", ParticleShaderKeys.Material + ".");

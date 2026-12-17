@@ -924,24 +924,24 @@ public sealed class Shader : RenderingResource
     private ShaderVariant? _defaultVariant;
     private bool _released;
 
-    /// <summary>Creates a shader handle for a module, automatically inferring Graphics, Compute, or Mesh when <paramref name="kind"/> is null.</summary>
+    /// <summary>Creates a shader handle for a <see cref="ShaderModule"/>, automatically inferring Graphics, Compute, or Mesh when <paramref name="kind"/> is null.</summary>
     /// <param name="system">The rendering system that owns the device.</param>
     /// <param name="compiler">The shader compiler resolving the module; must stay alive while new specializations are compiled.</param>
-    /// <param name="module">The module name in the compiler's search paths.</param>
+    /// <param name="module">The shader module descriptor.</param>
     /// <param name="kind">Optional explicit pipeline kind; null infers automatically from the module's entry points.</param>
     /// <param name="name">The shader name; defaults to the module name.</param>
-    public Shader(RenderingSystem system, ShaderCompiler compiler, string module, ShaderKind? kind = null, string name = "") : base(system)
+    public Shader(RenderingSystem system, ShaderCompiler compiler, ShaderModule module, ShaderKind? kind = null, string name = "") : base(system)
     {
         try
         {
             ArgumentNullException.ThrowIfNull(compiler);
-            ArgumentException.ThrowIfNullOrEmpty(module);
+            ArgumentNullException.ThrowIfNull(module);
 
             CachedModuleMetadata meta = compiler.GetOrInspectModuleMetadata(module);
-            ShaderKind resolvedKind = kind ?? FromPipelineKind(ShaderModule.InferPipelineKind(module, compiler.Target, meta.EntryPoints));
+            ShaderKind resolvedKind = kind ?? FromPipelineKind(LoadedShaderModule.InferPipelineKind(module.Name, compiler.Target, meta.EntryPoints));
             ShaderPipelineKind pipelineKind = ToPipelineKind(resolvedKind);
 
-            Name = name.Length != 0 ? name : module;
+            Name = name.Length != 0 ? name : module.Name;
             Kind = resolvedKind;
             ValueSpecializationParameters = CollectValueSpecializationParameters(meta.EntryPoints, resolvedKind);
             _compileVariant = specs => compiler.Compile(module, pipelineKind,
@@ -962,7 +962,7 @@ public sealed class Shader : RenderingResource
     /// <param name="module">The parsed shader module.</param>
     /// <param name="kind">Optional explicit pipeline kind; null infers automatically from the module's entry points.</param>
     /// <param name="name">The shader name; defaults to the module name.</param>
-    public Shader(RenderingSystem system, ShaderModule module, ShaderKind? kind = null, string name = "") : base(system)
+    public Shader(RenderingSystem system, LoadedShaderModule module, ShaderKind? kind = null, string name = "") : base(system)
     {
         try
         {
@@ -999,77 +999,38 @@ public sealed class Shader : RenderingResource
         _compileVariant = compileVariant;
     }
 
-    internal static Shader FromSource(
-        RenderingSystem system,
-        ShaderCompiler compiler,
-        string moduleName,
-        string virtualPath,
-        string source,
-        ShaderKind? kind = null,
-        string name = "")
-    {
-        ArgumentNullException.ThrowIfNull(system);
-        ArgumentNullException.ThrowIfNull(compiler);
-        ArgumentException.ThrowIfNullOrEmpty(moduleName);
-        ArgumentException.ThrowIfNullOrEmpty(virtualPath);
-        ArgumentNullException.ThrowIfNull(source);
-
-        CachedModuleMetadata meta = compiler.GetOrInspectSourceMetadata(moduleName, virtualPath, source);
-        ShaderKind resolvedKind = kind ?? FromPipelineKind(ShaderModule.InferPipelineKind(moduleName, compiler.Target, meta.EntryPoints));
-        ShaderPipelineKind pipelineKind = ToPipelineKind(resolvedKind);
-        string resolvedName = name.Length != 0 ? name : moduleName;
-        Shader shader = new(
-            system,
-            resolvedName,
-            resolvedKind,
-            CollectValueSpecializationParameters(meta.EntryPoints, resolvedKind),
-            specs => compiler.CompileSource(moduleName, virtualPath, source, pipelineKind,
-                specs.Length > 0 ? new ShaderCompileOptions { SpecializationArgs = specs } : null));
-
-        try
-        {
-            if (!HasGenericStages(meta.EntryPoints, resolvedKind))
-                shader._defaultVariant = shader.GetOrCompileVariant([]);
-            return shader;
-        }
-        catch
-        {
-            shader.DestroyImmediate();
-            throw;
-        }
-    }
-
-    /// <summary>Creates a composed multi-variant shader pairing a template module with a surface module implementing its contract.</summary>
+    /// <summary>Creates a composed multi-variant shader pairing a template <see cref="ShaderModule"/> with a surface <see cref="ShaderModule"/>.</summary>
     /// <param name="system">The rendering system that owns the device.</param>
     /// <param name="compiler">The shader compiler; must stay alive while new value specializations are compiled.</param>
-    /// <param name="templateModule">The pass template module declaring generic entry points.</param>
-    /// <param name="surfaceModule">The companion module exporting one struct implementing the template's contract.</param>
+    /// <param name="template">The pass template module declaring generic entry points.</param>
+    /// <param name="surface">The companion module exporting one struct implementing the template's contract.</param>
     /// <param name="kind">Optional explicit pipeline kind; null infers automatically from the template module.</param>
     /// <param name="name">The shader name; defaults to <c>template+surface</c>.</param>
     /// <returns>The composed multi-variant shader handle.</returns>
     public static Shader Compose(
         RenderingSystem system,
         ShaderCompiler compiler,
-        string templateModule,
-        string surfaceModule,
+        ShaderModule template,
+        ShaderModule surface,
         ShaderKind? kind = null,
         string name = "")
     {
         ArgumentNullException.ThrowIfNull(system);
         ArgumentNullException.ThrowIfNull(compiler);
-        ArgumentException.ThrowIfNullOrEmpty(templateModule);
-        ArgumentException.ThrowIfNullOrEmpty(surfaceModule);
+        ArgumentNullException.ThrowIfNull(template);
+        ArgumentNullException.ThrowIfNull(surface);
 
-        CachedModuleMetadata templateMeta = compiler.GetOrInspectModuleMetadata(templateModule);
-        ShaderKind resolvedKind = kind ?? FromPipelineKind(ShaderModule.InferPipelineKind(templateModule, compiler.Target, templateMeta.EntryPoints));
+        compiler.SyncModule(surface);
+        CachedModuleMetadata templateMeta = compiler.GetOrInspectModuleMetadata(template);
+        ShaderKind resolvedKind = kind ?? FromPipelineKind(LoadedShaderModule.InferPipelineKind(template.Name, compiler.Target, templateMeta.EntryPoints));
         ShaderPipelineKind pipelineKind = ToPipelineKind(resolvedKind);
-        string resolvedName = name.Length != 0 ? name : $"{templateModule}+{surfaceModule}";
+        string resolvedName = name.Length != 0 ? name : $"{template.Name}+{surface.Name}";
         return new Shader(
             system,
             resolvedName,
             resolvedKind,
             CollectValueSpecializationParameters(templateMeta.EntryPoints, resolvedKind),
-            specs => compiler.CompileComposed(templateModule, surfaceModule, pipelineKind,
+            specs => compiler.CompileComposed(template, surface, pipelineKind,
                 specs.Length > 0 ? new ShaderCompileOptions { SpecializationArgs = specs } : null));
     }
 

@@ -71,7 +71,7 @@ public sealed partial class World3DScene
             if (_localLightClusterRefineShader != null)
                 return;
 
-            IReadOnlyList<ShaderTypeLayout> types = _scene._system.Shaders.Compiler.LoadModule("World3DLightClusterCommon").GetTypes();
+            IReadOnlyList<ShaderTypeLayout> types = _scene._system.Shaders.Compiler.LoadModule(AlcoWorld3DShaders.Get("World3DLightClusterCommon")).GetTypes();
             GpuStore.ValidateLayout<World3DLightClusterGridGpu>(types.First(t => t.TypeName == nameof(World3DLightClusterGridGpu)));
             GpuStore.ValidateLayout<World3DLightClusterFrameGpu>(types.First(t => t.TypeName == nameof(World3DLightClusterFrameGpu)));
             GpuStore.ValidateLayout<World3DLocalLightingFrameGpu>(types.First(t => t.TypeName == nameof(World3DLocalLightingFrameGpu)));

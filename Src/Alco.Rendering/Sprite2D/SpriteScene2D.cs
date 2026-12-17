@@ -136,17 +136,16 @@ public sealed unsafe class SpriteScene2D : AutoDisposable
     {
         _system = system ?? throw new ArgumentNullException(nameof(system));
         ShaderSystem resolvedShaders = shaders ?? system.Shaders;
-        AlcoSprite2DShaders.EnsureBuiltInModulesLoaded(resolvedShaders);
 
         _pool = new GpuInstancePool<SpriteSceneInstance>(system, resolvedShaders);
         _transientBuffers = new TransientBufferPool(system);
 
-        _scatterShader = resolvedShaders.GetShader(AlcoSprite2DShaders.GpuInstanceScatterModule, ShaderKind.Compute);
-        _resetArgsShader = resolvedShaders.GetShader(AlcoSprite2DShaders.SpriteSceneResetArgsModule, ShaderKind.Compute);
-        _cullShader = resolvedShaders.GetShader(AlcoSprite2DShaders.SpriteSceneCullModule, ShaderKind.Compute);
-        _sortPrepareShader = resolvedShaders.GetShader(AlcoSprite2DShaders.SpriteSceneSortPrepareModule, ShaderKind.Compute);
-        _sortLocalShader = resolvedShaders.GetShader(AlcoSprite2DShaders.SpriteSceneSortLocalModule, ShaderKind.Compute);
-        _sortGlobalShader = resolvedShaders.GetShader(AlcoSprite2DShaders.SpriteSceneSortGlobalModule, ShaderKind.Compute);
+        _scatterShader = resolvedShaders.GetShader(AlcoSprite2DShaders.GpuInstanceScatter, ShaderKind.Compute);
+        _resetArgsShader = resolvedShaders.GetShader(AlcoSprite2DShaders.SpriteSceneResetArgs, ShaderKind.Compute);
+        _cullShader = resolvedShaders.GetShader(AlcoSprite2DShaders.SpriteSceneCull, ShaderKind.Compute);
+        _sortPrepareShader = resolvedShaders.GetShader(AlcoSprite2DShaders.SpriteSceneSortPrepare, ShaderKind.Compute);
+        _sortLocalShader = resolvedShaders.GetShader(AlcoSprite2DShaders.SpriteSceneSortLocal, ShaderKind.Compute);
+        _sortGlobalShader = resolvedShaders.GetShader(AlcoSprite2DShaders.SpriteSceneSortGlobal, ShaderKind.Compute);
 
         VerifyLayouts();
 

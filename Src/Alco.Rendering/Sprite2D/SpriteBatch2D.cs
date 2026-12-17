@@ -62,8 +62,7 @@ public sealed unsafe class SpriteBatch2D : AutoDisposable
         _quadBufferPool = new TransientBufferPool(system);
 
         ShaderSystem resolvedShaders = shaders ?? system.Shaders;
-        AlcoSprite2DShaders.EnsureBuiltInModulesLoaded(resolvedShaders);
-        _defaultShader = resolvedShaders.GetShader(AlcoSprite2DShaders.Sprite2DDefaultModule, ShaderKind.Graphics);
+        _defaultShader = resolvedShaders.GetShader(AlcoSprite2DShaders.Sprite2DDefault, ShaderKind.Graphics);
 
         _defaultMaterial = CreateDefaultBlendMaterial(BlendState.PremultipliedAlpha, "Sprite2D_Default_Premultiplied");
         _blendMaterials[BlendState.PremultipliedAlpha] = _defaultMaterial;

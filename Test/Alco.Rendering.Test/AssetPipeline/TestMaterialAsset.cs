@@ -168,6 +168,11 @@ public class TestMaterialAsset
         }
         """;
 
+    private static readonly ShaderModule s_matTestPass = ShaderModule.FromExternal("MatTestPass");
+    private static readonly ShaderModule s_matSpecPass = ShaderModule.FromExternal("MatSpecPass");
+    private static readonly ShaderModule s_matSharedSpecPass = ShaderModule.FromExternal("MatSharedSpecPass");
+    private static readonly ShaderModule s_matCustomSurface = ShaderModule.FromExternal("MatCustomSurface");
+
     private static ShaderSystem CreateTestShaderSystem(RenderingSystem rendering)
     {
         Dictionary<string, string> modules = new(StringComparer.Ordinal)
@@ -205,7 +210,7 @@ public class TestMaterialAsset
     {
         using RenderingTestHost host = Utility.CreateRenderingSystem();
         using ShaderSystem shaders = CreateTestShaderSystem(host.RenderingSystem);
-        Shader shader = shaders.Compose("MatTestPass", "MatCustomSurface");
+        Shader shader = shaders.Compose(s_matTestPass, s_matCustomSurface);
         ShaderReflection refl = shader.Reflection;
 
         JsonSerializerOptions jsonOpts = new(JsonSerializerDefaults.Web)
@@ -311,15 +316,15 @@ public class TestMaterialAsset
 
             MaterialAsset dissolve = assets.Load<MaterialAsset>("Dissolve");
             Assert.That(dissolve.Name, Is.EqualTo("Dissolve"));
-            Assert.That(dissolve.Surface, Is.EqualTo("MatCustomSurface"));
+            Assert.That(dissolve.Surface?.Name, Is.EqualTo("MatCustomSurface"));
             Assert.That(dissolve.SourceFile, Is.EqualTo("Dissolve.amat"));
             Assert.That(dissolve.Textures.ContainsKey("noiseTexture"), Is.True);
 
-            Shader composed = shaders.Compose("MatTestPass", dissolve.Surface!);
+            Shader composed = shaders.Compose(s_matTestPass, dissolve.Surface!);
             Material runtimeMat = composed.CreateMaterial("DissolveMat");
             dissolve.ApplyTo(runtimeMat);
 
-            Shader specShader = shaders.Compose("MatSpecPass", dissolve.Surface!);
+            Shader specShader = shaders.Compose(s_matSpecPass, dissolve.Surface!);
             Material specMat = specShader.CreateMaterial("SpecMat", false);
             MaterialAsset dissolveSpec = assets.Load<MaterialAsset>("DissolveSpec");
             dissolveSpec.ApplyTo(specMat);
@@ -369,7 +374,7 @@ public class TestMaterialAsset
             Assert.That(directSpecMat.Specializations, Is.EqualTo(new[] { "true" }));
 
             // Multi-entry-point templates sharing a value parameter name populate one slot per stage without deduplication.
-            Shader sharedSpecShader = shaders.Compose("MatSharedSpecPass", dissolve.Surface!);
+            Shader sharedSpecShader = shaders.Compose(s_matSharedSpecPass, dissolve.Surface!);
             Material sharedSpecMat = dissolveSpec.CreateMaterial(sharedSpecShader, "SharedSpec");
             Assert.That(sharedSpecMat.Specializations, Is.EqualTo(new[] { "true", "true" }));
 
@@ -417,7 +422,7 @@ public class TestMaterialAsset
             Assert.That(parsedNulls.Specializations, Is.Empty);
         });
 
-        Shader shader = shaders.Compose("MatTestPass", "MatCustomSurface");
+        Shader shader = shaders.Compose(s_matTestPass, s_matCustomSurface);
         ShaderTypeLayout intMatSrc = new()
         {
             Kind = ShaderTypeKind.Matrix,

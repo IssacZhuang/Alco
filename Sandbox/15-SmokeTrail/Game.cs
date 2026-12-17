@@ -279,8 +279,8 @@ public unsafe class Game : GameEngine
             ReverseInfiniteDepth = true,
         };
 
-        Shader arenaShader = RenderingSystem.Shaders.GetShaderFromSource(
-            "SandboxArenaBoxes3D", "SandboxArenaBoxes3D.slang", ArenaBoxShaderSource, ShaderKind.Graphics);
+        Shader arenaShader = RenderingSystem.Shaders.GetShader(
+            ShaderModule.FromSource("SandboxArenaBoxes3D", ArenaBoxShaderSource), ShaderKind.Graphics);
         _arenaMaterial = arenaShader.CreateMaterial("ArenaBoxes");
         _arenaMaterial.Blend = BlendState.Opaque;
         _arenaMaterial.Rasterization = RasterizationState.CullNone;
@@ -307,7 +307,7 @@ public unsafe class Game : GameEngine
             Material = new MaterialAsset
             {
                 Name = "bullet-smoke",
-                Surface = "TrailSurfaceSmoke",
+                Surface = AlcoEffectsShaders.TrailSurfaceSmoke,
                 Parameters = new Dictionary<string, ShaderValue>
                 {
                     ["smokeColor"] = new Vector4(0.45f, 0.48f, 0.55f, 0.65f),
@@ -331,7 +331,7 @@ public unsafe class Game : GameEngine
             Material = new MaterialAsset
             {
                 Name = "blast-smoke",
-                Surface = "TrailSurfaceSmoke",
+                Surface = AlcoEffectsShaders.TrailSurfaceSmoke,
                 Parameters = new Dictionary<string, ShaderValue>
                 {
                     ["smokeColor"] = new Vector4(0.4f, 0.3f, 0.22f, 0.7f),

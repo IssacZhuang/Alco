@@ -1,7 +1,6 @@
 using System.Numerics;
 using System.Reflection;
 using System.Runtime.InteropServices;
-using System.Text;
 using Alco.Graphics;
 using Alco.Graphics.LowLevel;
 using NUnit.Framework;
@@ -103,21 +102,17 @@ public unsafe class TestBloomNode
         }
 
         using ShaderCompiler compiler = new(target, Utility.CreateShaderOptions());
-        compiler.LoadModuleFromSource(
-            "AlcoRendering_AutoExposure",
-            "AlcoRendering_AutoExposure.slang",
-            LoadEmbeddedShader("AlcoRendering_AutoExposure.slang"));
-        compiler.LoadModuleFromSource(
-            "AlcoRendering_Bloom",
-            "AlcoRendering_Bloom.slang",
-            LoadEmbeddedShader("AlcoRendering_Bloom.slang"));
+        Assembly assembly = typeof(RGNode_Bloom).Assembly;
+        ShaderModule autoExposureLib = ShaderModule.FromEmbedded(assembly, "AlcoRendering_AutoExposure.slang");
+        ShaderModule bloomLib = ShaderModule.FromEmbedded(assembly, "AlcoRendering_Bloom.slang", imports: [autoExposureLib]);
+        compiler.RegisterModule(bloomLib);
 
-        VerifyTargetLayout<ExpectedSetupRoot>(compiler, "BloomSetup", "BloomSetupRoot", ShaderPipelineKind.Compute);
-        VerifyTargetLayout<ExpectedDownsampleRoot>(compiler, "BloomDownsample", "BloomDownsampleRoot", ShaderPipelineKind.Compute);
-        VerifyTargetLayout<ExpectedGaussianHRoot>(compiler, "BloomGaussianH", "BloomGaussianHRoot", ShaderPipelineKind.Compute);
-        VerifyTargetLayout<ExpectedGaussianVRoot>(compiler, "BloomGaussianV", "BloomGaussianVRoot", ShaderPipelineKind.Compute);
-        VerifyTargetLayout<ExpectedCompositeRoot>(compiler, "BloomComposite", "BloomCompositeRoot", ShaderPipelineKind.Compute);
-        VerifyTargetLayout<ExpectedBlitRoot>(compiler, "BloomBlit", "BloomBlitRoot", ShaderPipelineKind.Graphics);
+        VerifyTargetLayout<ExpectedSetupRoot>(compiler, ShaderModule.FromEmbedded(assembly, "BloomSetup.slang", imports: [bloomLib]), "BloomSetupRoot", ShaderPipelineKind.Compute);
+        VerifyTargetLayout<ExpectedDownsampleRoot>(compiler, ShaderModule.FromEmbedded(assembly, "BloomDownsample.slang", imports: [bloomLib]), "BloomDownsampleRoot", ShaderPipelineKind.Compute);
+        VerifyTargetLayout<ExpectedGaussianHRoot>(compiler, ShaderModule.FromEmbedded(assembly, "BloomGaussianH.slang", imports: [bloomLib]), "BloomGaussianHRoot", ShaderPipelineKind.Compute);
+        VerifyTargetLayout<ExpectedGaussianVRoot>(compiler, ShaderModule.FromEmbedded(assembly, "BloomGaussianV.slang", imports: [bloomLib]), "BloomGaussianVRoot", ShaderPipelineKind.Compute);
+        VerifyTargetLayout<ExpectedCompositeRoot>(compiler, ShaderModule.FromEmbedded(assembly, "BloomComposite.slang", imports: [bloomLib]), "BloomCompositeRoot", ShaderPipelineKind.Compute);
+        VerifyTargetLayout<ExpectedBlitRoot>(compiler, ShaderModule.FromEmbedded(assembly, "BloomBlit.slang", imports: [bloomLib]), "BloomBlitRoot", ShaderPipelineKind.Graphics);
     }
 
     [Test]
@@ -369,22 +364,18 @@ public unsafe class TestBloomNode
 
     private static void VerifyTargetLayout<TRoot>(
         ShaderCompiler compiler,
-        string moduleName,
+        ShaderModule module,
         string rootStructName,
         ShaderPipelineKind kind)
         where TRoot : unmanaged
     {
-        CompiledShader compiled = compiler.CompileSource(
-            moduleName,
-            moduleName + ".slang",
-            LoadEmbeddedShader(moduleName + ".slang"),
-            kind);
+        CompiledShader compiled = compiler.Compile(module, kind);
 
-        Assert.That(compiled.Reflection.Root, Is.Not.Null, $"{moduleName} must reflect a [GPURoot] layout on {compiler.Target}.");
+        Assert.That(compiled.Reflection.Root, Is.Not.Null, $"{module.Name} must reflect a [GPURoot] layout on {compiler.Target}.");
         Assert.That(compiled.Reflection.Root!.SizeBytes, Is.EqualTo((uint)sizeof(TRoot)),
-            $"{moduleName} root byte size mismatch on {compiler.Target}.");
+            $"{module.Name} root byte size mismatch on {compiler.Target}.");
         Assert.That(compiled.Reflection.MatchesStructLayout<TRoot>(rootStructName), Is.True,
-            $"{moduleName} root field layout mismatch with {typeof(TRoot).Name} on {compiler.Target}.");
+            $"{module.Name} root field layout mismatch with {typeof(TRoot).Name} on {compiler.Target}.");
     }
 
     private static void ExecuteNoGpuFrame(RenderGraph graph, RenderContext context)
@@ -897,15 +888,6 @@ public unsafe class TestBloomNode
 
     private static Vector4 QuantizeHalf(Vector4 v) =>
         new((float)(Half)v.X, (float)(Half)v.Y, (float)(Half)v.Z, (float)(Half)v.W);
-
-    private static string LoadEmbeddedShader(string logicalName)
-    {
-        Assembly assembly = typeof(RGNode_Bloom).Assembly;
-        using Stream stream = assembly.GetManifestResourceStream(logicalName)
-            ?? throw new FileNotFoundException($"Embedded shader '{logicalName}' not found.");
-        using StreamReader reader = new(stream, Encoding.UTF8);
-        return reader.ReadToEnd();
-    }
 
     private sealed class LambdaNode(Action<RenderGraphBuilder> setup) : IRenderGraphNode
     {

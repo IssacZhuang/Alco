@@ -32,7 +32,7 @@ public class Game : GameEngine
         _renderContext = new RenderContext(RenderingSystem);
         _vertexBuffer = RenderingSystem.CreateBuffer<Vertex>(TriangleVertices);
 
-        Shader shader = RenderingSystem.Shaders.GetShader("Triangle");
+        Shader shader = RenderingSystem.Shaders.GetShader(ShaderModules.Resolve("Triangle"));
         _material = shader.CreateMaterial("classic_triangle");
         _material.SetBuffer("Vertices", _vertexBuffer);
     }

@@ -326,7 +326,7 @@ public sealed unsafe class RayQueryTests
         (GPUDevice device, RenderingSystem system, RenderContext context) = CreateRayQueryEnvOrIgnore(backend);
         try
         {
-            Shader shader = system.Shaders.GetShaderFromSource("rq_closest", "rq_closest.slang", ClosestHitShaderSource);
+            Shader shader = system.Shaders.GetShader(ShaderModule.FromSource("rq_closest", ClosestHitShaderSource));
             Vector3[] vertices = [new(-1.0f, -1.0f, 2.0f), new(3.0f, -1.0f, 2.0f), new(-1.0f, 3.0f, 2.0f)];
             uint[] indices = [0u, 1u, 2u];
             Buffer vbo = system.CreateBuffer<Vector3>(vertices);
@@ -415,7 +415,7 @@ public sealed unsafe class RayQueryTests
         (GPUDevice device, RenderingSystem system, RenderContext context) = CreateRayQueryEnvOrIgnore(backend);
         try
         {
-            Shader shader = system.Shaders.GetShaderFromSource("rq_anyhit", "rq_anyhit.slang", AnyHitShaderSource);
+            Shader shader = system.Shaders.GetShader(ShaderModule.FromSource("rq_anyhit", AnyHitShaderSource));
             Vector3[] vFront = [new(-2.0f, -2.0f, 1.0f), new(4.0f, -2.0f, 1.0f), new(-2.0f, 4.0f, 1.0f)];
             Vector3[] vRear = [new(-2.0f, -2.0f, 3.0f), new(4.0f, -2.0f, 3.0f), new(-2.0f, 4.0f, 3.0f)];
             ushort[] idx = [0, 1, 2];
@@ -511,7 +511,7 @@ public sealed unsafe class RayQueryTests
         (GPUDevice device, RenderingSystem system, RenderContext context) = CreateRayQueryEnvOrIgnore(backend);
         try
         {
-            Shader shader = system.Shaders.GetShaderFromSource("rq_inst", "rq_inst.slang", ClosestHitShaderSource);
+            Shader shader = system.Shaders.GetShader(ShaderModule.FromSource("rq_inst", ClosestHitShaderSource));
             Vector3[] vertices = [new(0.0f, 0.0f, 0.0f), new(2.0f, 0.0f, 0.0f), new(0.0f, 2.0f, 0.0f)];
             uint[] indices = [0u, 1u, 2u];
             Buffer vbo = system.CreateBuffer<Vector3>(vertices);
@@ -612,7 +612,7 @@ public sealed unsafe class RayQueryTests
 
         try
         {
-            Shader shader = system.Shaders.GetShaderFromSource("rq_compact", "rq_compact.slang", ClosestHitShaderSource);
+            Shader shader = system.Shaders.GetShader(ShaderModule.FromSource("rq_compact", ClosestHitShaderSource));
             const int quads = 32;
             Vector3[] vertices = new Vector3[quads * 3];
             uint[] indices = new uint[quads * 3];
@@ -719,7 +719,7 @@ public sealed unsafe class RayQueryTests
 
         try
         {
-            Shader shader = system.Shaders.GetShaderFromSource("rq_tlas_upd", "rq_tlas_upd.slang", ClosestHitShaderSource);
+            Shader shader = system.Shaders.GetShader(ShaderModule.FromSource("rq_tlas_upd", ClosestHitShaderSource));
             Vector3[] vertices = [new(-1.0f, -1.0f, 0.0f), new(3.0f, -1.0f, 0.0f), new(-1.0f, 3.0f, 0.0f)];
             uint[] indices = [0u, 1u, 2u];
             Buffer vbo = system.CreateBuffer<Vector3>(vertices);
@@ -804,7 +804,7 @@ public sealed unsafe class RayQueryTests
 
         try
         {
-            Shader shader = system.Shaders.GetShaderFromSource("rq_blas_upd", "rq_blas_upd.slang", ClosestHitShaderSource);
+            Shader shader = system.Shaders.GetShader(ShaderModule.FromSource("rq_blas_upd", ClosestHitShaderSource));
             Vector3[] verts0 = [new(-1.0f, -1.0f, 2.0f), new(3.0f, -1.0f, 2.0f), new(-1.0f, 3.0f, 2.0f)];
             Vector3[] verts1 = [new(-1.0f, -1.0f, 5.0f), new(3.0f, -1.0f, 5.0f), new(-1.0f, 3.0f, 5.0f)];
             uint[] indices = [0u, 1u, 2u];
@@ -882,8 +882,8 @@ public sealed unsafe class RayQueryTests
         (GPUDevice device, RenderingSystem system, RenderContext context) = CreateRayQueryEnvOrIgnore(backend);
         try
         {
-            Shader csShader = system.Shaders.GetShaderFromSource("rq_rg_cs", "rq_rg_cs.slang", ClosestHitShaderSource);
-            Shader gfxShader = system.Shaders.GetShaderFromSource("rq_rg_gfx", "rq_rg_gfx.slang", GraphicsRayQueryShaderSource,
+            Shader csShader = system.Shaders.GetShader(ShaderModule.FromSource("rq_rg_cs", ClosestHitShaderSource));
+            Shader gfxShader = system.Shaders.GetShader(ShaderModule.FromSource("rq_rg_gfx", GraphicsRayQueryShaderSource),
                 ShaderKind.Graphics);
             Material gfxMaterial = gfxShader.CreateMaterial();
             Vector3 gfxOrigin = Vector3.Zero;

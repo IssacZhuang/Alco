@@ -33,6 +33,10 @@ public sealed class SvgRenderer : AutoDisposable
         public ulong Ramps;
     }
 
+    /// <summary>Embedded compute shader module rasterizing flattened SVG geometry.</summary>
+    public static readonly ShaderModule ShaderModule =
+        ShaderModule.FromEmbedded(typeof(SvgRenderer).Assembly, "SvgRasterize.slang");
+
     /// <summary>Maximum texture edge length supported for rasterized SVG icons.</summary>
     public const uint MaxTextureSize = 2048;
 
@@ -56,9 +60,8 @@ public sealed class SvgRenderer : AutoDisposable
     public SvgRenderer(RenderingSystem system, ShaderSystem? shaders = null)
     {
         _system = system ?? throw new ArgumentNullException(nameof(system));
-        string source = LoadEmbeddedShaderSource("SvgRasterize.slang");
         ShaderSystem resolvedShaders = shaders ?? system.Shaders;
-        _shader = resolvedShaders.GetShaderFromSource("SvgRasterize", "SvgRasterize.slang", source, ShaderKind.Compute);
+        _shader = resolvedShaders.GetShader(ShaderModule, ShaderKind.Compute);
         _material = _shader.CreateMaterial("SvgRasterize");
     }
 
@@ -296,14 +299,5 @@ public sealed class SvgRenderer : AutoDisposable
     {
         if (!items.IsEmpty)
             buffer.SetData(items, byteOffset);
-    }
-
-    private static string LoadEmbeddedShaderSource(string logicalName)
-    {
-        Assembly assembly = typeof(SvgRenderer).Assembly;
-        using Stream stream = assembly.GetManifestResourceStream(logicalName)
-            ?? throw new FileNotFoundException($"Missing embedded shader '{logicalName}' in {assembly.FullName}.");
-        using StreamReader reader = new(stream, Encoding.UTF8);
-        return reader.ReadToEnd();
     }
 }

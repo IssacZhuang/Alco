@@ -130,7 +130,7 @@ public class TestParticlePoolLifecycle
                     Material = new MaterialAsset
                     {
                         Name = "broken",
-                        Surface = "TestParticleSurface",
+                        Surface = _engine.ShaderModules.Resolve("TestParticleSurface"),
                         Textures = new Dictionary<string, Image> { ["bogus"] = white },
                     },
                 },

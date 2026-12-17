@@ -859,16 +859,12 @@ public sealed partial class World3DScene
                 return;
 
             ShaderSystem shaders = _scene._system.Shaders;
-            ShaderCompiler compiler = shaders.Compiler;
-            compiler.RegisterVirtualModule("World3DGiCommon", "World3DGiCommon.slang", ReadWorldShader("World3DGiCommon"));
-            IReadOnlyList<ShaderTypeLayout> commonTypes = compiler.LoadModuleFromSource(
-                "World3DGiCommon", "World3DGiCommon.slang", ReadWorldShader("World3DGiCommon")).GetTypes();
+            IReadOnlyList<ShaderTypeLayout> commonTypes = shaders.Compiler.LoadModule(AlcoWorld3DShaders.Get("World3DGiCommon")).GetTypes();
             GpuStore.ValidateLayout<SharedGiFrameGpu>(commonTypes.First(t => t.TypeName == "World3DSharedGiFrameGpu"));
 
             _blueNoiseShader = _scene.LoadSceneCompute<GiBlueNoiseRoot>("World3DGiBlueNoise");
             _bounceMipShader = _scene.LoadSceneCompute<GiBounceMipRoot>("World3DGiBounceMip");
-            const string traceModule = "World3DGiTrace";
-            Shader traceShader = shaders.GetShaderFromSource(traceModule, traceModule + ".slang", ReadWorldShader(traceModule), ShaderKind.Compute);
+            Shader traceShader = shaders.GetShader(AlcoWorld3DShaders.Get("World3DGiTrace"), ShaderKind.Compute);
             _traceMaterial = CreateCollectWorkMaterial<GiTraceRoot>(traceShader, collectWork: false);
             _binRaysShader = _scene.LoadSceneCompute<GiBinRaysRoot>("World3DGiBinRays");
             _sharedResolveShader = _scene.LoadSceneCompute<GiResolveRoot>("World3DGiResolve");

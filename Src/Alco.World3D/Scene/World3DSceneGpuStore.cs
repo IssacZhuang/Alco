@@ -97,15 +97,6 @@ public sealed partial class World3DScene
         [field: FieldOffset(24)] uint PatchCount,
         [field: FieldOffset(28)] uint WordsPerInstance);
 
-    private static string ReadWorldShader(string moduleName)
-    {
-        string resourceName = moduleName + ".slang";
-        using Stream stream = typeof(World3DScene).Assembly.GetManifestResourceStream(resourceName)
-            ?? throw new InvalidOperationException($"Missing embedded shader module {resourceName}.");
-        using StreamReader reader = new(stream);
-        return reader.ReadToEnd();
-    }
-
     private static void ValidateRoot<T>(ShaderRootLayout root) where T : unmanaged =>
         GpuStore.ValidateLayout<T>(root.TypeName, root.SizeBytes, root.Fields);
 
@@ -127,7 +118,6 @@ public sealed partial class World3DScene
 
     private sealed class GpuStore : IDisposable
     {
-        private const string SceneDataModule = "World3DSceneData";
         private const ulong GeometryPageBytes = 4 * 1024 * 1024;
         private const ulong GeometryPageLimit = uint.MaxValue & ~(HeapAllocator.Alignment - 1);
         private const uint GeometryAllocationsPerPage = 4096;
@@ -151,8 +141,8 @@ public sealed partial class World3DScene
         {
             _system = system;
             ShaderSystem shaders = system.Shaders;
-            AlcoSprite2DShaders.EnsureBuiltInModulesLoaded(shaders);
-            ScatterShader = shaders.GetShader(AlcoSprite2DShaders.GpuInstanceScatterModule, ShaderKind.Compute);
+            AlcoWorld3DShaders.RegisterAll(shaders.Compiler);
+            ScatterShader = shaders.GetShader(AlcoSprite2DShaders.GpuInstanceScatter, ShaderKind.Compute);
             ShaderRootLayout scatterRoot = ScatterShader.Reflection.Root
                 ?? throw new InvalidOperationException("GpuInstanceScatter did not reflect a root layout.");
             ValidateShaderLayouts(shaders.Compiler, scatterRoot);
@@ -612,10 +602,9 @@ public sealed partial class World3DScene
 
         private static void ValidateShaderLayouts(ShaderCompiler compiler, ShaderRootLayout root)
         {
-            IReadOnlyList<ShaderTypeLayout> types = compiler.LoadModuleFromSource(
-                SceneDataModule, SceneDataModule + ".slang", ReadWorldShader(SceneDataModule)).GetTypes();
+            IReadOnlyList<ShaderTypeLayout> types = compiler.LoadModule(AlcoWorld3DShaders.SceneData).GetTypes();
             ShaderTypeLayout Find(string name) => types.FirstOrDefault(type => type.TypeName == name)
-                ?? throw new InvalidOperationException($"Shader ABI type '{name}' was not reflected in {SceneDataModule}.");
+                ?? throw new InvalidOperationException($"Shader ABI type '{name}' was not reflected in {AlcoWorld3DShaders.SceneData.Name}.");
 
             ValidateLayout<World3DInstanceSpatialGpu>(Find(nameof(World3DInstanceSpatialGpu)));
             ValidateLayout<World3DView>(Find(nameof(World3DView)));

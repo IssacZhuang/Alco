@@ -200,12 +200,9 @@ internal sealed unsafe class UIBatchRenderer : AutoDisposable
         _glyphCache = glyphCache ?? throw new ArgumentNullException(nameof(glyphCache));
         ShaderSystem resolvedShaders = shaders ?? system.Shaders;
 
-        Shader defaultShader = resolvedShaders.GetShaderFromSource("AlcoGUI_Default", "AlcoGUI_Default.slang",
-            AlcoGUIShaders.LoadEmbeddedSource("AlcoGUI_Default.slang"), ShaderKind.Graphics);
-        Shader maskShader = resolvedShaders.GetShaderFromSource("AlcoGUI_Mask", "AlcoGUI_Mask.slang",
-            AlcoGUIShaders.LoadEmbeddedSource("AlcoGUI_Mask.slang"), ShaderKind.Graphics);
-        Shader meshShader = resolvedShaders.GetShaderFromSource("AlcoGUI_Mesh", "AlcoGUI_Mesh.slang",
-            AlcoGUIShaders.LoadEmbeddedSource("AlcoGUI_Mesh.slang"), ShaderKind.Graphics);
+        Shader defaultShader = resolvedShaders.GetShader(AlcoGUIShaders.Default, ShaderKind.Graphics);
+        Shader maskShader = resolvedShaders.GetShader(AlcoGUIShaders.Mask, ShaderKind.Graphics);
+        Shader meshShader = resolvedShaders.GetShader(AlcoGUIShaders.Mesh, ShaderKind.Graphics);
 
         RasterizationState noCull = new() { Cull = CullMode.None };
 

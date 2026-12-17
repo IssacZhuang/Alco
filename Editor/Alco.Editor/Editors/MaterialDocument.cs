@@ -27,7 +27,7 @@ public sealed class MaterialDocument : AssetDocument
     /// <summary>Creates the document; throws when the file cannot be resolved or parsed.</summary>
     public MaterialDocument(EditorContext context, string assetPath) : base(context, assetPath)
     {
-        _jsonOptions = AssetLoaderMaterialAsset.CreateJsonOptions(Context.AssetSystem);
+        _jsonOptions = AssetLoaderMaterialAsset.CreateJsonOptions(Context.AssetSystem, Context.ShaderModules);
 
         if (!Context.Project.TryGetOwnedAbsolutePath(assetPath, out string? owned)
             && !Context.Project.TryGetReferencedAbsolutePath(assetPath, out owned))
@@ -67,16 +67,16 @@ public sealed class MaterialDocument : AssetDocument
         }
     }
 
-    private ShaderTypeLayout? TryResolveParamsType(string? surfaceName)
+    private ShaderTypeLayout? TryResolveParamsType(ShaderModule? surface)
     {
-        if (string.IsNullOrWhiteSpace(surfaceName))
+        if (surface == null)
         {
             return null;
         }
 
         try
         {
-            ShaderModule module = Context.RenderingSystem.Shaders.Compiler.LoadModule(surfaceName);
+            LoadedShaderModule module = Context.RenderingSystem.Shaders.Compiler.LoadModule(surface);
             IReadOnlyList<ShaderTypeLayout> types = module.GetTypes();
 
             // Standalone passes wrap material parameters inside [GPURoot] struct's Material field.
@@ -509,7 +509,7 @@ public sealed class MaterialDocument : AssetDocument
         }
 
         ImGui.BeginDisabled(true);
-        string surface = _material.Surface ?? "(pipeline default)";
+        string surface = _material.Surface?.Name ?? "(pipeline default)";
         ImGui.InputText("Surface", ref surface, 256);
         ImGui.EndDisabled();
         if (!_hasReflectedParams)

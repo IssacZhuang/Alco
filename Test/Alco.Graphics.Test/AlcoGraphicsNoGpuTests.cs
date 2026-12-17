@@ -347,12 +347,12 @@ public sealed class AlcoGraphicsNoGpuTests
         {
             Assert.That(ShaderCompiler.TargetForBackend(GraphicsBackend.NoGPU), Is.EqualTo(ShaderTarget.SpirvCompact));
 
-            Shader computeShader = system.Shaders.GetShaderFromSource("test_compute_add", "test_compute_add.slang", ComputeAddShaderSource);
+            Shader computeShader = system.Shaders.GetShader(ShaderModule.FromSource("test_compute_add", ComputeAddShaderSource));
             Assert.That(computeShader.Kind, Is.EqualTo(ShaderKind.Compute));
             Assert.That(computeShader.Root.Find("Output")?.Kind, Is.EqualTo(MaterialFieldKind.Buffer));
             Assert.That(computeShader.Root.Find("Factor")?.Kind, Is.EqualTo(MaterialFieldKind.Data));
 
-            Shader gfxShader = system.Shaders.GetShaderFromSource("test_gfx_quad", "test_gfx_quad.slang", GraphicsQuadShaderSource);
+            Shader gfxShader = system.Shaders.GetShader(ShaderModule.FromSource("test_gfx_quad", GraphicsQuadShaderSource));
             Assert.That(gfxShader.Kind, Is.EqualTo(ShaderKind.Graphics));
             Assert.That(gfxShader.Root.Find("Albedo")?.Kind, Is.EqualTo(MaterialFieldKind.Texture));
             Assert.That(gfxShader.Root.Find("Sampler")?.Kind, Is.EqualTo(MaterialFieldKind.Sampler));
@@ -679,7 +679,7 @@ public sealed class AlcoGraphicsNoGpuTests
                 Format = Format.R8Unorm,
                 Usage = TextureUsage.Sampled | TextureUsage.TransferDestination,
             });
-            Shader shader = system.Shaders.GetShaderFromSource("copy_root_test", "copy_root_test.slang", GraphicsQuadShaderSource);
+            Shader shader = system.Shaders.GetShader(ShaderModule.FromSource("copy_root_test", GraphicsQuadShaderSource));
             Material parent = shader.CreateMaterial("parent");
             MaterialInstance child = parent.CreateInstance();
             try
@@ -1149,8 +1149,9 @@ public sealed class AlcoGraphicsNoGpuTests
             shaderOptions: shaderOptions);
         try
         {
-            Shader first = system.Shaders.GetShader("ConfiguredVirtualCompute");
-            Shader second = system.Shaders.GetShader("ConfiguredVirtualCompute");
+            ShaderModule virtualCompute = ShaderModule.FromExternal("ConfiguredVirtualCompute");
+            Shader first = system.Shaders.GetShader(virtualCompute);
+            Shader second = system.Shaders.GetShader(virtualCompute);
             Assert.That(first, Is.SameAs(second));
             Assert.That(first.Kind, Is.EqualTo(ShaderKind.Compute));
         }

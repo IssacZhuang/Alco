@@ -57,7 +57,7 @@ public class TestMaterialAsset
 
         Assert.Multiple(() =>
         {
-            Assert.That(PbrMaterialAsset.DefaultSurfaceModule, Is.EqualTo("World3DPbrStandard"));
+            Assert.That(PbrMaterialAsset.DefaultSurfaceModule.Name, Is.EqualTo("World3DPbrStandard"));
             Assert.That(material.Name, Is.EqualTo("wall_glass"));
             Assert.That(material.BaseColorFactor, Is.EqualTo(new Vector4(0.5f, 0.6f, 0.7f, 0.9f)));
             Assert.That(material.MetallicFactor, Is.EqualTo(0.2f));
@@ -184,7 +184,7 @@ public class TestMaterialAsset
             {
                 Assert.That(first, Is.TypeOf<PbrMaterialAsset>());
                 Assert.That(first.Name, Is.EqualTo("wall"));
-                Assert.That(first.Surface, Is.EqualTo("ParameterizedSurface"));
+                Assert.That(first.Surface?.Name, Is.EqualTo("ParameterizedSurface"));
                 Assert.That(first.Textures.Count, Is.EqualTo(2));
                 Assert.That(first.Textures["baseColor"], Is.SameAs(assets.Load<Image>("wall.png")));
                 Assert.That(first.Textures["normal"], Is.SameAs(assets.Load<Image>("textures/detail.png")));
@@ -196,7 +196,7 @@ public class TestMaterialAsset
             int nextSlot = 0;
             Assert.That(pbr.TryBuildMaterialDesc(_ => new WorldTextureHandle(sceneId, ++nextSlot, 1u),
                 out World3DMaterialDesc desc, out string? error), Is.True, error);
-            Assert.That(desc.SurfaceModule, Is.EqualTo("ParameterizedSurface"));
+            Assert.That(desc.SurfaceModule?.Name, Is.EqualTo("ParameterizedSurface"));
             Assert.That(desc.BaseColorTexture.Slot, Is.GreaterThan(0));
             Assert.That(desc.NormalTexture.Slot, Is.GreaterThan(0));
         }

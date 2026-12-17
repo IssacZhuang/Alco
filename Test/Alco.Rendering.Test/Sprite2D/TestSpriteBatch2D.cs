@@ -14,10 +14,7 @@ namespace Alco.Rendering.Test;
 [TestFixture]
 public unsafe class TestSpriteBatch2D
 {
-    private const string HighlightSurfaceModule = "TestSprite2DHighlightSurface";
-    private const string SilhouetteSurfaceModule = "TestSprite2DSilhouetteSurface";
-
-    private const string HighlightSurfaceSource = """
+    private static readonly ShaderModule s_highlightSurface = ShaderModule.FromSource("TestSprite2DHighlightSurface", """
         #language slang 2025
         module TestSprite2DHighlightSurface;
 
@@ -38,9 +35,9 @@ public unsafe class TestSpriteBatch2D
                 return float4(p.HighlightTint.rgb * p.HighlightTint.a, p.HighlightTint.a);
             }
         }
-        """;
+        """, imports: [AlcoSprite2DShaders.Sprite2DSurfaceContract]);
 
-    private const string SilhouetteSurfaceSource = """
+    private static readonly ShaderModule s_silhouetteSurface = ShaderModule.FromSource("TestSprite2DSilhouetteSurface", """
         #language slang 2025
         module TestSprite2DSilhouetteSurface;
 
@@ -59,7 +56,7 @@ public unsafe class TestSpriteBatch2D
                 return float4(luma * input.Color.rgb * a, a);
             }
         }
-        """;
+        """, imports: [AlcoSprite2DShaders.Sprite2DSurfaceContract]);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct HighlightParams
@@ -81,19 +78,9 @@ public unsafe class TestSpriteBatch2D
             return;
         }
 
-        ShaderCompilerOptions options = Utility.CreateShaderOptions(AlcoSprite2DShaders.CreateFileResolver());
-        using ShaderCompiler compiler = new(target, options);
+        using ShaderCompiler compiler = new(target, Utility.CreateShaderOptions());
 
-        compiler.LoadModuleFromSource(
-            AlcoSprite2DShaders.Sprite2DSurfaceContractModule,
-            AlcoSprite2DShaders.Sprite2DSurfaceContractModule + ".slang",
-            AlcoSprite2DShaders.LoadEmbeddedSource("AlcoRendering_Sprite2D.slang"));
-
-        CompiledShader defaultCompiled = compiler.CompileSource(
-            AlcoSprite2DShaders.Sprite2DDefaultModule,
-            AlcoSprite2DShaders.Sprite2DDefaultModule + ".slang",
-            AlcoSprite2DShaders.LoadEmbeddedSource("Sprite2DDefault.slang"),
-            ShaderPipelineKind.Graphics);
+        CompiledShader defaultCompiled = compiler.Compile(AlcoSprite2DShaders.Sprite2DDefault, ShaderPipelineKind.Graphics);
 
         Assert.Multiple(() =>
         {
@@ -104,27 +91,14 @@ public unsafe class TestSpriteBatch2D
             Assert.That(defaultCompiled.Reflection.Root.Find("Pass.Time")?.OffsetBytes, Is.EqualTo(72u));
         });
 
-        _ = compiler.LoadModuleFromSource(
-            AlcoSprite2DShaders.Sprite2DPassTemplateModule,
-            AlcoSprite2DShaders.Sprite2DPassTemplateModule + ".slang",
-            AlcoSprite2DShaders.LoadEmbeddedSource("Sprite2DPass.slang"));
-        _ = compiler.LoadModuleFromSource(
-            HighlightSurfaceModule,
-            HighlightSurfaceModule + ".slang",
-            HighlightSurfaceSource);
-        _ = compiler.LoadModuleFromSource(
-            SilhouetteSurfaceModule,
-            SilhouetteSurfaceModule + ".slang",
-            SilhouetteSurfaceSource);
-
         CompiledShader composed = compiler.CompileComposed(
-            AlcoSprite2DShaders.Sprite2DPassTemplateModule,
-            HighlightSurfaceModule,
+            AlcoSprite2DShaders.Sprite2DPassTemplate,
+            s_highlightSurface,
             ShaderPipelineKind.Graphics);
 
         CompiledShader composedSilhouette = compiler.CompileComposed(
-            AlcoSprite2DShaders.Sprite2DPassTemplateModule,
-            SilhouetteSurfaceModule,
+            AlcoSprite2DShaders.Sprite2DPassTemplate,
+            s_silhouetteSurface,
             ShaderPipelineKind.Graphics);
 
         Assert.Multiple(() =>
@@ -158,12 +132,8 @@ public unsafe class TestSpriteBatch2D
         Font font = Font.Create(LoadDefaultFontBytes());
         using var glyphCache = new GlyphCache(rendering);
         using var batch = new SpriteBatch2D(rendering, glyphCache);
-        Shader customShader = AlcoSprite2DShaders.ComposeSprite2DSurfaceFromSource(
-            rendering.Shaders,
-            HighlightSurfaceModule,
-            HighlightSurfaceModule + ".slang",
-            HighlightSurfaceSource,
-            "TestHighlight2D");
+        Shader customShader = AlcoSprite2DShaders.ComposeSprite2DSurface(
+            rendering.Shaders, s_highlightSurface, "TestHighlight2D");
         Material customMaterial = customShader.CreateMaterial("TestHighlight2DMat");
         customMaterial.Blend = BlendState.PremultipliedAlpha;
 
@@ -286,21 +256,13 @@ public unsafe class TestSpriteBatch2D
             Font font = Font.Create(LoadDefaultFontBytes());
             using var glyphCache = new GlyphCache(rendering);
             using var batch = new SpriteBatch2D(rendering, glyphCache);
-            Shader customShader = AlcoSprite2DShaders.ComposeSprite2DSurfaceFromSource(
-                rendering.Shaders,
-                HighlightSurfaceModule,
-                HighlightSurfaceModule + ".slang",
-                HighlightSurfaceSource,
-                "TestHighlightGpu");
+            Shader customShader = AlcoSprite2DShaders.ComposeSprite2DSurface(
+                rendering.Shaders, s_highlightSurface, "TestHighlightGpu");
             Material customMaterial = customShader.CreateMaterial("TestHighlightGpuMat");
             customMaterial.Blend = BlendState.PremultipliedAlpha;
 
-            Shader silhouetteShader = AlcoSprite2DShaders.ComposeSprite2DSurfaceFromSource(
-                rendering.Shaders,
-                SilhouetteSurfaceModule,
-                SilhouetteSurfaceModule + ".slang",
-                SilhouetteSurfaceSource,
-                "TestSilhouetteGpu");
+            Shader silhouetteShader = AlcoSprite2DShaders.ComposeSprite2DSurface(
+                rendering.Shaders, s_silhouetteSurface, "TestSilhouetteGpu");
             Material silhouetteMaterial = silhouetteShader.CreateMaterial("TestSilhouetteGpuMat");
             silhouetteMaterial.Blend = BlendState.PremultipliedAlpha;
 

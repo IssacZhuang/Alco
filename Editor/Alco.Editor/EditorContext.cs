@@ -57,4 +57,7 @@ public sealed class EditorContext
 
     /// <summary>Shortcut for <see cref="GameEngine.RenderingSystem"/>.</summary>
     public RenderingSystem RenderingSystem => Engine.RenderingSystem;
+
+    /// <summary>Shortcut for <see cref="GameEngine.ShaderModules"/>.</summary>
+    public ShaderModuleCatalog ShaderModules => Engine.ShaderModules;
 }

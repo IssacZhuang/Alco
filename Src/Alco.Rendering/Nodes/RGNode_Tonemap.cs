@@ -61,6 +61,14 @@ public sealed unsafe class RGNode_Tonemap : IRenderGraphNode
         public GPUBufferView ExposureState;
     }
 
+    private static readonly Assembly ShaderAssembly = typeof(RGNode_Tonemap).Assembly;
+    private static readonly ShaderModule CommonModule =
+        ShaderModule.FromEmbedded(ShaderAssembly, "AlcoRendering_Tonemap.slang", imports: [RGNode_AutoExposure.CommonModule]);
+    private static readonly ShaderModule ComputeModule =
+        ShaderModule.FromEmbedded(ShaderAssembly, "TonemapCompute.slang", imports: [CommonModule]);
+    private static readonly ShaderModule GraphicsModule =
+        ShaderModule.FromEmbedded(ShaderAssembly, "TonemapGraphics.slang", imports: [CommonModule]);
+
     private readonly RenderChain? _chain;
     private readonly Func<RenderGraphBuilder, RGTexture>? _inputProvider;
     private readonly Func<RenderGraphBuilder, RGTexture>? _outputProvider;
@@ -141,17 +149,8 @@ public sealed unsafe class RGNode_Tonemap : IRenderGraphNode
         _outputTextureName = $"{name}_Output";
 
         ShaderSystem shaderSystem = shaders ?? rendering.Shaders;
-        shaderSystem.Compiler.RegisterVirtualModule(
-            "AlcoRendering_AutoExposure",
-            "AlcoRendering_AutoExposure.slang",
-            LoadEmbeddedShaderSource("AlcoRendering_AutoExposure.slang"));
-        shaderSystem.Compiler.RegisterVirtualModule(
-            "AlcoRendering_Tonemap",
-            "AlcoRendering_Tonemap.slang",
-            LoadEmbeddedShaderSource("AlcoRendering_Tonemap.slang"));
-
-        Shader computeShader = LoadTonemapShader(shaderSystem, "TonemapCompute", ShaderKind.Compute);
-        Shader graphicsShader = LoadTonemapShader(shaderSystem, "TonemapGraphics", ShaderKind.Graphics);
+        Shader computeShader = shaderSystem.GetShader(ComputeModule, ShaderKind.Compute);
+        Shader graphicsShader = shaderSystem.GetShader(GraphicsModule, ShaderKind.Graphics);
 
         int ditherFlag = _ditherEnabled ? 1 : 0;
         _computeMaterial = computeShader.CreateMaterial($"{name}_Compute", (int)_operator, ditherFlag, 0);
@@ -474,16 +473,6 @@ public sealed unsafe class RGNode_Tonemap : IRenderGraphNode
         currentUseAutoExposure = targetUseAutoExposure;
     }
 
-    private static Shader LoadTonemapShader(ShaderSystem shaderSystem, string moduleName, ShaderKind kind)
-    {
-        return shaderSystem.GetShaderFromSource(
-            moduleName,
-            moduleName + ".slang",
-            LoadEmbeddedShaderSource(moduleName + ".slang"),
-            kind,
-            moduleName);
-    }
-
     private static void VerifyRootLayout<TRoot>(Material material, string rootTypeName) where TRoot : unmanaged
     {
         if ((uint)sizeof(TRoot) != material.Root.SizeBytes || !material.Reflection.MatchesStructLayout<TRoot>(rootTypeName))
@@ -491,14 +480,5 @@ public sealed unsafe class RGNode_Tonemap : IRenderGraphNode
             throw new InvalidOperationException(
                 $"Shader '{material.Shader.Name}' root struct '{rootTypeName}' ({material.Root.SizeBytes}B) does not match {typeof(TRoot).Name} ({sizeof(TRoot)}B).");
         }
-    }
-
-    private static string LoadEmbeddedShaderSource(string logicalName)
-    {
-        Assembly assembly = typeof(RGNode_Tonemap).Assembly;
-        using Stream stream = assembly.GetManifestResourceStream(logicalName)
-            ?? throw new FileNotFoundException($"Embedded shader '{logicalName}' was not found in {assembly.FullName}.");
-        using StreamReader reader = new(stream, Encoding.UTF8);
-        return reader.ReadToEnd();
     }
 }

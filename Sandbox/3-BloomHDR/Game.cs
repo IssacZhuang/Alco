@@ -20,7 +20,7 @@ public sealed unsafe class Game : GameEngine
         public Vector2 Pad;
     }
 
-    private const string HdrQuadShaderSource = """
+    private static readonly ShaderModule HdrQuadShaderModule = ShaderModule.FromSource("BloomSandboxHdrQuad", """
         #language slang 2025
         module BloomSandboxHdrQuad;
 
@@ -64,7 +64,7 @@ public sealed unsafe class Game : GameEngine
             HdrQuadRoot root = gpu_load_root<HdrQuadRoot>();
             return root.Color;
         }
-        """;
+        """);
 
     private readonly RenderGraph _renderGraph;
     private readonly RenderContext _renderContext;
@@ -103,8 +103,7 @@ public sealed unsafe class Game : GameEngine
             Far = 100f,
         };
 
-        Shader hdrQuadShader = RenderingSystem.Shaders.GetShaderFromSource(
-            "BloomSandboxHdrQuad", "BloomSandboxHdrQuad.slang", HdrQuadShaderSource, ShaderKind.Graphics);
+        Shader hdrQuadShader = RenderingSystem.Shaders.GetShader(HdrQuadShaderModule, ShaderKind.Graphics);
         _hdrQuadMaterial = hdrQuadShader.CreateMaterial("hdr_quad");
         _hdrQuadMaterial.Rasterization = RasterizationState.CullNone;
         _hdrQuadMaterial.Blend = BlendState.Opaque;

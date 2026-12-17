@@ -83,11 +83,8 @@ public sealed partial class World3DScene
         if (_volLightShadersLoaded)
             return;
 
-        _system.Shaders.Compiler.RegisterVirtualModule("World3DCloudCommon", "World3DCloudCommon.slang", ReadWorldShader("World3DCloudCommon"));
         if (_lightingPipeline.UsesRayQuerySunShadow)
         {
-            _system.Shaders.Compiler.RegisterVirtualModule(
-                "World3DVolumetricLightMarch", "World3DVolumetricLightMarch.slang", ReadWorldShader("World3DVolumetricLightMarch"));
             _volLightMarchShader = LoadSceneCompute<VolumetricLightMarchRoot>("World3DVolumetricLightMarchTracer");
         }
         else

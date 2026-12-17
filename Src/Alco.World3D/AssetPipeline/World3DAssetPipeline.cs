@@ -1,4 +1,5 @@
 using Alco.IO;
+using Alco.Rendering;
 
 namespace Alco.World3D;
 
@@ -14,13 +15,15 @@ public static class World3DAssetPipeline
     public const string ModelExtension = ".amdl";
 
     /// <summary>
-    /// Registers the World3D asset loaders and ensures World3D material types are loaded for polymorphic JSON parsing.
+    /// Registers the World3D asset loaders, built-in shader modules, and ensures World3D material types are loaded for polymorphic JSON parsing.
     /// </summary>
     /// <param name="assetSystem">The asset system to register with.</param>
-    public static void RegisterLoaders(AssetSystem assetSystem)
+    /// <param name="shaderModules">Optional shader module catalog to register built-in World3D modules into.</param>
+    public static void RegisterLoaders(AssetSystem assetSystem, ShaderModuleCatalog? shaderModules = null)
     {
         ArgumentNullException.ThrowIfNull(assetSystem);
         _ = typeof(PbrMaterialAsset);
+        shaderModules?.RegisterBuiltIns(AlcoWorld3DShaders.BuiltInModules);
         assetSystem.RegisterAssetLoader(new AssetLoaderMeshAsset());
         assetSystem.RegisterAssetLoader(new AssetLoaderModelAsset());
     }

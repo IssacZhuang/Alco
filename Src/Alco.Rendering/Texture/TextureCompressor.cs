@@ -46,12 +46,29 @@ public sealed unsafe class TextureCompressor
         public Extent2D Extent;
     }
 
+    private static readonly Assembly ShaderAssembly = typeof(TextureCompressor).Assembly;
+    private static readonly ShaderModule CommonLibrary =
+        ShaderModule.FromEmbedded(ShaderAssembly, "AlcoRendering_TextureCompression.slang");
+    private static readonly ShaderModule LegacyLibrary =
+        ShaderModule.FromEmbedded(ShaderAssembly, "AlcoRendering_TextureCompressionLegacy.slang", imports: [CommonLibrary]);
+    private static readonly ShaderModule Bc7Library =
+        ShaderModule.FromEmbedded(ShaderAssembly, "AlcoRendering_TextureCompressionBc7.slang", imports: [CommonLibrary]);
+    private static readonly ShaderModule[] EncoderModules =
+    [
+        ShaderModule.FromEmbedded(ShaderAssembly, "TextureCompressBc1.slang", imports: [LegacyLibrary]),
+        ShaderModule.FromEmbedded(ShaderAssembly, "TextureCompressBc2.slang", imports: [LegacyLibrary]),
+        ShaderModule.FromEmbedded(ShaderAssembly, "TextureCompressBc3.slang", imports: [LegacyLibrary]),
+        ShaderModule.FromEmbedded(ShaderAssembly, "TextureCompressBc4.slang", imports: [LegacyLibrary]),
+        ShaderModule.FromEmbedded(ShaderAssembly, "TextureCompressBc4Snorm.slang", imports: [LegacyLibrary]),
+        ShaderModule.FromEmbedded(ShaderAssembly, "TextureCompressBc5.slang", imports: [LegacyLibrary]),
+        ShaderModule.FromEmbedded(ShaderAssembly, "TextureCompressBc7.slang", imports: [Bc7Library]),
+    ];
+
     private readonly RenderingSystem _rendering;
     private readonly ShaderSystem _shaderSystem;
     private readonly Shader?[] _shaders = new Shader?[EncoderSlotCount];
     private readonly Material?[,] _materials = new Material?[EncoderSlotCount, 2];
     private readonly Lock _cacheLock = new();
-    private bool _librariesRegistered;
 
     /// <summary>Initializes a GPU block compressor backed by <paramref name="rendering"/>.</summary>
     /// <param name="rendering">The rendering system owning descriptor heaps and command submission.</param>
@@ -438,46 +455,18 @@ public sealed unsafe class TextureCompressor
             if (cached != null)
                 return cached;
 
-            EnsureLibrariesRegisteredLocked();
+            ShaderModule module = EncoderModules[(int)slot];
             Shader? shader = _shaders[(int)slot];
             if (shader == null)
             {
-                string moduleName = GetModuleName(slot);
-                string source = LoadEmbeddedShaderSource(moduleName + ".slang");
-                shader = _shaderSystem.GetShaderFromSource(moduleName, moduleName + ".slang", source, ShaderKind.Compute, moduleName);
+                shader = _shaderSystem.GetShader(module, ShaderKind.Compute, module.Name);
                 _shaders[(int)slot] = shader;
             }
 
-            Material material = shader.CreateMaterial($"{GetModuleName(slot)}_{srgbFlag}", srgbFlag);
+            Material material = shader.CreateMaterial($"{module.Name}_{srgbFlag}", srgbFlag);
             Volatile.Write(ref _materials[(int)slot, srgbFlag], material);
             return material;
         }
-    }
-
-    private void EnsureLibrariesRegisteredLocked()
-    {
-        if (_librariesRegistered)
-            return;
-
-        RegisterLibraryModule("AlcoRendering_TextureCompression");
-        RegisterLibraryModule("AlcoRendering_TextureCompressionLegacy");
-        RegisterLibraryModule("AlcoRendering_TextureCompressionBc7");
-        _librariesRegistered = true;
-    }
-
-    private void RegisterLibraryModule(string moduleName)
-    {
-        string fileName = moduleName + ".slang";
-        _shaderSystem.Compiler.RegisterVirtualModule(moduleName, fileName, LoadEmbeddedShaderSource(fileName));
-    }
-
-    private static string LoadEmbeddedShaderSource(string logicalName)
-    {
-        Assembly assembly = typeof(TextureCompressor).Assembly;
-        using Stream stream = assembly.GetManifestResourceStream(logicalName)
-            ?? throw new FileNotFoundException($"Embedded compression shader '{logicalName}' was not found in {assembly.FullName}.");
-        using StreamReader reader = new(stream);
-        return reader.ReadToEnd();
     }
 
     private static Extent2D GetMipExtent(Extent2D mipZero, uint mip)
@@ -520,16 +509,4 @@ public sealed unsafe class TextureCompressor
                 return false;
         }
     }
-
-    private static string GetModuleName(EncoderSlot slot) => slot switch
-    {
-        EncoderSlot.Bc1 => "TextureCompressBc1",
-        EncoderSlot.Bc2 => "TextureCompressBc2",
-        EncoderSlot.Bc3 => "TextureCompressBc3",
-        EncoderSlot.Bc4 => "TextureCompressBc4",
-        EncoderSlot.Bc4Snorm => "TextureCompressBc4Snorm",
-        EncoderSlot.Bc5 => "TextureCompressBc5",
-        EncoderSlot.Bc7 => "TextureCompressBc7",
-        _ => throw new ArgumentOutOfRangeException(nameof(slot), slot, null),
-    };
 }

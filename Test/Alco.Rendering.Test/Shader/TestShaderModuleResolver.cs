@@ -132,7 +132,7 @@ public class TestShaderModuleResolver
         };
         using ShaderSystem shaders = host.RenderingSystem.CreateShaderSystem(options);
 
-        Shader resolved = shaders.GetShader("VirtualTestModule");
+        Shader resolved = shaders.GetShader(ShaderModule.FromExternal("VirtualTestModule"));
         Assert.That(resolved.Name, Is.EqualTo("VirtualTestModule"));
         Assert.That(resolved.Kind, Is.EqualTo(ShaderKind.Graphics));
     }
@@ -164,7 +164,7 @@ public class TestShaderModuleResolver
                 SearchPaths = [directory],
                 ValidateAbi = false,
             });
-            CompiledShader compiled = compiler.CompileSource("test_disk_entry", path, source, ShaderPipelineKind.Graphics);
+            CompiledShader compiled = compiler.Compile(ShaderModule.FromSource("test_disk_entry", source, path), ShaderPipelineKind.Graphics);
             Assert.That(compiled.Stages.Any(stage => stage.Stage == ShaderStageKind.Vertex), Is.True);
             Assert.That(compiled.Stages.Any(stage => stage.Stage == ShaderStageKind.Pixel), Is.True);
         }

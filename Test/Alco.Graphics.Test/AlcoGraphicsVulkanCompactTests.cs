@@ -203,7 +203,7 @@ public sealed class AlcoGraphicsVulkanCompactTests
         RenderContext context = new(system);
         try
         {
-            Shader shader = system.Shaders.GetShaderFromSource("vkc_compute_write", "vkc_compute_write.slang", ComputeWriteShaderSource);
+            Shader shader = system.Shaders.GetShader(ShaderModule.FromSource("vkc_compute_write", ComputeWriteShaderSource));
             Buffer output = system.CreateBuffer(4 * (ulong)sizeof(Vector4));
             Material material = shader.CreateMaterial();
             material.SetBuffer("Output", output);
@@ -255,7 +255,7 @@ public sealed class AlcoGraphicsVulkanCompactTests
         RenderContext context = new(system);
         try
         {
-            Shader shader = system.Shaders.GetShaderFromSource("vkc_bindless_quad", "vkc_bindless_quad.slang", QuadShaderSource);
+            Shader shader = system.Shaders.GetShader(ShaderModule.FromSource("vkc_bindless_quad", QuadShaderSource));
             Texture target = system.CreateTexture(new TextureDesc
             {
                 Extent = new Extent3D(4, 4, 1),
@@ -414,8 +414,8 @@ public sealed class AlcoGraphicsVulkanCompactTests
         RenderContext context = new(system);
         try
         {
-            Shader floatShader = system.Shaders.GetShaderFromSource("vkc_rw_float", "vkc_rw_float.slang", floatRwShader);
-            Shader uintShader = system.Shaders.GetShaderFromSource("vkc_rw_uint", "vkc_rw_uint.slang", uintRwShader);
+            Shader floatShader = system.Shaders.GetShader(ShaderModule.FromSource("vkc_rw_float", floatRwShader));
+            Shader uintShader = system.Shaders.GetShader(ShaderModule.FromSource("vkc_rw_uint", uintRwShader));
             Texture tex16f = system.CreateTexture(new TextureDesc
             {
                 Extent = new Extent3D(2, 2, 1),
@@ -549,7 +549,7 @@ public sealed class AlcoGraphicsVulkanCompactTests
         RenderContext context = new(system);
         try
         {
-            Shader shader = system.Shaders.GetShaderFromSource("vkc_atomics_struct", "vkc_atomics_struct.slang", shaderSource);
+            Shader shader = system.Shaders.GetShader(ShaderModule.FromSource("vkc_atomics_struct", shaderSource));
             ulong structStride = (ulong)sizeof(MixedTestRecord);
             Buffer input = system.CreateBuffer(4 * structStride);
             Buffer output = system.CreateBuffer(4 * structStride);
@@ -648,7 +648,7 @@ public sealed class AlcoGraphicsVulkanCompactTests
         RenderContext context = new(system);
         try
         {
-            Shader shader = system.Shaders.GetShaderFromSource("vkc_msaa_depth", "vkc_msaa_depth.slang", depthQuadSource);
+            Shader shader = system.Shaders.GetShader(ShaderModule.FromSource("vkc_msaa_depth", depthQuadSource));
             Texture msaaColor = system.CreateTexture(new TextureDesc
             {
                 Extent = new Extent3D(4, 4, 1),
@@ -749,7 +749,7 @@ public sealed class AlcoGraphicsVulkanCompactTests
     {
         GPUDevice device = CreateVulkanCompactOrIgnore();
         using ShaderCompiler compiler = new(device);
-        CompiledShader compiled = compiler.CompileSource("vkc_suspend_resume", "vkc_suspend_resume.slang", QuadShaderSource);
+        CompiledShader compiled = compiler.Compile(ShaderModule.FromSource("vkc_suspend_resume", QuadShaderSource));
         GPUPipeline pipeline = device.CreateGraphicsPipeline(new GraphicsPipelineDesc
         {
             Vertex = compiled.GetGpuStage(ShaderStageKind.Vertex),
@@ -863,7 +863,7 @@ public sealed class AlcoGraphicsVulkanCompactTests
     public void VulkanCompact_DefaultTarget_PreservesNativeInt64Path()
     {
         using ShaderCompiler compiler = new(ShaderTarget.SpirvCompact);
-        CompiledShader compiled = compiler.CompileSource("vkc_native_int64_default", "vkc_native_int64_default.slang", ComputeWriteShaderSource);
+        CompiledShader compiled = compiler.Compile(ShaderModule.FromSource("vkc_native_int64_default", ComputeWriteShaderSource));
         ReadOnlySpan<byte> code = compiled.GetGpuStage(ShaderStageKind.Compute).Code;
         Assert.That(HasSpirvCapability(code, 11u), Is.True);
     }

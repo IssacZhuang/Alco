@@ -9,14 +9,17 @@ namespace Alco.ImGUI;
 /// </summary>
 public static class ImGUIResourceHelper
 {
+    /// <summary>Embedded shader module used to render ImGui geometry.</summary>
+    public static readonly ShaderModule ImGUIShaderModule =
+        ShaderModule.FromEmbedded(typeof(ImGUIResourceHelper).Assembly, "Alco.ImGUI.ImGUI.slang", name: "ImGUI");
+
     /// <summary>Gets or compiles the shared shader used to render ImGui geometry.</summary>
     /// <param name="shaderSystem">The shader system that compiles and caches the shader.</param>
     /// <returns>The compiled ImGui shader.</returns>
     public static Shader GetImGUIShader(ShaderSystem shaderSystem)
     {
         ArgumentNullException.ThrowIfNull(shaderSystem);
-        string source = GetEmbeddedResourceString("ImGUI.slang");
-        return shaderSystem.GetShaderFromSource("ImGUI", "ImGUI.slang", source, ShaderKind.Graphics, "ImGUI");
+        return shaderSystem.GetShader(ImGUIShaderModule, ShaderKind.Graphics, ImGUIShaderModule.Name);
     }
 
     /// <summary>

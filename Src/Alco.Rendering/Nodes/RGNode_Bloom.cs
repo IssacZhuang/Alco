@@ -136,6 +136,22 @@ public sealed unsafe class RGNode_Bloom : IRenderGraphNode
         public Vector3 Tint;
     }
 
+    private static readonly Assembly ShaderAssembly = typeof(RGNode_Bloom).Assembly;
+    private static readonly ShaderModule CommonModule =
+        ShaderModule.FromEmbedded(ShaderAssembly, "AlcoRendering_Bloom.slang", imports: [RGNode_AutoExposure.CommonModule]);
+    private static readonly ShaderModule SetupModule =
+        ShaderModule.FromEmbedded(ShaderAssembly, "BloomSetup.slang", imports: [CommonModule]);
+    private static readonly ShaderModule DownsampleModule =
+        ShaderModule.FromEmbedded(ShaderAssembly, "BloomDownsample.slang", imports: [CommonModule]);
+    private static readonly ShaderModule GaussianHModule =
+        ShaderModule.FromEmbedded(ShaderAssembly, "BloomGaussianH.slang", imports: [CommonModule]);
+    private static readonly ShaderModule GaussianVModule =
+        ShaderModule.FromEmbedded(ShaderAssembly, "BloomGaussianV.slang", imports: [CommonModule]);
+    private static readonly ShaderModule CompositeModule =
+        ShaderModule.FromEmbedded(ShaderAssembly, "BloomComposite.slang", imports: [CommonModule]);
+    private static readonly ShaderModule BlitModule =
+        ShaderModule.FromEmbedded(ShaderAssembly, "BloomBlit.slang", imports: [CommonModule]);
+
     private readonly RenderingSystem _rendering;
     private readonly RenderChain? _chain;
     private readonly Func<RenderGraphBuilder, RGTexture>? _inputProvider;
@@ -221,21 +237,12 @@ public sealed unsafe class RGNode_Bloom : IRenderGraphNode
         Name = name;
 
         ShaderSystem shaderSystem = shaders ?? rendering.Shaders;
-        shaderSystem.Compiler.RegisterVirtualModule(
-            "AlcoRendering_AutoExposure",
-            "AlcoRendering_AutoExposure.slang",
-            LoadEmbeddedShaderSource("AlcoRendering_AutoExposure.slang"));
-        shaderSystem.Compiler.RegisterVirtualModule(
-            "AlcoRendering_Bloom",
-            "AlcoRendering_Bloom.slang",
-            LoadEmbeddedShaderSource("AlcoRendering_Bloom.slang"));
-
-        _setupShader = LoadBloomShader(shaderSystem, "BloomSetup", ShaderKind.Compute);
-        _downsampleShader = LoadBloomShader(shaderSystem, "BloomDownsample", ShaderKind.Compute);
-        _gaussianHShader = LoadBloomShader(shaderSystem, "BloomGaussianH", ShaderKind.Compute);
-        _gaussianVShader = LoadBloomShader(shaderSystem, "BloomGaussianV", ShaderKind.Compute);
-        _compositeComputeShader = LoadBloomShader(shaderSystem, "BloomComposite", ShaderKind.Compute);
-        Shader blitShader = LoadBloomShader(shaderSystem, "BloomBlit", ShaderKind.Graphics);
+        _setupShader = shaderSystem.GetShader(SetupModule, ShaderKind.Compute);
+        _downsampleShader = shaderSystem.GetShader(DownsampleModule, ShaderKind.Compute);
+        _gaussianHShader = shaderSystem.GetShader(GaussianHModule, ShaderKind.Compute);
+        _gaussianVShader = shaderSystem.GetShader(GaussianVModule, ShaderKind.Compute);
+        _compositeComputeShader = shaderSystem.GetShader(CompositeModule, ShaderKind.Compute);
+        Shader blitShader = shaderSystem.GetShader(BlitModule, ShaderKind.Graphics);
 
         VerifyRootLayout<BloomSetupRoot>(_setupShader, "BloomSetupRoot");
         VerifyRootLayout<BloomDownsampleRoot>(_downsampleShader, "BloomDownsampleRoot");
@@ -767,16 +774,6 @@ public sealed unsafe class RGNode_Bloom : IRenderGraphNode
         compute.Dispatch(shader, in rootData, new Extent3D(groupCountX, groupCountY, 1u));
     }
 
-    private static Shader LoadBloomShader(ShaderSystem shaderSystem, string moduleName, ShaderKind kind)
-    {
-        return shaderSystem.GetShaderFromSource(
-            moduleName,
-            moduleName + ".slang",
-            LoadEmbeddedShaderSource(moduleName + ".slang"),
-            kind,
-            moduleName);
-    }
-
     private static void VerifyRootLayout<TRoot>(Shader shader, string rootTypeName) where TRoot : unmanaged
     {
         if ((uint)sizeof(TRoot) != shader.Root.SizeBytes || !shader.Reflection.MatchesStructLayout<TRoot>(rootTypeName))
@@ -784,14 +781,5 @@ public sealed unsafe class RGNode_Bloom : IRenderGraphNode
             throw new InvalidOperationException(
                 $"Shader '{shader.Name}' root struct '{rootTypeName}' ({shader.Root.SizeBytes}B) does not match {typeof(TRoot).Name} ({sizeof(TRoot)}B).");
         }
-    }
-
-    private static string LoadEmbeddedShaderSource(string logicalName)
-    {
-        Assembly assembly = typeof(RGNode_Bloom).Assembly;
-        using Stream stream = assembly.GetManifestResourceStream(logicalName)
-            ?? throw new FileNotFoundException($"Embedded shader '{logicalName}' was not found in {assembly.FullName}.");
-        using StreamReader reader = new(stream, Encoding.UTF8);
-        return reader.ReadToEnd();
     }
 }

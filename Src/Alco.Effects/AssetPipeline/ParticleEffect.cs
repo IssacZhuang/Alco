@@ -45,8 +45,6 @@ public sealed class ParticleEffect2D : ParticleEffect
     {
         base.OnDeserialized();
         _groups.RemoveAll(group => group == null!);
-        foreach (ParticleGroup2D group in _groups)
-            group.Normalize();
     }
 }
 
@@ -67,8 +65,6 @@ public sealed class ParticleEffect3D : ParticleEffect
     {
         base.OnDeserialized();
         _groups.RemoveAll(group => group == null!);
-        foreach (ParticleGroup3D group in _groups)
-            group.Normalize();
     }
 }
 
@@ -165,11 +161,11 @@ public abstract class ParticleGroup
     public ParticleSimulationSpace SimulationSpace { get; set; } = ParticleSimulationSpace.World;
 
     /// <summary>
-    /// The slang shader module name defining this group's simulation behavior:
+    /// The shader module defining this group's simulation behavior:
     /// exports one struct implementing <c>IParticleBehavior2D</c> (2D) or
     /// <c>IParticleBehavior3D</c> (3D); null selects the built-in default behavior.
     /// </summary>
-    public string? Behavior { get; set; }
+    public ShaderModule? Behavior { get; set; }
 
     /// <summary>
     /// The material asset (<c>.amat</c>) defining the group's visuals: its surface
@@ -185,16 +181,6 @@ public abstract class ParticleGroup
     /// slot or white.
     /// </summary>
     public Image? Texture { get; set; }
-
-    /// <summary>Normalizes authored string fields after deserialization.</summary>
-    internal void Normalize()
-    {
-        if (Behavior != null)
-        {
-            string trimmed = Behavior.Trim().Replace('-', '_');
-            Behavior = trimmed.Length == 0 ? null : trimmed;
-        }
-    }
 
     /// <summary>
     /// The blend state preset name (<c>"AlphaBlend"</c>, <c>"Additive"</c>, …);

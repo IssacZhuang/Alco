@@ -283,7 +283,7 @@ public sealed class TestEffectsConcurrency
         using var sys2D = new GpuParticleSystem2D(host.RenderingSystem, host.Shaders, particleCapacity: 1024, emitterSlots: 64);
         using var sys3D = new GpuParticleSystem3D(host.RenderingSystem, host.Shaders, particleCapacity: 1024, emitterSlots: 64);
 
-        var mat = new MaterialAsset { Name = "mod_test", Surface = "TestParticleSurface" };
+        var mat = new MaterialAsset { Name = "mod_test", Surface = ShaderModule.FromExternal("TestParticleSurface") };
         var eff2D = new ParticleEffect2D { Name = "m2d", Groups = [new ParticleGroup2D { Name = "G", MaxParticles = 64, Material = mat }] };
         var eff3D = new ParticleEffect3D { Name = "m3d", Groups = [new ParticleGroup3D { Name = "G", MaxParticles = 64, Material = mat }] };
 

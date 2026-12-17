@@ -58,7 +58,7 @@ public class BenchmarkRenderer
 
         Shader sceneShader = AlcoSprite2DShaders.ComposeSpriteSceneSurface(
             renderingSystem.Shaders,
-            AlcoSprite2DShaders.SpriteSceneSurfaceStandardModule,
+            AlcoSprite2DShaders.SpriteSceneSurfaceStandard,
             "BenchmarkSpriteScene");
         Material sceneMaterial = sceneShader.CreateMaterial("BenchmarkSpriteSceneMat", false);
         uint bucketId = _spriteScene.RegisterBucket(new SpriteSceneBucketDesc(0, sceneMaterial, DepthStencilState.None));

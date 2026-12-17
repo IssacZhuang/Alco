@@ -83,9 +83,7 @@ public unsafe class TestSpriteScene2D
         public uint Mode;
     }
 
-    private const string CustomSurfaceModule = "TestCustomSpriteSceneSurface";
-
-    private const string CustomSurfaceSource = """
+    private static readonly ShaderModule s_customSurfaceModule = ShaderModule.FromSource("TestCustomSpriteSceneSurface", """
         #language slang 2025
         module TestCustomSpriteSceneSurface;
 
@@ -151,7 +149,7 @@ public unsafe class TestSpriteScene2D
                 return p.AlphaCutoff > 0.0 ? p.AlphaCutoff : 0.5;
             }
         }
-        """;
+        """, imports: [AlcoSprite2DShaders.SpriteSceneSurfaceContract]);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct CustomSurfaceParams
@@ -176,57 +174,14 @@ public unsafe class TestSpriteScene2D
             return;
         }
 
-        ShaderCompilerOptions options = Utility.CreateShaderOptions(AlcoSprite2DShaders.CreateFileResolver());
-        using ShaderCompiler compiler = new(target, options);
+        using ShaderCompiler compiler = new(target, Utility.CreateShaderOptions());
 
-        foreach (string moduleName in AlcoSprite2DShaders.BuiltInModuleOrder)
-        {
-            _ = compiler.LoadModuleFromSource(
-                moduleName,
-                moduleName + ".slang",
-                AlcoSprite2DShaders.LoadEmbeddedSource(moduleName + ".slang"));
-        }
-
-        _ = compiler.LoadModuleFromSource(
-            CustomSurfaceModule,
-            CustomSurfaceModule + ".slang",
-            CustomSurfaceSource);
-
-        CompiledShader scatter = compiler.CompileSource(
-            AlcoSprite2DShaders.GpuInstanceScatterModule,
-            AlcoSprite2DShaders.GpuInstanceScatterModule + ".slang",
-            AlcoSprite2DShaders.LoadEmbeddedSource("GpuInstanceScatter.slang"),
-            ShaderPipelineKind.Compute);
-
-        CompiledShader resetArgs = compiler.CompileSource(
-            AlcoSprite2DShaders.SpriteSceneResetArgsModule,
-            AlcoSprite2DShaders.SpriteSceneResetArgsModule + ".slang",
-            AlcoSprite2DShaders.LoadEmbeddedSource("SpriteSceneResetArgs.slang"),
-            ShaderPipelineKind.Compute);
-
-        CompiledShader cull = compiler.CompileSource(
-            AlcoSprite2DShaders.SpriteSceneCullModule,
-            AlcoSprite2DShaders.SpriteSceneCullModule + ".slang",
-            AlcoSprite2DShaders.LoadEmbeddedSource("SpriteSceneCull.slang"),
-            ShaderPipelineKind.Compute);
-
-        CompiledShader sortPrepare = compiler.CompileSource(
-            AlcoSprite2DShaders.SpriteSceneSortPrepareModule,
-            AlcoSprite2DShaders.SpriteSceneSortPrepareModule + ".slang",
-            AlcoSprite2DShaders.LoadEmbeddedSource("SpriteSceneSortPrepare.slang"),
-            ShaderPipelineKind.Compute);
-
-        CompiledShader sortLocal = compiler.CompileSource(
-            AlcoSprite2DShaders.SpriteSceneSortLocalModule,
-            AlcoSprite2DShaders.SpriteSceneSortLocalModule + ".slang",
-            AlcoSprite2DShaders.LoadEmbeddedSource("SpriteSceneSortLocal.slang"),
-            ShaderPipelineKind.Compute);
-
-        CompiledShader sortGlobal = compiler.CompileSource(
-            AlcoSprite2DShaders.SpriteSceneSortGlobalModule,
-            AlcoSprite2DShaders.SpriteSceneSortGlobalModule + ".slang",
-            AlcoSprite2DShaders.LoadEmbeddedSource("SpriteSceneSortGlobal.slang"),
-            ShaderPipelineKind.Compute);
+        CompiledShader scatter = compiler.Compile(AlcoSprite2DShaders.GpuInstanceScatter, ShaderPipelineKind.Compute);
+        CompiledShader resetArgs = compiler.Compile(AlcoSprite2DShaders.SpriteSceneResetArgs, ShaderPipelineKind.Compute);
+        CompiledShader cull = compiler.Compile(AlcoSprite2DShaders.SpriteSceneCull, ShaderPipelineKind.Compute);
+        CompiledShader sortPrepare = compiler.Compile(AlcoSprite2DShaders.SpriteSceneSortPrepare, ShaderPipelineKind.Compute);
+        CompiledShader sortLocal = compiler.Compile(AlcoSprite2DShaders.SpriteSceneSortLocal, ShaderPipelineKind.Compute);
+        CompiledShader sortGlobal = compiler.Compile(AlcoSprite2DShaders.SpriteSceneSortGlobal, ShaderPipelineKind.Compute);
 
         Assert.Multiple(() =>
         {
@@ -239,19 +194,19 @@ public unsafe class TestSpriteScene2D
             Assert.That(sortGlobal.Reflection.MatchesStructLayout<ExpectedSpriteSceneSortGlobalRoot>("SpriteSceneSortGlobalRoot"), Is.True);
         });
 
-        (string Surface, uint ExpectedMinTailBytes)[] surfaces =
+        (ShaderModule Surface, uint ExpectedMinTailBytes)[] surfaces =
         [
-            (AlcoSprite2DShaders.SpriteSceneSurfaceStandardModule, 4u),
-            (CustomSurfaceModule, (uint)sizeof(CustomSurfaceParams)),
+            (AlcoSprite2DShaders.SpriteSceneSurfaceStandard, 4u),
+            (s_customSurfaceModule, (uint)sizeof(CustomSurfaceParams)),
         ];
 
         string[] alphaSpecs = ["false", "true"];
-        foreach ((string surface, uint expectedTail) in surfaces)
+        foreach ((ShaderModule surface, uint expectedTail) in surfaces)
         {
             foreach (string alphaSpec in alphaSpecs)
             {
                 CompiledShader composed = compiler.CompileComposed(
-                    AlcoSprite2DShaders.SpriteScenePassTemplateModule,
+                    AlcoSprite2DShaders.SpriteScenePassTemplate,
                     surface,
                     ShaderPipelineKind.Graphics,
                     new ShaderCompileOptions { SpecializationArgs = [alphaSpec] });
@@ -469,7 +424,7 @@ public unsafe class TestSpriteScene2D
             Texture swapTexture = CreateRgbaTexture(rendering, 4, 4, (255, 255, 255, 255));
 
             Shader stdShader = AlcoSprite2DShaders.ComposeSpriteSceneSurface(
-                rendering.Shaders, AlcoSprite2DShaders.SpriteSceneSurfaceStandardModule, "TestScene8192");
+                rendering.Shaders, AlcoSprite2DShaders.SpriteSceneSurfaceStandard, "TestScene8192");
             Material stdMat = stdShader.CreateMaterial("TestScene8192Mat", false);
 
             using var scene = new SpriteScene2D(rendering);
@@ -672,13 +627,9 @@ public unsafe class TestSpriteScene2D
             Texture texSplitMask = CreateSplitMaskTexture(rendering, 16);
 
             Shader stdShader = AlcoSprite2DShaders.ComposeSpriteSceneSurface(
-                rendering.Shaders, AlcoSprite2DShaders.SpriteSceneSurfaceStandardModule, "MultiStd");
-            Shader customShader = AlcoSprite2DShaders.ComposeSpriteSceneSurfaceFromSource(
-                rendering.Shaders,
-                CustomSurfaceModule,
-                CustomSurfaceModule + ".slang",
-                CustomSurfaceSource,
-                "MultiCustom");
+                rendering.Shaders, AlcoSprite2DShaders.SpriteSceneSurfaceStandard, "MultiStd");
+            Shader customShader = AlcoSprite2DShaders.ComposeSpriteSceneSurface(
+                rendering.Shaders, s_customSurfaceModule, "MultiCustom");
 
             Material layerMat = stdShader.CreateMaterial("MultiLayerMat", false);
             layerMat.Blend = BlendState.AlphaBlend;
@@ -845,7 +796,7 @@ public unsafe class TestSpriteScene2D
             Texture texGreen = CreateRgbaTexture(rendering, 2, 2, (0, 255, 0, 255));
 
             Shader stdShader = AlcoSprite2DShaders.ComposeSpriteSceneSurface(
-                rendering.Shaders, AlcoSprite2DShaders.SpriteSceneSurfaceStandardModule, "TestOver96Std");
+                rendering.Shaders, AlcoSprite2DShaders.SpriteSceneSurfaceStandard, "TestOver96Std");
             Material stdMat = stdShader.CreateMaterial("TestOver96StdMat", false);
 
             using var scene = new SpriteScene2D(rendering);
@@ -942,7 +893,7 @@ public unsafe class TestSpriteScene2D
             Texture texWhite = CreateRgbaTexture(rendering, 2, 2, (255, 255, 255, 255));
 
             Shader stdShader = AlcoSprite2DShaders.ComposeSpriteSceneSurface(
-                rendering.Shaders, AlcoSprite2DShaders.SpriteSceneSurfaceStandardModule, "TestSortStd");
+                rendering.Shaders, AlcoSprite2DShaders.SpriteSceneSurfaceStandard, "TestSortStd");
             Material alphaMat = stdShader.CreateMaterial("TestSortAlphaMat", false);
             alphaMat.Blend = BlendState.AlphaBlend;
 

@@ -33,6 +33,7 @@ IDisposable
 
     private readonly BuiltInAssets _builtInAssets;
     private readonly AssetSystem _assetSystem;
+    private readonly ShaderModuleCatalog _shaderModules;
 
     private readonly RenderingSystem _renderingSystem;
     private readonly GlyphCache _glyphCache;
@@ -258,6 +259,19 @@ IDisposable
         get => _profiler.P99FrameTime;
     }
 
+    /// <summary>Gets the catalog resolving shader modules across project assets and built-in engine modules.</summary>
+    public ShaderModuleCatalog ShaderModules
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => _shaderModules;
+    }
+
+    /// <summary>Registers subsystem-provided built-in shader modules into the engine's <see cref="ShaderModules"/> catalog.</summary>
+    /// <param name="catalog">The shader module catalog to populate.</param>
+    protected virtual void RegisterBuiltInShaderModules(ShaderModuleCatalog catalog)
+    {
+    }
+
     /// <summary>
     /// Check if the engine is disposed
     /// </summary>
@@ -296,6 +310,8 @@ IDisposable
         _synchronizationContext = new GameSynchronizationContext();
         bool ownsAssetSystem = assetSystem == null;
         _assetSystem = assetSystem ?? new AssetSystem(this, _setting.Assets.IsProfilingEnabled);
+        _shaderModules = new ShaderModuleCatalog(_assetSystem);
+        RegisterBuiltInShaderModules(_shaderModules);
 
         bool headless = _setting.Platform is ConsolePlatform || !_setting.HasGPU;
         _graphicsDevice = CreateGraphicsDevice(_setting.Graphics, headless);
@@ -320,7 +336,7 @@ IDisposable
         _svgAtlasCache = new SvgAtlasCache(_renderingSystem);
         _imageUploadQueue = new ImageUploadQueue(_renderingSystem);
 
-        _builtInAssets = new BuiltInAssets(_assetSystem, _renderingSystem.Shaders);
+        _builtInAssets = new BuiltInAssets(_assetSystem, _renderingSystem.Shaders, _shaderModules);
 
         _audioDevice = CreateAudioDevice(_setting.Audio);
 

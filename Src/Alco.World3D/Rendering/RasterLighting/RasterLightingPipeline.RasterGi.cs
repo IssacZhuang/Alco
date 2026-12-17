@@ -20,7 +20,7 @@ public sealed partial class World3DScene
         private readonly List<StaticDirtyBounds> _dirtyVoxelStaticBounds = [];
         private readonly List<MipDispatchDesc> _voxelMipDispatches = [];
         private readonly List<uint> _activeSurfaceBuckets = [];
-        private readonly Dictionary<string, Shader> _voxelSurfaceShaders = new(StringComparer.Ordinal);
+        private readonly Dictionary<ShaderModule, Shader> _voxelSurfaceShaders = new();
         private readonly Texture?[] _voxelVolumes = new Texture?[World3DVoxelClipmap.CascadeCount];
 
         private GpuBuffer? _voxelDummyBuffer;
@@ -588,12 +588,7 @@ public sealed partial class World3DScene
                 return;
 
             ShaderSystem shaders = _scene._system.Shaders;
-            ShaderCompiler compiler = shaders.Compiler;
-            compiler.RegisterVirtualModule("World3DVoxelCommon", "World3DVoxelCommon.slang", ReadWorldShader("World3DVoxelCommon"));
-            compiler.RegisterVirtualModule("World3DVoxelVoxelize", "World3DVoxelVoxelize.slang", ReadWorldShader("World3DVoxelVoxelize"));
-
-            IReadOnlyList<ShaderTypeLayout> commonTypes = compiler.LoadModuleFromSource(
-                "World3DVoxelCommon", "World3DVoxelCommon.slang", ReadWorldShader("World3DVoxelCommon")).GetTypes();
+            IReadOnlyList<ShaderTypeLayout> commonTypes = shaders.Compiler.LoadModule(AlcoWorld3DShaders.Get("World3DVoxelCommon")).GetTypes();
             GpuStore.ValidateLayout<World3DVoxelClipmap.CascadeGpu>(commonTypes.First(t => t.TypeName == "World3DVoxelCascadeGpu"));
             GpuStore.ValidateLayout<World3DVoxelClipmap.EvictBoxGpu>(commonTypes.First(t => t.TypeName == "World3DVoxelEvictBoxGpu"));
             GpuStore.ValidateLayout<VoxelCandidateGpu>(commonTypes.First(t => t.TypeName == "World3DVoxelCandidateGpu"));
@@ -611,18 +606,17 @@ public sealed partial class World3DScene
             _voxelMipShader = _scene.LoadSceneCompute<VoxelMipRoot>("World3DVoxelMip");
             _voxelMipChainShader = _scene.LoadSceneCompute<VoxelMipChainRoot>("World3DVoxelMipChain");
             _voxelPropagateShader = _scene.LoadSceneCompute<VoxelPropagateRoot>("World3DVoxelPropagate");
-            const string fallbackModule = "World3DRasterGiVoxelFallback";
-            Shader fallbackShader = shaders.GetShaderFromSource(fallbackModule, fallbackModule + ".slang", ReadWorldShader(fallbackModule), ShaderKind.Compute);
+            Shader fallbackShader = shaders.GetShader(AlcoWorld3DShaders.Get("World3DRasterGiVoxelFallback"), ShaderKind.Compute);
             _rasterGiVoxelFallbackMaterial = SharedGiController.CreateCollectWorkMaterial<RasterGiVoxelFallbackRoot>(fallbackShader, collectWork: false);
             _rasterGiResolveShader = _scene.LoadSceneCompute<RasterGiResolveRoot>("World3DRasterGiResolve");
             _voxelShadersLoaded = true;
         }
 
-        private Shader GetVoxelSurfaceShader(string surfaceModule)
+        private Shader GetVoxelSurfaceShader(ShaderModule surfaceModule)
         {
             if (_voxelSurfaceShaders.TryGetValue(surfaceModule, out Shader? existing))
                 return existing;
-            Shader shader = _scene._system.Shaders.Compose("World3DVoxelVoxelize", surfaceModule, ShaderKind.Compute);
+            Shader shader = _scene._system.Shaders.Compose(AlcoWorld3DShaders.VoxelVoxelizeTemplate, surfaceModule, ShaderKind.Compute);
             ValidateRoot<VoxelVoxelizeRoot>(shader.Reflection.Root
                 ?? throw new InvalidOperationException($"{shader.Name} did not reflect a root layout."));
             _voxelSurfaceShaders.Add(surfaceModule, shader);
@@ -1470,7 +1464,7 @@ public sealed partial class World3DScene
             private void ExecuteVoxelize(in RenderGraphContext context, uint surfaceBucket)
             {
                 World3DScene scene = _pipeline._scene;
-                string module = scene._surfaceBucketModules[(int)surfaceBucket];
+                ShaderModule module = scene._surfaceBucketModules[(int)surfaceBucket];
                 Shader shader = _pipeline.GetVoxelSurfaceShader(module);
                 bool hasDyn = _pipeline._recordedVoxelDynamicActive && _pipeline._voxelDynamicBrickPool != null;
                 GPUBufferView dummy = _pipeline._voxelDummyBuffer!.View;

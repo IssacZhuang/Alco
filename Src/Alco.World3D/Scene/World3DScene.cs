@@ -12,8 +12,6 @@ public sealed partial class World3DScene : IDisposable
     /// <summary>The maximum number of independently resident LODs per geometry.</summary>
     public const int MaxGeometryLods = 4;
 
-    private const string StandardSurfaceModule = "World3DPbrStandard";
-
     private readonly Guid _id = Guid.NewGuid();
     private readonly RenderingSystem _system;
     private readonly GpuStore _gpu;
@@ -21,10 +19,10 @@ public sealed partial class World3DScene : IDisposable
     private RasterLightingPipeline? _rasterLighting;
     private TracerLightingPipeline? _tracerLighting;
     private ILightingPipeline _lightingPipeline;
-    private readonly List<string> _surfaceBucketModules = [StandardSurfaceModule];
-    private readonly Dictionary<string, uint> _surfaceBucketIds = new(StringComparer.Ordinal)
+    private readonly List<ShaderModule> _surfaceBucketModules = [AlcoWorld3DShaders.PbrStandard];
+    private readonly Dictionary<ShaderModule, uint> _surfaceBucketIds = new()
     {
-        [StandardSurfaceModule] = 0u,
+        [AlcoWorld3DShaders.PbrStandard] = 0u,
     };
     private readonly SlotMap<GeometryEntry> _geometries = new();
     private readonly SlotMap<MaterialEntry> _materials = new();
@@ -57,15 +55,8 @@ public sealed partial class World3DScene : IDisposable
         ActiveLightingPipeline = resolvedPipeline;
         _gpu = new GpuStore(system);
         ShaderCompiler compiler = system.Shaders.Compiler;
-        compiler.RegisterVirtualModule("World3DOcclusionCommon", "World3DOcclusionCommon.slang", ReadWorldShader("World3DOcclusionCommon"));
-        compiler.RegisterVirtualModule("World3DAtmosphere", "World3DAtmosphere.slang", ReadWorldShader("World3DAtmosphere"));
-        compiler.RegisterVirtualModule("World3DScreenTrace", "World3DScreenTrace.slang", ReadWorldShader("World3DScreenTrace"));
-        compiler.RegisterVirtualModule("World3DShadowSample", "World3DShadowSample.slang", ReadWorldShader("World3DShadowSample"));
-        compiler.RegisterVirtualModule("World3DLightClusterCommon", "World3DLightClusterCommon.slang", ReadWorldShader("World3DLightClusterCommon"));
-        compiler.RegisterVirtualModule("World3DPointShadowSample", "World3DPointShadowSample.slang", ReadWorldShader("World3DPointShadowSample"));
 
-        IReadOnlyList<ShaderTypeLayout> shadowTypes = compiler.LoadModuleFromSource(
-            "World3DShadowSample", "World3DShadowSample.slang", ReadWorldShader("World3DShadowSample")).GetTypes();
+        IReadOnlyList<ShaderTypeLayout> shadowTypes = compiler.LoadModule(AlcoWorld3DShaders.Get("World3DShadowSample")).GetTypes();
         GpuStore.ValidateLayout<World3DCascadeGpu>(shadowTypes.First(t => t.TypeName == nameof(World3DCascadeGpu)));
         GpuStore.ValidateLayout<World3DShadowFrameGpu>(shadowTypes.First(t => t.TypeName == nameof(World3DShadowFrameGpu)));
 
@@ -768,9 +759,9 @@ public sealed partial class World3DScene : IDisposable
         return true;
     }
 
-    private uint ResolveSurfaceBucket(string? surfaceModule)
+    private uint ResolveSurfaceBucket(ShaderModule? surfaceModule)
     {
-        string module = string.IsNullOrEmpty(surfaceModule) ? StandardSurfaceModule : surfaceModule;
+        ShaderModule module = surfaceModule ?? AlcoWorld3DShaders.PbrStandard;
         if (_surfaceBucketIds.TryGetValue(module, out uint bucket))
             return bucket;
         if (_surfaceBucketModules.Count >= 256)
@@ -815,7 +806,7 @@ public sealed partial class World3DScene : IDisposable
             !IsUnit(desc.Transmission) || (desc.Ior != 0f && !(desc.Ior >= 1f && desc.Ior <= 3f)) ||
             !IsFinite(desc.Emissive) ||
             !IsFinite(new Vector3(desc.BaseColor.X, desc.BaseColor.Y, desc.BaseColor.Z)) || !IsUnit(desc.BaseColor.W) ||
-            desc.AlphaMode > World3DAlphaMode.Blend || (desc.SurfaceModule != null && string.IsNullOrWhiteSpace(desc.SurfaceModule)) ||
+            desc.AlphaMode > World3DAlphaMode.Blend ||
             !TryResolveTexture(desc.BaseColorTexture, out TextureEntry? color) ||
             !TryResolveTexture(desc.NormalTexture, out TextureEntry? normal) ||
             !TryResolveTexture(desc.MetallicRoughnessTexture, out TextureEntry? metallicRoughness) ||
@@ -834,7 +825,7 @@ public sealed partial class World3DScene : IDisposable
         };
         if (sampler == null)
             return false;
-        string moduleKey = string.IsNullOrEmpty(desc.SurfaceModule) ? StandardSurfaceModule : desc.SurfaceModule;
+        ShaderModule moduleKey = desc.SurfaceModule ?? AlcoWorld3DShaders.PbrStandard;
         if (!_surfaceBucketIds.ContainsKey(moduleKey) && _surfaceBucketModules.Count >= 256)
             return false;
         uint surfaceBucket = ResolveSurfaceBucket(moduleKey);

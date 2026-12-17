@@ -150,7 +150,7 @@ internal static class ShaderCompilerTests
         using (ShaderCompiler compiler = new(ShaderTarget.Spirv, new ShaderCompilerOptions { SearchPaths = [] }))
         {
             check(!string.IsNullOrWhiteSpace(compiler.CompilerVersionTag), "ShaderCompiler exposes non-empty CompilerVersionTag");
-            ShaderModule module = compiler.LoadModuleFromSource("embedded_test", "embedded_test.slang", EmbeddedIncludeSource);
+            LoadedShaderModule module = compiler.LoadModule(ShaderModule.FromSource("embedded_test", EmbeddedIncludeSource));
             moduleEntries = module.EntryPoints;
             moduleDeps = module.DependencyPaths;
             implementations = module.FindImplementations("IShadingModel");
@@ -256,20 +256,20 @@ internal static class ShaderCompilerTests
             """;
 
         using ShaderCompiler compiler = new(ShaderTarget.Spirv);
-        CompiledShader graphics = compiler.CompileSource("auto_raster", "auto_raster.slang", rasterSource, ShaderPipelineKind.Graphics);
+        CompiledShader graphics = compiler.Compile(ShaderModule.FromSource("auto_raster", rasterSource), ShaderPipelineKind.Graphics);
         check(graphics.Stages.Count == 2 &&
             graphics.FindStage(ShaderStageKind.Vertex) != null &&
             graphics.FindStage(ShaderStageKind.Pixel) != null,
-            "CompileSource(..., ShaderPipelineKind.Graphics) auto-selects vertex + pixel without manual entry names");
+            "Compile(..., ShaderPipelineKind.Graphics) auto-selects vertex + pixel without manual entry names");
 
         const string computeSource = """
             [shader("compute")]
             [numthreads(4, 2, 1)]
             void csMain() {}
             """;
-        CompiledShader compute = compiler.CompileSource("auto_compute", "auto_compute.slang", computeSource, ShaderPipelineKind.Compute);
+        CompiledShader compute = compiler.Compile(ShaderModule.FromSource("auto_compute", computeSource), ShaderPipelineKind.Compute);
         check(compute.Stages.Count == 1 && compute.GetGpuStage(ShaderStageKind.Compute).ThreadgroupSize.Equals(new Extent3D(4, 2, 1)),
-            "CompileSource(..., ShaderPipelineKind.Compute) auto-selects compute stage and threadgroup size");
+            "Compile(..., ShaderPipelineKind.Compute) auto-selects compute stage and threadgroup size");
 
         bool ambiguousRejected = false;
         try
@@ -278,7 +278,7 @@ internal static class ShaderCompilerTests
                 [shader("compute")] [numthreads(1,1,1)] void passA() {}
                 [shader("compute")] [numthreads(1,1,1)] void passB() {}
                 """;
-            compiler.CompileSource("ambiguous_cs", "ambiguous_cs.slang", ambiguousSource, ShaderPipelineKind.Compute);
+            compiler.Compile(ShaderModule.FromSource("ambiguous_cs", ambiguousSource), ShaderPipelineKind.Compute);
         }
         catch (ShaderCompilationException)
         {
@@ -304,7 +304,7 @@ internal static class ShaderCompilerTests
         using ShaderCompiler validatingCompiler = new(ShaderTarget.Spirv);
         try
         {
-            validatingCompiler.CompileSource("bad_abi", "bad_abi.slang", badGlobalSource, ShaderPipelineKind.Compute);
+            validatingCompiler.Compile(ShaderModule.FromSource("bad_abi", badGlobalSource), ShaderPipelineKind.Compute);
         }
         catch (ShaderCompilationException exception)
         {
@@ -315,7 +315,7 @@ internal static class ShaderCompilerTests
             "ValidateAbi rejects forbidden global resource bindings outside GPU_ROOT");
 
         using ShaderCompiler nonValidatingCompiler = new(ShaderTarget.Spirv, new ShaderCompilerOptions { ValidateAbi = false });
-        CompiledShader optedOut = nonValidatingCompiler.CompileSource("bad_abi_optout", "bad_abi_optout.slang", badGlobalSource,
+        CompiledShader optedOut = nonValidatingCompiler.Compile(ShaderModule.FromSource("bad_abi_optout", badGlobalSource),
             ShaderPipelineKind.Compute);
         check(optedOut.Stages.Count == 1 && optedOut.Reflection.Globals.Count > 0,
             "ValidateAbi = false permits compiling shaders with non-ABI global bindings");
@@ -357,8 +357,8 @@ internal static class ShaderCompilerTests
             if (!ShaderCompiler.IsTargetSupported(target))
                 continue;
             using ShaderCompiler compiler = new(target);
-            CompiledShader compiled = compiler.CompileSource($"ray_query_{target}", "ray_query_test.slang",
-                rayQuerySource, ShaderPipelineKind.Compute);
+            CompiledShader compiled = compiler.Compile(ShaderModule.FromSource($"ray_query_{target}", rayQuerySource, "ray_query_test.slang"),
+                ShaderPipelineKind.Compute);
             ShaderStage stage = compiled.GetGpuStage(ShaderStageKind.Compute);
             bool hasGlobalAs = compiled.Reflection.Globals.Any(g =>
                 g.Type.Kind == ShaderTypeKind.AccelerationStructure &&
@@ -374,8 +374,8 @@ internal static class ShaderCompilerTests
         {
             try
             {
-                compactCompiler.CompileSource("ray_query_compact_fail", "ray_query_test.slang",
-                    rayQuerySource, ShaderPipelineKind.Compute);
+                compactCompiler.Compile(ShaderModule.FromSource("ray_query_compact_fail", rayQuerySource, "ray_query_test.slang"),
+                    ShaderPipelineKind.Compute);
             }
             catch (ShaderCompilationException)
             {
@@ -387,8 +387,8 @@ internal static class ShaderCompilerTests
         // Regular shaders without ray query continue compiling on SpirvCompact without regression.
         using (ShaderCompiler compactCompiler = new(ShaderTarget.SpirvCompact))
         {
-            CompiledShader compactOk = compactCompiler.CompileSource("compact_non_rq", "compact_non_rq.slang",
-                EmbeddedIncludeSource, ShaderPipelineKind.Compute,
+            CompiledShader compactOk = compactCompiler.Compile(ShaderModule.FromSource("compact_non_rq", EmbeddedIncludeSource),
+                ShaderPipelineKind.Compute,
                 new ShaderCompileOptions { SpecializationArgs = ["MatteModel"] });
             check(compactOk.Stages.Count == 1 && !compactOk.GetGpuStage(ShaderStageKind.Compute).Code.IsEmpty,
                 "SpirvCompact compiles Core shaders without ray queries cleanly");
@@ -421,7 +421,7 @@ internal static class ShaderCompilerTests
         {
             try
             {
-                spirvCompiler.CompileSource("wrong_as_slot", "wrong_as_slot.slang", wrongSlotSource, ShaderPipelineKind.Compute);
+                spirvCompiler.Compile(ShaderModule.FromSource("wrong_as_slot", wrongSlotSource), ShaderPipelineKind.Compute);
             }
             catch (ShaderCompilationException)
             {
@@ -466,14 +466,14 @@ internal static class ShaderCompilerTests
             """;
 
         using ShaderCompiler compiler = new(ShaderTarget.Spirv);
-        CompiledShader typed = compiler.CompileSource("named_generic_root", "named_generic_root.slang", namedRootSource, ShaderPipelineKind.Compute,
+        CompiledShader typed = compiler.Compile(ShaderModule.FromSource("named_generic_root", namedRootSource), ShaderPipelineKind.Compute,
             new ShaderCompileOptions { SpecializationArgs = ["Payload"] });
         ShaderRootLayout? typedRoot = typed.Reflection.Root;
         check(typedRoot is { TypeName: "GPURootArguments", SizeBytes: 20, AlignmentBytes: 4 } &&
             typedRoot.Find("Data.Second") is { OffsetBytes: 12, SizeBytes: 4 } && typedRoot.Find("Tail") is { OffsetBytes: 16 },
             "Bare GPURootArguments<T> reflects the concrete specialization rather than its generic declaration");
 
-        CompiledShader valued = compiler.CompileSource("valued_generic_root", "valued_generic_root.slang", valueRootSource, ShaderPipelineKind.Compute,
+        CompiledShader valued = compiler.Compile(ShaderModule.FromSource("valued_generic_root", valueRootSource), ShaderPipelineKind.Compute,
             new ShaderCompileOptions { SpecializationArgs = ["2", "7", "2 + 3"] });
         ShaderRootLayout? valuedRoot = valued.Reflection.Root;
         check(valuedRoot is { TypeName: "ValueRoot", SizeBytes: 40, AlignmentBytes: 4 } &&
@@ -523,7 +523,7 @@ internal static class ShaderCompilerTests
             """;
 
         using ShaderCompiler compiler = new(ShaderTarget.Spirv);
-        ShaderModule template = compiler.LoadModuleFromSource("selected_generic_entries", "selected_generic_entries.slang", source);
+        LoadedShaderModule template = compiler.LoadModule(ShaderModule.FromSource("selected_generic_entries", source));
         CompiledShader composed = template.CompileComposed(template, ShaderPipelineKind.Graphics,
             new ShaderCompileOptions { SpecializationArgs = ["3", "3", "7"] });
         check(composed.Stages.Count == 2 && composed.FindStage(ShaderStageKind.Vertex) != null && composed.FindStage(ShaderStageKind.Pixel) != null,
@@ -567,10 +567,11 @@ internal static class ShaderCompilerTests
                 Log = message => logs.Add(message),
             };
 
+            ShaderModule cachedModule = ShaderModule.FromSource("cached_test", EmbeddedIncludeSource);
             CompiledShader first;
             using (ShaderCompiler compiler = new(ShaderTarget.Spirv, cacheOptions))
             {
-                first = compiler.CompileSource("cached_test", "cached_test.slang", EmbeddedIncludeSource,
+                first = compiler.Compile(cachedModule,
                     ShaderPipelineKind.Compute, new ShaderCompileOptions { SpecializationArgs = ["MatteModel"] });
             }
 
@@ -610,7 +611,7 @@ internal static class ShaderCompilerTests
             CompiledShader second;
             using (ShaderCompiler compiler2 = new(ShaderTarget.Spirv, cacheOptions))
             {
-                second = compiler2.CompileSource("cached_test", "cached_test.slang", EmbeddedIncludeSource,
+                second = compiler2.Compile(cachedModule,
                     ShaderPipelineKind.Compute, new ShaderCompileOptions { SpecializationArgs = ["MatteModel"] });
             }
             bool loggedHit = false;
@@ -620,14 +621,14 @@ internal static class ShaderCompilerTests
                     loggedHit = true;
             }
             check(loggedHit && second.Stages[0].Code.Span.SequenceEqual(first.Stages[0].Code.Span),
-                "Second CompileSource hits persistent disk cache without recompiling");
+                "Second Compile hits persistent disk cache without recompiling");
 
             // Modifying specialization arguments or defines must invalidate the L2 cache key while reusing L1 IR.
             CompiledShader third;
             int logCountBeforeInvalidation = logs.Count;
             using (ShaderCompiler compiler3 = new(ShaderTarget.Spirv, cacheOptions))
             {
-                third = compiler3.CompileSource("cached_test", "cached_test.slang", EmbeddedIncludeSource,
+                third = compiler3.Compile(cachedModule,
                     ShaderPipelineKind.Compute, new ShaderCompileOptions { SpecializationArgs = ["GlossModel"] });
             }
             bool hitL2OnChangedSpec = false;
@@ -699,21 +700,21 @@ internal static class ShaderCompilerTests
 
         using (ShaderCompiler autoCompiler = new(ShaderTarget.Spirv))
         {
-            ShaderModule gfxMod = autoCompiler.LoadModuleFromSource("auto_gfx", "auto_gfx.slang", graphicsSrc);
+            LoadedShaderModule gfxMod = autoCompiler.LoadModule(ShaderModule.FromSource("auto_gfx", graphicsSrc));
             check(gfxMod.InferPipelineKind() == ShaderPipelineKind.Graphics && !gfxMod.HasGenericEntryPoints,
                 "InferPipelineKind identifies Graphics modules and non-generic entry points");
             CompiledShader gfxCompiled = gfxMod.Compile(ShaderPipelineKind.Auto);
             check(gfxCompiled.Stages.Count == 2 && gfxCompiled.FindStage(ShaderStageKind.Vertex) != null && gfxCompiled.FindStage(ShaderStageKind.Pixel) != null,
                 "Compile(ShaderPipelineKind.Auto) compiles Graphics stages automatically");
 
-            ShaderModule csMod = autoCompiler.LoadModuleFromSource("auto_cs", "auto_cs.slang", computeSrc);
+            LoadedShaderModule csMod = autoCompiler.LoadModule(ShaderModule.FromSource("auto_cs", computeSrc));
             check(csMod.InferPipelineKind() == ShaderPipelineKind.Compute,
                 "InferPipelineKind identifies Compute modules");
             CompiledShader csCompiled = csMod.Compile(ShaderPipelineKind.Auto);
             check(csCompiled.Stages.Count == 1 && csCompiled.FindStage(ShaderStageKind.Compute) != null,
                 "Compile(ShaderPipelineKind.Auto) compiles Compute stage automatically");
 
-            ShaderModule ambMod = autoCompiler.LoadModuleFromSource("auto_amb", "auto_amb.slang", ambiguousSrc);
+            LoadedShaderModule ambMod = autoCompiler.LoadModule(ShaderModule.FromSource("auto_amb", ambiguousSrc));
             bool rejectedAmbiguous = false;
             try { ambMod.InferPipelineKind(); }
             catch (ShaderCompilationException) { rejectedAmbiguous = true; }
@@ -837,29 +838,35 @@ internal static class ShaderCompilerTests
                 Log = compLogs.Add,
             };
 
+            ShaderModule testTemplate = ShaderModule.FromExternal("test_template");
+            ShaderModule testSurfaceA = ShaderModule.FromExternal("test_surface_a");
+            ShaderModule testSurfaceB = ShaderModule.FromExternal("test_surface_b");
+            ShaderModule testSurfaceEmpty = ShaderModule.FromExternal("test_surface_empty");
+            ShaderModule testSurfaceMulti = ShaderModule.FromExternal("test_surface_multi");
+
             CompiledShader composedA;
             CompiledShader composedB;
             CompiledShader composedAAlt;
             using (ShaderCompiler compiler = new(ShaderTarget.Spirv, compOptions))
             {
-                ShaderModule templateMod = compiler.LoadModule("test_template");
+                LoadedShaderModule templateMod = compiler.LoadModule(testTemplate);
                 check(templateMod.HasGenericEntryPoints && templateMod.InferPipelineKind() == ShaderPipelineKind.Compute,
                     "Template module exposes HasGenericEntryPoints and infers Compute pipeline kind before specialization");
 
-                composedA = compiler.CompileComposed("test_template", "test_surface_a", ShaderPipelineKind.Auto,
+                composedA = compiler.CompileComposed(testTemplate, testSurfaceA, ShaderPipelineKind.Auto,
                     new ShaderCompileOptions { SpecializationArgs = ["2", "false"] });
-                composedAAlt = compiler.CompileComposed("test_template", "test_surface_a", ShaderPipelineKind.Auto,
+                composedAAlt = compiler.CompileComposed(testTemplate, testSurfaceA, ShaderPipelineKind.Auto,
                     new ShaderCompileOptions { SpecializationArgs = ["3", "true"] });
-                composedB = compiler.CompileComposed("test_template", "test_surface_b", ShaderPipelineKind.Auto,
+                composedB = compiler.CompileComposed(testTemplate, testSurfaceB, ShaderPipelineKind.Auto,
                     new ShaderCompileOptions { SpecializationArgs = ["1", "false"] });
 
                 bool rejectedEmpty = false;
-                try { compiler.CompileComposed("test_template", "test_surface_empty", ShaderPipelineKind.Auto, new ShaderCompileOptions { SpecializationArgs = ["1", "false"] }); }
+                try { compiler.CompileComposed(testTemplate, testSurfaceEmpty, ShaderPipelineKind.Auto, new ShaderCompileOptions { SpecializationArgs = ["1", "false"] }); }
                 catch (ShaderCompilationException) { rejectedEmpty = true; }
                 check(rejectedEmpty, "CompileComposed rejects surface module with zero contract conformers");
 
                 bool rejectedMulti = false;
-                try { compiler.CompileComposed("test_template", "test_surface_multi", ShaderPipelineKind.Auto, new ShaderCompileOptions { SpecializationArgs = ["1", "false"] }); }
+                try { compiler.CompileComposed(testTemplate, testSurfaceMulti, ShaderPipelineKind.Auto, new ShaderCompileOptions { SpecializationArgs = ["1", "false"] }); }
                 catch (ShaderCompilationException) { rejectedMulti = true; }
                 check(rejectedMulti, "CompileComposed rejects surface module with multiple contract conformers");
             }
@@ -884,7 +891,7 @@ internal static class ShaderCompilerTests
             int logsBefore = compLogs.Count;
             using (ShaderCompiler compiler2 = new(ShaderTarget.Spirv, compOptions))
             {
-                CompiledShader cachedA = compiler2.CompileComposed("test_template", "test_surface_a", ShaderPipelineKind.Auto,
+                CompiledShader cachedA = compiler2.CompileComposed(testTemplate, testSurfaceA, ShaderPipelineKind.Auto,
                     new ShaderCompileOptions { SpecializationArgs = ["2", "false"] });
                 bool hit = false;
                 for (int i = logsBefore; i < compLogs.Count; i++)
@@ -960,14 +967,15 @@ internal static class ShaderCompilerTests
                 CacheDirectory = cacheDir,
             };
 
+            ShaderModule irMain = ShaderModule.FromExternal("ir_main");
             CompiledShader coldCompiled;
             IReadOnlyList<string> coldDeps;
             using (ShaderCompiler compiler1 = new(ShaderTarget.SpirvCompact, opts))
             {
-                ShaderModule mod1 = compiler1.LoadModule("ir_main");
+                LoadedShaderModule mod1 = compiler1.LoadModule(irMain);
                 coldDeps = mod1.DependencyPaths;
                 check(!mod1.LoadedFromIrCache, "Cold LoadModule does not report L1 IR cache hit");
-                coldCompiled = compiler1.Compile("ir_main", ShaderPipelineKind.Compute,
+                coldCompiled = compiler1.Compile(irMain, ShaderPipelineKind.Compute,
                     new ShaderCompileOptions { SpecializationArgs = ["OpAdd"] });
             }
 
@@ -992,7 +1000,7 @@ internal static class ShaderCompilerTests
             CompiledShader warmCompiled;
             using (ShaderCompiler compiler2 = new(ShaderTarget.SpirvCompact, warmIrOpts))
             {
-                ShaderModule restored = compiler2.LoadModule("ir_main");
+                LoadedShaderModule restored = compiler2.LoadModule(irMain);
                 IReadOnlyList<string> impls = restored.FindImplementations("ITestOp");
                 check(restored.LoadedFromIrCache, "Warm LoadModule restores module from L1 IR blob");
                 check(irLogs.Any(l => l.Contains("Shader IR cache hit", StringComparison.Ordinal)),
@@ -1006,7 +1014,7 @@ internal static class ShaderCompilerTests
                     restored.DependencyPaths.Any(p => p.EndsWith("ir_values.slangh", StringComparison.OrdinalIgnoreCase)),
                     "IR-restored module preserves full transitive dependency paths");
 
-                warmCompiled = compiler2.Compile("ir_main", ShaderPipelineKind.Compute,
+                warmCompiled = compiler2.Compile(irMain, ShaderPipelineKind.Compute,
                     new ShaderCompileOptions { SpecializationArgs = ["OpAdd"] });
             }
 
@@ -1100,6 +1108,12 @@ internal static class ShaderCompilerTests
         File.WriteAllText(Path.Combine(shaderDir, "z_surface.slang"), surfaceV1);
         File.WriteAllText(Path.Combine(shaderDir, "z_standalone.slang"), standaloneSrc);
 
+        ShaderModule zContract = ShaderModule.FromSource("z_contract", contractSrc);
+        ShaderModule zTemplate = ShaderModule.FromSource("z_template", templateSrc, imports: [zContract]);
+        ShaderModule zSurface = ShaderModule.FromExternal("z_surface");
+        ShaderModule zStandalone = ShaderModule.FromExternal("z_standalone");
+        ShaderModule zInline = ShaderModule.FromSource("z_inline", inlineSrc);
+
         try
         {
             byte[] coldComposedCode;
@@ -1114,14 +1128,14 @@ internal static class ShaderCompilerTests
                     SearchPaths = [shaderDir],
                     CacheDirectory = cacheDir,
                 });
-                shaders.Compiler.RegisterVirtualModule("z_contract", "z_contract.slang", contractSrc);
-                shaders.Compiler.RegisterVirtualModule("z_template", "z_template.slang", templateSrc);
+                shaders.Compiler.RegisterModule(zContract);
+                shaders.Compiler.RegisterModule(zTemplate);
                 check(shaders.Compiler.ActiveSessionCount == 0,
-                    "RegisterVirtualModule does not eagerly initialize a Slang session");
+                    "RegisterModule does not eagerly initialize a Slang session");
 
-                Shader standalone = shaders.GetShader("z_standalone", ShaderKind.Compute);
-                Shader inlineShader = shaders.GetShaderFromSource("z_inline", "z_inline.slang", inlineSrc, ShaderKind.Compute);
-                Shader composed = shaders.Compose("z_template", "z_surface", ShaderKind.Compute);
+                Shader standalone = shaders.GetShader(zStandalone, ShaderKind.Compute);
+                Shader inlineShader = shaders.GetShader(zInline, ShaderKind.Compute);
+                Shader composed = shaders.Compose(zTemplate, zSurface, ShaderKind.Compute);
                 Material mat = composed.CreateMaterial("mat", 2);
 
                 coldComposedCode = mat.Variant.Compiled.Stages[0].Code.ToArray();
@@ -1134,7 +1148,7 @@ internal static class ShaderCompilerTests
                 device.Destroy();
             }
 
-            // 1. Warm start across ShaderSystem (standalone, GetShaderFromSource, Compose) must create 0 Slang sessions.
+            // 1. Warm start across ShaderSystem (standalone, inline, Compose) must create 0 Slang sessions.
             List<string> warmLogs = [];
             GPUDevice device2 = Gpu.CreateDevice(new DeviceDesc { Backend = GraphicsBackend.NoGPU });
             try
@@ -1146,18 +1160,18 @@ internal static class ShaderCompilerTests
                     CacheDirectory = cacheDir,
                     Log = warmLogs.Add,
                 });
-                shaders2.Compiler.RegisterVirtualModule("z_contract", "z_contract.slang", contractSrc);
-                shaders2.Compiler.RegisterVirtualModule("z_template", "z_template.slang", templateSrc);
+                shaders2.Compiler.RegisterModule(zContract);
+                shaders2.Compiler.RegisterModule(zTemplate);
 
-                Shader standalone2 = shaders2.GetShader("z_standalone", ShaderKind.Compute);
-                Shader inline2 = shaders2.GetShaderFromSource("z_inline", "z_inline.slang", inlineSrc, ShaderKind.Compute);
-                Shader composed2 = shaders2.Compose("z_template", "z_surface", ShaderKind.Compute);
+                Shader standalone2 = shaders2.GetShader(zStandalone, ShaderKind.Compute);
+                Shader inline2 = shaders2.GetShader(zInline, ShaderKind.Compute);
+                Shader composed2 = shaders2.Compose(zTemplate, zSurface, ShaderKind.Compute);
                 Material mat2 = composed2.CreateMaterial("mat2", 2);
 
                 check(shaders2.Compiler.ActiveSessionCount == 0,
-                    "Warm startup with GetShader, GetShaderFromSource, and Compose creates zero Slang sessions");
+                    "Warm startup with GetShader and Compose creates zero Slang sessions");
                 check(inline2.DefaultVariant.Compiled.Stages[0].Code.Span.SequenceEqual(coldInlineCode),
-                    "GetShaderFromSource hits L2 disk cache with identical bytecode");
+                    "In-memory ShaderModule hits L2 disk cache with identical bytecode");
                 check(mat2.Variant.Compiled.Stages[0].Code.Span.SequenceEqual(coldComposedCode) &&
                     standalone2.Root.SizeBytes > 0,
                     "Warm composed and standalone shaders match cold compilation");
@@ -1177,9 +1191,9 @@ internal static class ShaderCompilerTests
                 Log = irLogs.Add,
             }))
             {
-                irCompiler.RegisterVirtualModule("z_contract", "z_contract.slang", contractSrc);
-                irCompiler.RegisterVirtualModule("z_template", "z_template.slang", templateSrc);
-                CompiledShader recomposed = irCompiler.CompileComposed("z_template", "z_surface", ShaderPipelineKind.Compute,
+                irCompiler.RegisterModule(zContract);
+                irCompiler.RegisterModule(zTemplate);
+                CompiledShader recomposed = irCompiler.CompileComposed(zTemplate, zSurface, ShaderPipelineKind.Compute,
                     new ShaderCompileOptions { SpecializationArgs = ["2"] });
                 check(irLogs.Any(l => l.Contains("Shader IR cache hit: 'z_template'", StringComparison.Ordinal)),
                     "Composed recompile after L2 miss restores template from L1 IR cache");
@@ -1197,9 +1211,9 @@ internal static class ShaderCompilerTests
                 Log = partialLogs.Add,
             }))
             {
-                partialCompiler.RegisterVirtualModule("z_contract", "z_contract.slang", contractSrc);
-                partialCompiler.RegisterVirtualModule("z_template", "z_template.slang", templateSrc);
-                CompiledShader updated = partialCompiler.CompileComposed("z_template", "z_surface", ShaderPipelineKind.Compute,
+                partialCompiler.RegisterModule(zContract);
+                partialCompiler.RegisterModule(zTemplate);
+                CompiledShader updated = partialCompiler.CompileComposed(zTemplate, zSurface, ShaderPipelineKind.Compute,
                     new ShaderCompileOptions { SpecializationArgs = ["2"] });
 
                 check(partialLogs.Any(l => l.Contains("Shader IR cache hit: 'z_template'", StringComparison.Ordinal)),
@@ -1237,6 +1251,7 @@ internal static class ShaderCompilerTests
         if (ShaderCompiler.IsTargetSupported(ShaderTarget.Dxil))
             targets.Add(ShaderTarget.Dxil);
 
+        ShaderModule mtModule = ShaderModule.FromSource("mt_test", src);
         try
         {
             Dictionary<ShaderTarget, byte[]> coldCodes = new();
@@ -1247,7 +1262,7 @@ internal static class ShaderCompilerTests
                     SearchPaths = [],
                     CacheDirectory = cacheDir,
                 });
-                CompiledShader compiled = compiler.CompileSource("mt_test", "mt_test.slang", src, ShaderPipelineKind.Compute);
+                CompiledShader compiled = compiler.Compile(mtModule, ShaderPipelineKind.Compute);
                 byte[] code = compiled.Stages[0].Code.ToArray();
                 coldCodes[target] = code;
 
@@ -1281,9 +1296,9 @@ internal static class ShaderCompilerTests
                     CacheDirectory = cacheDir,
                     Log = logs.Add,
                 });
-                ShaderModule mod = compiler.LoadModuleFromSource("mt_test", "mt_test.slang", src);
+                LoadedShaderModule mod = compiler.LoadModule(mtModule);
                 check(mod.LoadedFromIrCache, $"L1 IR cache restores cleanly for {target}");
-                CompiledShader recompiled = compiler.CompileSource("mt_test", "mt_test.slang", src, ShaderPipelineKind.Compute);
+                CompiledShader recompiled = compiler.Compile(mtModule, ShaderPipelineKind.Compute);
                 byte[] recompiledCode = recompiled.Stages[0].Code.ToArray();
                 recompiledCodes[target] = recompiledCode;
                 bool irMatches = target == ShaderTarget.MetalSource
@@ -1300,7 +1315,7 @@ internal static class ShaderCompilerTests
                     SearchPaths = [],
                     CacheDirectory = cacheDir,
                 });
-                CompiledShader hit = compiler.CompileSource("mt_test", "mt_test.slang", src, ShaderPipelineKind.Compute);
+                CompiledShader hit = compiler.Compile(mtModule, ShaderPipelineKind.Compute);
                 check(compiler.ActiveSessionCount == 0 && hit.Stages[0].Code.Span.SequenceEqual(recompiledCodes[target]),
                     $"Shared cache hits L2 with zero Slang sessions for {target}");
             }
@@ -1338,12 +1353,13 @@ internal static class ShaderCompilerTests
             void csMain() { ScRoot r = gpu_load_root<ScRoot>(); gpu_store<float>(r.Out, 0, GetVal()); }
             """);
 
+        ShaderModule scMain = ShaderModule.FromExternal("sc_main");
         try
         {
             ShaderCompilerOptions opts = new() { SearchPaths = [shaderDir], CacheDirectory = cacheDir };
             byte[] baselineCode;
             using (ShaderCompiler c1 = new(ShaderTarget.SpirvCompact, opts))
-                baselineCode = c1.Compile("sc_main", ShaderPipelineKind.Compute).Stages[0].Code.ToArray();
+                baselineCode = c1.Compile(scMain, ShaderPipelineKind.Compute).Stages[0].Code.ToArray();
 
             // 1. Corrupt L1 .agmod IR payload and L2 .agshader payload; must not crash Slang and must self-heal.
             foreach (string modFile in Directory.GetFiles(Path.Combine(cacheDir, "modules"), "*.agmod"))
@@ -1373,9 +1389,9 @@ internal static class ShaderCompilerTests
                 Log = repairLogs.Add,
             }))
             {
-                ShaderModule mod = c2.LoadModule("sc_main");
+                LoadedShaderModule mod = c2.LoadModule(scMain);
                 check(!mod.LoadedFromIrCache, "Corrupt .agmod IR checksum rejects blob safely without crashing Slang");
-                CompiledShader repaired = c2.Compile("sc_main", ShaderPipelineKind.Compute);
+                CompiledShader repaired = c2.Compile(scMain, ShaderPipelineKind.Compute);
                 check(repaired.Stages[0].Code.Span.SequenceEqual(baselineCode),
                     "Corrupt L1/L2 cache falls back to clean recompilation and matches baseline");
             }
@@ -1383,7 +1399,7 @@ internal static class ShaderCompilerTests
             // Verify self-healed L2 now hits cleanly.
             using (ShaderCompiler c3 = new(ShaderTarget.SpirvCompact, opts))
             {
-                CompiledShader healed = c3.Compile("sc_main", ShaderPipelineKind.Compute);
+                CompiledShader healed = c3.Compile(scMain, ShaderPipelineKind.Compute);
                 check(c3.ActiveSessionCount == 0 && healed.Stages[0].Code.Span.SequenceEqual(baselineCode),
                     "Repaired L2 cache hits cleanly on subsequent run");
             }
@@ -1392,7 +1408,7 @@ internal static class ShaderCompilerTests
             File.WriteAllText(incPath, "#define SC_ADD 9.0\n");
             using (ShaderCompiler c4 = new(ShaderTarget.SpirvCompact, opts))
             {
-                CompiledShader updatedFromInclude = c4.Compile("sc_main", ShaderPipelineKind.Compute);
+                CompiledShader updatedFromInclude = c4.Compile(scMain, ShaderPipelineKind.Compute);
                 check(c4.ActiveSessionCount == 1 && !updatedFromInclude.Stages[0].Code.Span.SequenceEqual(baselineCode),
                     "Modifying transitive #include invalidates L1 and L2 caches");
             }
@@ -1405,7 +1421,7 @@ internal static class ShaderCompilerTests
                 """);
             using (ShaderCompiler c5 = new(ShaderTarget.SpirvCompact, opts))
             {
-                CompiledShader updatedFromLib = c5.Compile("sc_main", ShaderPipelineKind.Compute);
+                CompiledShader updatedFromLib = c5.Compile(scMain, ShaderPipelineKind.Compute);
                 check(c5.ActiveSessionCount == 1 && !updatedFromLib.Stages[0].Code.Span.SequenceEqual(baselineCode),
                     "Modifying imported library invalidates L1 and L2 caches");
             }

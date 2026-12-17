@@ -49,8 +49,11 @@ public partial class GameEngine
             yield return new AssetLoaderAudioNoLoad(AudioDevice);
         }
 
+        // shader modules
+        yield return new AssetLoaderShaderModule(AssetSystem);
+
         // material
-        yield return new AssetLoaderMaterialAsset(AssetSystem, Setting.TypeInfoResolver);
+        yield return new AssetLoaderMaterialAsset(AssetSystem, ShaderModules, Setting.TypeInfoResolver);
 
         //meta
         yield return new AssetLoaderMeta(jsonConvertersList, Setting.TypeInfoResolver);
@@ -120,7 +123,8 @@ public partial class GameEngine
         yield return new JsonConverterImage(AssetSystem);
         yield return new JsonConverterMaterialAsset(AssetSystem);
         yield return new JsonConverterFont(AssetSystem);
-        yield return new JsonConverterShader(RenderingSystem.Shaders);
+        yield return new JsonConverterShaderModule(ShaderModules);
+        yield return new JsonConverterShader(RenderingSystem.Shaders, ShaderModules);
         yield return new JsonConverterDepthStencilState();
         yield return new JsonConverterBlendState();
         yield return new JsonConverterPivot();

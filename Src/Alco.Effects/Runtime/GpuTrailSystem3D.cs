@@ -13,11 +13,11 @@ namespace Alco.Effects;
 /// </summary>
 public sealed class GpuTrailSystem3D : AutoDisposable
 {
-    /// <summary>The module name of the built-in 3D trail render pass template.</summary>
-    public const string RenderModule = "GpuTrail3D";
+    /// <summary>The built-in 3D trail render pass template shader module.</summary>
+    public static ShaderModule RenderModule => AlcoEffectsShaders.TrailRender3D;
 
-    /// <summary>The module name of the default 3D trail surface.</summary>
-    public const string DefaultSurface = "TrailSurfaceDefault";
+    /// <summary>The default 3D trail surface shader module.</summary>
+    public static ShaderModule DefaultSurface => AlcoEffectsShaders.TrailSurfaceDefault;
 
     /// <summary>One trail point record (GPU twin of TrailPoint3D in AlcoRendering_Trails3D, 32 bytes).</summary>
     [StructLayout(LayoutKind.Sequential, Pack = 4)]
@@ -121,7 +121,7 @@ public sealed class GpuTrailSystem3D : AutoDisposable
 
     private readonly RenderingSystem _rendering;
     private readonly ShaderSystem _shaders;
-    private readonly string _renderTemplateModule;
+    private readonly ShaderModule _renderTemplateModule;
     private readonly Alco.Graphics.Buffer _gpuPoints;
     private readonly Alco.Graphics.Buffer _gpuParams;
     private readonly TrailPoint3D[] _cpuPoints;
@@ -162,7 +162,7 @@ public sealed class GpuTrailSystem3D : AutoDisposable
         RenderingSystem rendering,
         int pointCapacity = 65536,
         int trailSlots = 1024,
-        string? renderTemplate = null)
+        ShaderModule? renderTemplate = null)
         : this(rendering, (rendering ?? throw new ArgumentNullException(nameof(rendering))).Shaders, pointCapacity, trailSlots, renderTemplate)
     {
     }
@@ -173,7 +173,7 @@ public sealed class GpuTrailSystem3D : AutoDisposable
         ShaderSystem shaders,
         int pointCapacity = 65536,
         int trailSlots = 1024,
-        string? renderTemplate = null)
+        ShaderModule? renderTemplate = null)
     {
         ArgumentNullException.ThrowIfNull(rendering);
         ArgumentNullException.ThrowIfNull(shaders);
@@ -182,9 +182,7 @@ public sealed class GpuTrailSystem3D : AutoDisposable
 
         _rendering = rendering;
         _shaders = shaders;
-        _renderTemplateModule = string.IsNullOrWhiteSpace(renderTemplate) ? RenderModule : renderTemplate.Trim();
-
-        AlcoEffectsShaders.EnsureBuiltInModulesLoaded(shaders);
+        _renderTemplateModule = renderTemplate ?? RenderModule;
 
         _cpuPoints = new TrailPoint3D[pointCapacity];
         _cpuParams = new TrailParams3D[trailSlots];
@@ -742,11 +740,9 @@ public sealed class GpuTrailSystem3D : AutoDisposable
         if (_materials.TryGetValue(key, out CachedMaterial? cached))
             return cached;
 
-        string surfaceModule = string.IsNullOrWhiteSpace(asset.Surface)
-            ? DefaultSurface
-            : asset.Surface.Trim().Replace('-', '_');
+        ShaderModule surfaceModule = asset.Surface ?? DefaultSurface;
 
-        Shader shader = _shaders.Compose(_renderTemplateModule, surfaceModule, ShaderKind.Graphics, $"trails3d:{surfaceModule}");
+        Shader shader = _shaders.Compose(_renderTemplateModule, surfaceModule, ShaderKind.Graphics, $"trails3d:{surfaceModule.Name}");
         Material material = ReferenceEquals(asset, _defaultAsset)
             ? shader.CreateMaterial($"trails3d:{asset.Name}")
             : asset.CreateMaterial(shader, $"trails3d:{asset.Name}", ParticleShaderKeys.Material + ".");
