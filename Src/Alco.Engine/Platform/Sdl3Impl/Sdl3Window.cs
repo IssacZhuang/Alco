@@ -33,6 +33,7 @@ public unsafe partial class Sdl3Window : View
     private readonly SDL_Window _window;
     private readonly SDL_WindowID _windowId;
     private readonly GPUSwapchain _swapchain;
+    private readonly bool _isBorderless;
     private string _title;
     private uint2 _size;
     private int2 _position;
@@ -52,29 +53,38 @@ public unsafe partial class Sdl3Window : View
         }
         set
         {
+            SDL_WindowFlags currentFlags = SDL_GetWindowFlags(_window);
             switch (value)
             {
                 case WindowMode.Normal:
                     _ = SDL_SetWindowFullscreen(_window, false);
-                    _ = SDL_SetWindowBordered(_window, true);
-                    _ = SDL_RestoreWindow(_window);
+                    if (!_isBorderless && (currentFlags & SDL_WindowFlags.Borderless) != 0)
+                    {
+                        _ = SDL_SetWindowBordered(_window, true);
+                    }
+                    if ((currentFlags & SDL_WindowFlags.Fullscreen) == 0
+                        && (currentFlags & (SDL_WindowFlags.Minimized | SDL_WindowFlags.Maximized)) != 0)
+                    {
+                        _ = SDL_RestoreWindow(_window);
+                    }
                     break;
                 case WindowMode.Minimized:
                     _ = SDL_MinimizeWindow(_window);
                     break;
                 case WindowMode.Maximized:
+                    if ((currentFlags & SDL_WindowFlags.Fullscreen) != 0)
+                    {
+                        _ = SDL_SetWindowFullscreen(_window, false);
+                    }
                     _ = SDL_MaximizeWindow(_window);
                     break;
                 case WindowMode.ExclusiveFullscreen:
+                    ApplyExclusiveFullscreenMode();
                     _ = SDL_SetWindowFullscreen(_window, true);
                     break;
                 case WindowMode.BorderlessFullscreen:
-                    _ = SDL_SetWindowFullscreen(_window, false);
-                    _ = SDL_SetWindowBordered(_window, false);
-                    SDL_DisplayID display = SDL_GetDisplayForWindow(_window);
-                    SDL_DisplayMode* mode = SDL_GetDesktopDisplayMode(display);
-                    _ = SDL_SetWindowPosition(_window, 0, 0);
-                    _ = SDL_SetWindowSize(_window, mode->w, mode->h);
+                    _ = SDL_SetWindowFullscreenMode(_window, null);
+                    _ = SDL_SetWindowFullscreen(_window, true);
                     break;
             }
             RefreshWindowMetrics();
@@ -186,9 +196,10 @@ public unsafe partial class Sdl3Window : View
     public Sdl3Window(GPUDevice device, ViewSetting setting)
     {
         _title = setting.Title;
+        _isBorderless = setting.IsBorderless;
         try
         {
-            SDL_WindowFlags flags = ConvetWindowMode(setting.WindowMode);
+            SDL_WindowFlags flags = ConvertToWindowFlags(setting.WindowMode);
 
             if (setting.IsBorderless)
             {
@@ -204,6 +215,11 @@ public unsafe partial class Sdl3Window : View
             if (_window.IsNull)
             {
                 throw new Exception("Failed to create SDL window");
+            }
+
+            if (setting.WindowMode == WindowMode.ExclusiveFullscreen)
+            {
+                ApplyExclusiveFullscreenMode();
             }
 
             _windowId = SDL_GetWindowID(_window);
@@ -233,6 +249,7 @@ public unsafe partial class Sdl3Window : View
     private Sdl3Window(GPUDevice device, SDL_Window window, Format surfaceFormat)
     {
         _window = window;
+        _isBorderless = (SDL_GetWindowFlags(_window) & SDL_WindowFlags.Borderless) != 0;
         try
         {
             _windowId = SDL_GetWindowID(_window);
@@ -292,15 +309,52 @@ public unsafe partial class Sdl3Window : View
         }
     }
 
-    private SDL_WindowFlags ConvetWindowMode(WindowMode mode)
+    private void ApplyExclusiveFullscreenMode()
+    {
+        if (!TryGetExclusiveDisplayMode(out SDL_DisplayMode exclusiveMode))
+        {
+            return;
+        }
+
+        _ = SDL_SetWindowFullscreenMode(_window, &exclusiveMode);
+    }
+
+    private bool TryGetExclusiveDisplayMode(out SDL_DisplayMode mode)
+    {
+        mode = default;
+        SDL_DisplayID display = SDL_GetDisplayForWindow(_window);
+        if (display == 0)
+        {
+            return false;
+        }
+
+        SDL_DisplayMode* desktopMode = SDL_GetDesktopDisplayMode(display);
+        if (desktopMode == null)
+        {
+            return false;
+        }
+
+        SDL_DisplayMode closest = default;
+        bool includeHighDensity = desktopMode->pixel_density > 1.0f;
+        if (SDL_GetClosestFullscreenDisplayMode(display, desktopMode->w, desktopMode->h, desktopMode->refresh_rate, includeHighDensity, &closest))
+        {
+            mode = closest;
+            return true;
+        }
+
+        mode = *desktopMode;
+        return true;
+    }
+
+    private static SDL_WindowFlags ConvertToWindowFlags(WindowMode mode)
     {
         return mode switch
         {
             WindowMode.Normal => SDL_WindowFlags.Resizable,
-            WindowMode.Minimized => SDL_WindowFlags.Minimized,
-            WindowMode.Maximized => SDL_WindowFlags.Maximized,
-            WindowMode.ExclusiveFullscreen => SDL_WindowFlags.Fullscreen,
-            WindowMode.BorderlessFullscreen => SDL_WindowFlags.Borderless,
+            WindowMode.Minimized => SDL_WindowFlags.Resizable | SDL_WindowFlags.Minimized,
+            WindowMode.Maximized => SDL_WindowFlags.Resizable | SDL_WindowFlags.Maximized,
+            WindowMode.ExclusiveFullscreen => SDL_WindowFlags.Fullscreen | SDL_WindowFlags.Resizable,
+            WindowMode.BorderlessFullscreen => SDL_WindowFlags.Fullscreen | SDL_WindowFlags.Resizable,
             _ => SDL_WindowFlags.Resizable
         };
     }
@@ -309,24 +363,22 @@ public unsafe partial class Sdl3Window : View
     {
         if ((flags & SDL_WindowFlags.Fullscreen) != 0)
         {
-            return WindowMode.ExclusiveFullscreen;
+            return SDL_GetWindowFullscreenMode(_window) == null
+                ? WindowMode.BorderlessFullscreen
+                : WindowMode.ExclusiveFullscreen;
         }
-        else if ((flags & SDL_WindowFlags.Borderless) != 0)
-        {
-            return WindowMode.BorderlessFullscreen;
-        }
-        else if ((flags & SDL_WindowFlags.Maximized) != 0)
+
+        if ((flags & SDL_WindowFlags.Maximized) != 0)
         {
             return WindowMode.Maximized;
         }
-        else if ((flags & SDL_WindowFlags.Minimized) != 0)
+
+        if ((flags & SDL_WindowFlags.Minimized) != 0)
         {
             return WindowMode.Minimized;
         }
-        else
-        {
-            return WindowMode.Normal;
-        }
+
+        return WindowMode.Normal;
     }
 
 

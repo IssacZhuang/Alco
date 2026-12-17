@@ -232,6 +232,8 @@ public unsafe class Sdl3Platform : Platform
                 break;
             case SDL_EventType.WindowPixelSizeChanged:
             case SDL_EventType.WindowMaximized:
+            case SDL_EventType.WindowEnterFullscreen:
+            case SDL_EventType.WindowLeaveFullscreen:
                 if (_windows.TryGetValue(e.window.windowID, out Sdl3Window? metricsWindow))
                 {
                     metricsWindow.RefreshWindowMetrics();
