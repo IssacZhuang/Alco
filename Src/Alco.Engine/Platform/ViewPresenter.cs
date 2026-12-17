@@ -18,6 +18,9 @@ public sealed class ViewPresenter : AutoDisposable
     private readonly RenderContext? _acquireContext;
     private readonly List<RenderContext> _frameContexts = new(4);
 
+    private SwapchainFrame _currentFrame;
+    private bool _canAcquire;
+    private bool _acquireAttempted;
     private bool _shouldNotifyResize;
     private bool _pendingResize;
     private uint _width;
@@ -45,33 +48,76 @@ public sealed class ViewPresenter : AutoDisposable
     public Format SurfaceFormat => _swapchain?.Format ?? Format.Undefined;
 
     /// <summary>
-    /// Gets the frame acquired during <see cref="BeginFrame"/>; invalid when <see cref="HasValidFrame"/> is false.
+    /// Gets whether the presenter has a presentable swapchain surface for the active update
+    /// without acquiring the drawable early.
     /// </summary>
-    public SwapchainFrame CurrentFrame { get; private set; }
+    public bool CanPresent => _canAcquire && (!_acquireAttempted || HasAcquiredFrame);
 
     /// <summary>
-    /// Gets whether the presenter holds a drawable swapchain frame for the active update.
+    /// Gets the physical pixel extent of the presentation surface without acquiring a drawable.
     /// </summary>
-    public bool HasValidFrame => CurrentFrame.RenderView != null && CurrentFrame.Extent.X > 0 && CurrentFrame.Extent.Y > 0;
+    public Extent2D SurfaceExtent => _acquireAttempted
+        ? _currentFrame.Extent
+        : (_canAcquire && _swapchain != null ? _swapchain.DrawableExtent : default);
 
     /// <summary>
-    /// Gets the physical pixel extent of the active frame, or zero when unavailable.
+    /// Gets the frame acquired for the current update, acquiring lazily on first access; invalid when <see cref="HasValidFrame"/> is false.
     /// </summary>
-    public Extent2D CurrentExtent => CurrentFrame.Extent;
+    public SwapchainFrame CurrentFrame
+    {
+        get
+        {
+            EnsureAcquired();
+            return _currentFrame;
+        }
+    }
+
+    /// <summary>
+    /// Gets whether the presenter holds a drawable swapchain frame for the active update, acquiring lazily on first access.
+    /// </summary>
+    public bool HasValidFrame
+    {
+        get
+        {
+            EnsureAcquired();
+            return HasAcquiredFrame;
+        }
+    }
+
+    /// <summary>
+    /// Gets the physical pixel extent of the active acquired frame, or zero when unavailable.
+    /// </summary>
+    public Extent2D CurrentExtent
+    {
+        get
+        {
+            EnsureAcquired();
+            return _currentFrame.Extent;
+        }
+    }
 
     /// <summary>
     /// Gets a high-level <see cref="RenderTarget"/> wrapping the active swapchain frame, or default when unavailable.
     /// </summary>
-    public RenderTarget CurrentRenderTarget => CurrentFrame.RenderView != null
-        ? LowLevelGraphicsExtensions.FromRenderView(CurrentFrame.RenderView, CurrentFrame.Extent)
-        : default;
+    public RenderTarget CurrentRenderTarget
+    {
+        get
+        {
+            EnsureAcquired();
+            return _currentFrame.RenderView != null
+                ? LowLevelGraphicsExtensions.FromRenderView(_currentFrame.RenderView, _currentFrame.Extent)
+                : default;
+        }
+    }
 
     /// <summary>
     /// Gets a <see cref="RenderGraphTarget"/> wrapping the active swapchain frame, or default when unavailable.
     /// </summary>
     public RenderGraphTarget CurrentRenderGraphTarget => HasValidFrame
-        ? CurrentFrame.ToRenderGraphTarget(SurfaceFormat)
+        ? _currentFrame.ToRenderGraphTarget(SurfaceFormat)
         : default;
+
+    private bool HasAcquiredFrame => _currentFrame.RenderView != null && _currentFrame.Extent.X > 0 && _currentFrame.Extent.Y > 0;
 
     /// <summary>
     /// Creates a presenter for the given view targeting <paramref name="renderingSystem"/>.
@@ -97,11 +143,13 @@ public sealed class ViewPresenter : AutoDisposable
     }
 
     /// <summary>
-    /// Acquires the swapchain image for the new frame when the presentation surface is available.
+    /// Prepares the presenter for a new frame; swapchain image acquisition is deferred until a frame target is requested.
     /// </summary>
     public void BeginFrame()
     {
-        CurrentFrame = default;
+        _currentFrame = default;
+        _canAcquire = false;
+        _acquireAttempted = false;
         _frameContexts.Clear();
 
         if (_pendingResize && _swapchain != null)
@@ -118,18 +166,36 @@ public sealed class ViewPresenter : AutoDisposable
             return;
         }
 
-        _acquireContext.BeginFrame();
+        Extent2D drawableExtent = _swapchain.DrawableExtent;
+        if (drawableExtent.X == 0 || drawableExtent.Y == 0)
+        {
+            _renderingSystem.Tick();
+            return;
+        }
+
+        _canAcquire = true;
+    }
+
+    private void EnsureAcquired()
+    {
+        if (!_canAcquire || _acquireAttempted)
+        {
+            return;
+        }
+
+        _acquireAttempted = true;
+        _acquireContext!.BeginFrame();
         try
         {
-            SwapchainFrame acquired = _acquireContext.Acquire(_swapchain);
+            SwapchainFrame acquired = _acquireContext.Acquire(_swapchain!);
             if (acquired.RenderView == null)
             {
                 _acquireContext.DiscardFrame();
                 return;
             }
 
-            _frameContexts.Add(_acquireContext);
-            CurrentFrame = acquired;
+            _frameContexts.Insert(0, _acquireContext);
+            _currentFrame = acquired;
         }
         catch
         {
@@ -154,12 +220,14 @@ public sealed class ViewPresenter : AutoDisposable
     public void EndFrame()
     {
         bool submitted = false;
+        _canAcquire = false;
         try
         {
             OnBeforePresent?.Invoke();
 
-            bool canPresent = _swapchain != null && CurrentFrame.RenderView != null;
-            CurrentFrame = default;
+            bool canPresent = _swapchain != null && HasAcquiredFrame;
+            _currentFrame = default;
+            _acquireAttempted = false;
 
             ReadOnlySpan<RenderContext> contexts = CollectionsMarshal.AsSpan(_frameContexts);
             if (canPresent)
@@ -187,7 +255,9 @@ public sealed class ViewPresenter : AutoDisposable
                 }
             }
 
-            CurrentFrame = default;
+            _currentFrame = default;
+            _canAcquire = false;
+            _acquireAttempted = false;
             _frameContexts.Clear();
         }
 
@@ -206,7 +276,9 @@ public sealed class ViewPresenter : AutoDisposable
             _view.OnResize -= OnWindowResize;
             _view.OnRestore -= OnWindowRestore;
             _frameContexts.Clear();
-            CurrentFrame = default;
+            _currentFrame = default;
+            _canAcquire = false;
+            _acquireAttempted = false;
             _acquireContext?.Dispose();
         }
     }

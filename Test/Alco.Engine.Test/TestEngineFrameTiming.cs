@@ -103,6 +103,91 @@ public class TestEngineFrameTiming
     }
 
     /// <summary>
+    /// Verifies that <see cref="ViewPresenter"/> defers swapchain acquisition until a frame target is requested,
+    /// while <see cref="ViewPresenter.CanPresent"/> and <see cref="ViewPresenter.SurfaceExtent"/> remain usable beforehand.
+    /// </summary>
+    [Test]
+    public void PresenterDefersSwapchainAcquireUntilTargetRequested()
+    {
+        GPUDevice device = Gpu.CreateDevice(new DeviceDesc
+        {
+            Backend = GraphicsBackend.NoGPU,
+            Headless = false,
+            PipelineCacheDirectory = TestUtility.GetPipelineCacheDirectory(),
+        });
+        RenderingSystem rendering = new(
+            device,
+            textureHeapByteCount: 1024 * 1024,
+            bufferHeapByteCount: 1024 * 1024,
+            shaderOptions: new ShaderCompilerOptions { CacheDirectory = TestUtility.GetShaderCacheDirectory() });
+        GPUSwapchain swapchain = device.CreateSwapchain(new SwapchainDesc
+        {
+            Extent = new Extent2D(128, 72),
+            Format = Format.Bgra8Unorm,
+            DesiredImageCount = 3,
+            VSync = false,
+        });
+        RenderContext offscreenContext = new(rendering);
+        try
+        {
+            using SwapchainStubView view = new(swapchain, new uint2(128, 72));
+            using ViewPresenter presenter = new(view, rendering);
+
+            // Frame 1: query CanPresent / SurfaceExtent without ever requesting a swapchain target.
+            // Swapchain must remain unacquired and EndFrame must succeed without presenting.
+            presenter.BeginFrame();
+            Assert.That(presenter.CanPresent, Is.True);
+            Assert.That(presenter.SurfaceExtent, Is.EqualTo(new Extent2D(128, 72)));
+            presenter.EndFrame();
+
+            // Frame 2: enqueue an offscreen context before lazily acquiring the swapchain target,
+            // then present cleanly with the acquire context ordered ahead of the batch.
+            presenter.BeginFrame();
+            Assert.That(presenter.CanPresent, Is.True);
+            offscreenContext.BeginFrame();
+            presenter.EnqueueFrameContext(offscreenContext);
+            Assert.That(presenter.HasValidFrame, Is.True);
+            Assert.That(presenter.CurrentRenderTarget.IsValid, Is.True);
+            Assert.That(presenter.CurrentExtent, Is.EqualTo(new Extent2D(128, 72)));
+            presenter.EndFrame();
+
+            // Frame 3: zero-extent swapchain reports CanPresent == false and skips acquire.
+            Assert.That(swapchain.TryResize(default, out _), Is.True);
+            presenter.BeginFrame();
+            Assert.That(presenter.CanPresent, Is.False);
+            Assert.That(presenter.SurfaceExtent, Is.EqualTo(default(Extent2D)));
+            Assert.That(presenter.HasValidFrame, Is.False);
+            presenter.EndFrame();
+        }
+        finally
+        {
+            rendering.WaitIdle();
+            offscreenContext.Dispose();
+            swapchain.Destroy();
+            rendering.Dispose();
+            device.Destroy();
+        }
+    }
+
+    private sealed class SwapchainStubView(GPUSwapchain swapchain, uint2 size) : View
+    {
+        public override WindowMode WindowMode { get; set; } = WindowMode.Normal;
+        public override uint2 Size { get; set; } = size;
+        public override string Title { get; set; } = "Swapchain Stub";
+        public override GPUSwapchain? Swapchain => swapchain;
+        public override int2 Position { get; set; }
+        public override System.Numerics.Vector2 MousePosition => System.Numerics.Vector2.Zero;
+        public override void SetTextInputArea(int x, int y, int width, int height, int cursor) { }
+        protected override void StartTextInput() { }
+        protected override void EndTextInput() { }
+        public override void Close() { }
+        public override Task<string[]> OpenFilePickerAsync(string? defaultPath, bool allowMultiple, params ReadOnlySpan<DialogFileFilter> filters) => Task.FromResult(Array.Empty<string>());
+        public override Task<string[]> OpenFolderPickerAsync(string? defaultPath, bool allowMultiple) => Task.FromResult(Array.Empty<string>());
+        public override Task<string[]> OpenSaveFilePickerAsync(string? defaultPath, params ReadOnlySpan<DialogFileFilter> filters) => Task.FromResult(Array.Empty<string>());
+        protected override void Dispose(bool disposing) { }
+    }
+
+    /// <summary>
     /// Verifies that stable frame intervals produce matching average and low frame rates.
     /// </summary>
     [Test]

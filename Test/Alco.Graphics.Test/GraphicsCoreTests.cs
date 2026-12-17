@@ -401,6 +401,121 @@ public sealed class GraphicsCoreTests
         }
     }
 
+    /// <summary>Verifies that Metal defers drawable waits past offscreen work and supports triple-buffered swapchains.</summary>
+    [Test]
+    public void MetalSwapchain_DeferredDrawableWaitCommitsOffscreenBeforeSwapchain()
+    {
+        if (!OperatingSystem.IsMacOS())
+            Assert.Ignore("Metal swapchain test requires macOS.");
+
+        NativeLibrary.Load("/System/Library/Frameworks/QuartzCore.framework/QuartzCore");
+        GPUDevice? device = null;
+        GPUSwapchain? swapchain = null;
+        GPUCommandPool? acquirePool = null;
+        GPUCommandPool? workPool = null;
+        GPUTimelineSemaphore? timeline = null;
+        GPUTextureHeap textureHeap = default;
+        GPUTexture? offscreenTexture = null;
+        GPURenderView? offscreenView = null;
+        Mtl.CAMetalLayer layer = default;
+        try
+        {
+            try
+            {
+                device = Gpu.CreateDevice(new DeviceDesc
+                {
+                    Backend = GraphicsBackend.Metal,
+                    Headless = false,
+                    PipelineCacheDirectory = TestFramework.TestUtility.GetPipelineCacheDirectory(),
+                });
+            }
+            catch (GPUException ex) when (ex.Error == Error.Unsupported)
+            {
+                Assert.Ignore($"Metal presentation unavailable on this host: {ex.Message}");
+                return;
+            }
+
+            using Mtl.NSAutoreleasePool autorelease = new();
+            layer = new Mtl.CAMetalLayer(new Mtl.ObjectiveCClass("CAMetalLayer").AllocInit().NativePtr);
+            Assert.That(layer.NativePtr, Is.Not.EqualTo(nint.Zero));
+
+            swapchain = device.CreateSwapchain(new SwapchainDesc
+            {
+                Surface = SurfaceSource.FromMetalLayer(layer.NativePtr),
+                Extent = new Extent2D(64, 64),
+                DesiredImageCount = 3,
+                VSync = false,
+            });
+            acquirePool = device.CreateCommandPool(0);
+            workPool = device.CreateCommandPool(0);
+            timeline = device.CreateTimelineSemaphore();
+
+            TextureDesc offscreenDesc = new()
+            {
+                Type = TextureType.TwoD,
+                Extent = new Extent3D(64, 64, 1),
+                Format = Format.Bgra8Unorm,
+                Usage = TextureUsage.ColorAttachment | TextureUsage.TransferSource,
+            };
+            SizeAlign req = device.GetTextureSizeAlign(offscreenDesc);
+            textureHeap = device.CreateTextureHeap(Math.Max(req.Size, 65536ul));
+            offscreenTexture = device.CreateTexture(offscreenDesc, textureHeap, 0);
+            offscreenView = offscreenTexture.CreateRenderView(new RenderViewDesc());
+
+            for (ulong frameIndex = 1; frameIndex <= 4; ++frameIndex)
+            {
+                GPUCommandBuffer acquireCmd = acquirePool.BeginCommands();
+                SwapchainFrame frame = acquireCmd.Acquire(swapchain);
+                Assert.That(frame.Texture, Is.Not.Null);
+                Assert.That(frame.RenderView, Is.Not.Null);
+                acquireCmd.EndCommands();
+
+                GPUCommandBuffer workCmd = workPool.BeginCommands();
+                if (frameIndex == 1)
+                {
+                    workCmd.InitializeTexture(offscreenTexture);
+                }
+                workCmd.BeginRenderPass(new GPURenderingDesc
+                {
+                    Colors = [new GPUColorAttachment
+                    {
+                        RenderView = offscreenView,
+                        Load = LoadOp.Clear,
+                        Store = StoreOp.Store,
+                        Clear = new Vector4(0.25f * frameIndex, 0.5f, 0.75f, 1f),
+                    }],
+                });
+                workCmd.EndRenderPass();
+                workCmd.Barrier(Stage.ColorOutput, Access.ColorWrite, Stage.Transfer, Access.TransferRead);
+                workCmd.CopyTexture(offscreenTexture, frame.Texture!);
+                workCmd.EndCommands();
+
+                TimelinePoint completion = new() { Semaphore = timeline, Value = frameIndex };
+                device.SubmitAndPresent(new SubmitDesc { Commands = [acquireCmd, workCmd], Completion = completion }, swapchain);
+                completion.Wait();
+                acquirePool.Reset();
+                workPool.Reset();
+            }
+        }
+        finally
+        {
+            device?.WaitIdle();
+            offscreenView?.Destroy();
+            offscreenTexture?.Destroy();
+            if (textureHeap.Owner != null) textureHeap.Destroy();
+            swapchain?.Destroy();
+            timeline?.Destroy();
+            workPool?.Destroy();
+            acquirePool?.Destroy();
+            device?.Destroy();
+            if (layer.NativePtr != 0)
+            {
+                using Mtl.NSAutoreleasePool releasePool = new();
+                layer.Dispose();
+            }
+        }
+    }
+
     private static unsafe void RunGpuSuiteForBackend(GraphicsBackend backend)
     {
         GPUDevice? device;

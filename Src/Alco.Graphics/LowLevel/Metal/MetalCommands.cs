@@ -34,6 +34,7 @@ internal sealed unsafe partial class MetalDevice : GPUDevice
         Debug.Assert(queueIndex < Capabilities.QueueCount && desc.Completion.Semaphore != null && completion.Owner == this);
         MetalQueue queue = MtlQueues[queueIndex];
         int capacity = 0;
+        MetalSwapchain? pendingDrawableWait = null;
         for (int i = 0; i < desc.Commands.Length; ++i)
         {
             MetalCommandBuffer commands = (MetalCommandBuffer)desc.Commands[i];
@@ -45,7 +46,8 @@ internal sealed unsafe partial class MetalDevice : GPUDevice
             {
                 MetalSwapchain acquired = commands.AcquiredSwapchain;
                 Debug.Assert(acquired.AcquiringCommands == commands && acquired.Drawable.NativePtr != 0 && !acquired.DrawableNeedsSignal);
-                queue.Handle.Wait(acquired.Drawable);
+                if (pendingDrawableWait != null) queue.Handle.Wait(pendingDrawableWait.Drawable);
+                pendingDrawableWait = acquired;
                 acquired.DrawableNeedsSignal = true;
                 commands.AcquiredSwapchain = null;
                 acquired.AcquiringCommands = null;
@@ -63,9 +65,14 @@ internal sealed unsafe partial class MetalDevice : GPUDevice
         // MetalTools enumerates residency on the CPU during commit without synchronizing concurrent updates.
         if (ShaderValidation)
         {
-            lock (ResidencyLock) CommitCommands(queue, desc.Commands);
+            lock (ResidencyLock) CommitCommands(queue, desc.Commands, ref pendingDrawableWait);
         }
-        else CommitCommands(queue, desc.Commands);
+        else CommitCommands(queue, desc.Commands, ref pendingDrawableWait);
+        if (pendingDrawableWait != null)
+        {
+            queue.Handle.Wait(pendingDrawableWait.Drawable);
+            pendingDrawableWait = null;
+        }
         if (swapchain != null)
         {
             queue.Handle.SignalDrawable(swapchain.Drawable);
@@ -94,7 +101,7 @@ internal sealed unsafe partial class MetalDevice : GPUDevice
         }
     }
 
-    private static void CommitCommands(MetalQueue queue, ReadOnlySpan<GPUCommandBuffer> commandBuffers)
+    private static void CommitCommands(MetalQueue queue, ReadOnlySpan<GPUCommandBuffer> commandBuffers, ref MetalSwapchain? pendingDrawableWait)
     {
         Mtl.MTL4CommandBuffer[] submission = queue.Submission;
         int count = 0;
@@ -105,6 +112,17 @@ internal sealed unsafe partial class MetalDevice : GPUDevice
             NativeCommandBuffer native = commands.NativeBuffers;
             for (uint j = 0; j < commands.NativeCount; ++j, native = native.Next!)
             {
+                if (native.UsesSwapchain && pendingDrawableWait != null)
+                {
+                    Debug.Assert(continuationCount == 0);
+                    if (count != 0)
+                    {
+                        queue.Handle.Commit(submission.AsSpan(0, count));
+                        count = 0;
+                    }
+                    queue.Handle.Wait(pendingDrawableWait.Drawable);
+                    pendingDrawableWait = null;
+                }
                 RenderingFlags flags = native.RenderFlags;
                 Debug.Assert(((flags & RenderingFlags.Resuming) != 0) == (continuationCount != 0));
                 if (native.IndirectCount != 0) submission[count++] = native.Preparation;
@@ -278,6 +296,7 @@ internal sealed unsafe partial class MetalCommandBuffer : GPUCommandBuffer
         Native.RayQueryBuildBoundary = false;
         Native.RenderFlags = RenderingFlags.None;
         Native.HasGpuWork = false;
+        Native.UsesSwapchain = false;
         Native.FirstIndirect = IndirectBatchCount;
         Native.IndirectCount = 0;
         Native.Begin();
@@ -523,6 +542,7 @@ internal sealed unsafe partial class MetalCommandBuffer : GPUCommandBuffer
     {
         MetalTexture destinationTexture = (MetalTexture)destination;
         using Mtl.NSAutoreleasePool autorelease = new();
+        if (destinationTexture.Swapchain != null) MarkSwapchainUse(destinationTexture.Swapchain);
         MetalTextureCopy metrics = TextureCopy(destinationTexture, in copy);
         Debug.Assert(source.Size >= metrics.Size);
         Mtl.MTLBuffer buffer = ((MetalGpuHeapOwner)source.Buffer!).Buffer;
@@ -539,6 +559,7 @@ internal sealed unsafe partial class MetalCommandBuffer : GPUCommandBuffer
     {
         MetalTexture sourceTexture = (MetalTexture)source;
         using Mtl.NSAutoreleasePool autorelease = new();
+        if (sourceTexture.Swapchain != null) MarkSwapchainUse(sourceTexture.Swapchain);
         MetalTextureCopy metrics = TextureCopy(sourceTexture, in copy);
         Debug.Assert(destination.Size >= metrics.Size);
         Mtl.MTLBuffer buffer = ((MetalGpuHeapOwner)destination.Buffer!).Buffer;
@@ -557,13 +578,8 @@ internal sealed unsafe partial class MetalCommandBuffer : GPUCommandBuffer
         MetalTexture destinationTexture = (MetalTexture)destination;
         using Mtl.NSAutoreleasePool autorelease = new();
         Debug.Assert(sourceTexture.Owner == Owner && destinationTexture.Owner == Owner);
-        if (sourceTexture.Swapchain != null || destinationTexture.Swapchain != null)
-        {
-            Debug.Assert(Pool.QueueIndex == 0);
-            Debug.Assert(sourceTexture.Swapchain == null || sourceTexture.Swapchain.Drawable.NativePtr != 0);
-            Debug.Assert(destinationTexture.Swapchain == null || destinationTexture.Swapchain.Drawable.NativePtr != 0);
-            UsesSwapchain = true;
-        }
+        if (sourceTexture.Swapchain != null) MarkSwapchainUse(sourceTexture.Swapchain);
+        if (destinationTexture.Swapchain != null) MarkSwapchainUse(destinationTexture.Swapchain);
         Debug.Assert(sourceTexture.Desc.Format == destinationTexture.Desc.Format && sourceTexture.Desc.Type == destinationTexture.Desc.Type);
         Extent3D mipExtent = new()
         {
@@ -599,10 +615,14 @@ internal sealed unsafe partial class MetalCommandBuffer : GPUCommandBuffer
         using Mtl.NSAutoreleasePool autorelease = new();
         Debug.Assert(Recording && Render.NativePtr == 0 && Pool.Kind == MetalQueueKind.General && desc.Colors.Length <= 8);
         EndCompute();
-        if (PendingIndirectBoundary || (flags != RenderingFlags.None && Native.HasGpuWork)) EndNativeCommands();
+        bool usesSwapchain = UsesSwapchainAttachment(in desc);
+        if (PendingIndirectBoundary || (flags != RenderingFlags.None && Native.HasGpuWork) ||
+            (usesSwapchain && !Native.UsesSwapchain && Native.HasGpuWork))
+            EndNativeCommands();
         Mtl.MTL4CommandBuffer commands = NativeCommands();
         Native.HasGpuWork = true;
         Native.RenderFlags = flags;
+        Native.UsesSwapchain |= usesSwapchain;
         bool resuming = (flags & RenderingFlags.Resuming) != 0;
         bool suspending = (flags & RenderingFlags.Suspending) != 0;
         Mtl.MTL4RenderPassDescriptor pass = Pass;
@@ -897,6 +917,30 @@ internal sealed unsafe partial class MetalCommandBuffer : GPUCommandBuffer
         if (texture.Desc.Type == TextureType.ThreeD && desc.SlicePitchBytes != 0) copy.ImagePitch = desc.SlicePitchBytes;
         copy.Size = copy.SlicePitch * (copy.Slices - 1) + copy.ImagePitch * (copy.Extent.depth - 1) + copy.RowPitch * (rows - 1) + rowBytes;
         return copy;
+    }
+
+    private void MarkSwapchainUse(MetalSwapchain swapchain)
+    {
+        Debug.Assert(Pool.QueueIndex == 0 && swapchain.Drawable.NativePtr != 0);
+        UsesSwapchain = true;
+        if (!Native.UsesSwapchain && Native.HasGpuWork)
+        {
+            EndCompute();
+            EndNativeCommands();
+        }
+        NativeCommands();
+        Native.UsesSwapchain = true;
+    }
+
+    private static bool UsesSwapchainAttachment(in GPURenderingDesc desc)
+    {
+        for (int i = 0; i < desc.Colors.Length; ++i)
+        {
+            if (((MetalRenderView?)desc.Colors[i].RenderView)?.Swapchain != null ||
+                ((MetalRenderView?)desc.Colors[i].ResolveView)?.Swapchain != null)
+                return true;
+        }
+        return false;
     }
 
     private void RenderAttachment(Mtl.MTLRenderPassAttachmentDescriptor attachment, MetalRenderView? view, LoadOp load, StoreOp store)

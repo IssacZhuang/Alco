@@ -30,6 +30,8 @@ public unsafe partial class Sdl3Window : View
     private static readonly byte* PropertyId_X11_WINDOW = Utf8CustomMarshaller.ConvertToUnmanaged("SDL.window.x11.window");
 
 
+    private const uint DefaultSwapchainImageCount = 3;
+
     private readonly SDL_Window _window;
     private readonly SDL_WindowID _windowId;
     private readonly GPUSwapchain _swapchain;
@@ -230,6 +232,7 @@ public unsafe partial class Sdl3Window : View
                 Surface = GetSurfaceSource(_window, setting.LinuxUseWayland),
                 Extent = new Extent2D(_size.X, _size.Y),
                 Format = setting.SurfaceFormat ?? Format.Undefined,
+                DesiredImageCount = DefaultSwapchainImageCount,
                 VSync = setting.VSync,
             };
 
@@ -260,6 +263,7 @@ public unsafe partial class Sdl3Window : View
                 Surface = GetSurfaceSource(_window, false),
                 Extent = new Extent2D(_size.X, _size.Y),
                 Format = surfaceFormat,
+                DesiredImageCount = DefaultSwapchainImageCount,
             });
         }
         catch

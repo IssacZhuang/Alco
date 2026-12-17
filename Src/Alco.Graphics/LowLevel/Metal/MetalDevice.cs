@@ -44,6 +44,7 @@ internal sealed class NativeCommandBuffer : IDisposable
     public int FirstIndirect;
     public int IndirectCount;
     public bool HasGpuWork;
+    public bool UsesSwapchain;
     public bool RayQueryBuildBoundary;
     public NativeCommandBuffer? Next;
 

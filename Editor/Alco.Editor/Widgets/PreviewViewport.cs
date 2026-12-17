@@ -282,7 +282,7 @@ public abstract class PreviewViewport : AutoDisposable
                     ImGui.GetIO().DeltaTime,
                     outputFinalUsage: RGUsage.PixelRead);
 
-                if (_context.Engine.MainPresenter.HasValidFrame)
+                if (_context.Engine.MainPresenter.CanPresent)
                 {
                     _context.Engine.MainPresenter.EnqueueFrameContext(_renderContext);
                 }

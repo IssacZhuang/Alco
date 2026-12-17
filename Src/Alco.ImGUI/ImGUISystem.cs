@@ -100,10 +100,13 @@ public sealed class ImGUISystem : BaseEngineSystem
     {
         uint2 size = _engine.MainView.Size;
         Vector2 framebufferScale = Vector2.One;
-        if (_engine.MainPresenter.HasValidFrame && size.X > 0 && size.Y > 0)
+        if (_engine.MainPresenter.CanPresent && size.X > 0 && size.Y > 0)
         {
-            Extent2D extent = _engine.MainPresenter.CurrentFrame.Extent;
-            framebufferScale = new Vector2(extent.X / (float)size.X, extent.Y / (float)size.Y);
+            Extent2D extent = _engine.MainPresenter.SurfaceExtent;
+            if (extent.X > 0 && extent.Y > 0)
+            {
+                framebufferScale = new Vector2(extent.X / (float)size.X, extent.Y / (float)size.Y);
+            }
         }
 
         _imGUIRenderer.Begin(size.X, size.Y, delta, framebufferScale);
