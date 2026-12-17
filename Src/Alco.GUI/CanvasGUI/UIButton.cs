@@ -48,6 +48,7 @@ public class UIButton : UISelectable
     private ColorFloat _colorHover = new ColorFloat(1, 1, 1, 1);
     private ColorFloat _colorPressing = new ColorFloat(1, 1, 1, 1);
     private ColorFloat _colorDisabled = new ColorFloat(1, 1, 1, 1);
+    private bool _hasColorDisabled = false;
 
 
     /// <summary>
@@ -93,16 +94,17 @@ public class UIButton : UISelectable
         }
     }
     /// <summary>
-    /// The color of the button in disabled state
+    /// The color of the button in disabled state. Falls back to <see cref="ColorNormal"/> until explicitly assigned.
     /// </summary>
     /// <returns></returns>
     public ColorFloat ColorDisabled
     {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        get => _colorDisabled;
+        get => _hasColorDisabled ? _colorDisabled : _colorNormal;
         set
         {
             _colorDisabled = value;
+            _hasColorDisabled = true;
             ReapplyTransitionState();
         }
     }
@@ -265,7 +267,7 @@ public class UIButton : UISelectable
     protected override void OnAttachToTree(Canvas canvas)
     {
         SyncInteractableState();
-        OnTransitionStateChanged();
+        ReapplyTransitionState();
     }
 
     /// <summary>
@@ -433,7 +435,7 @@ public class UIButton : UISelectable
                 _transitionImageTarget.Texture = ImagePressing;
                 break;
             case SelectableState.Disabled:
-                _transitionImageTarget.Texture = ImageDisabled;
+                _transitionImageTarget.Texture = ImageDisabled ?? ImageNormal;
                 break;
             default:
                 break;
@@ -442,9 +444,10 @@ public class UIButton : UISelectable
 
     private void RefreshNodeSwap()
     {
+        bool fallbackToNormal = _selectableState == SelectableState.Disabled && NodeDisabled == null;
         if (NodeNormal != null)
         {
-            NodeNormal.IsEnable = _selectableState == SelectableState.Normal;
+            NodeNormal.IsEnable = _selectableState == SelectableState.Normal || fallbackToNormal;
         }
 
         if (NodeHover != null)
@@ -474,7 +477,7 @@ public class UIButton : UISelectable
             case SelectableState.Pressing:
                 return ColorPressing;
             case SelectableState.Disabled:
-                return ColorDisabled;
+                return _hasColorDisabled ? _colorDisabled : _colorNormal;
             default:
                 return ColorNormal;
         }
