@@ -399,15 +399,17 @@ IDisposable
     /// </summary>
     private void InternalRun()
     {
-        try
+        if (OperatingSystem.IsWindows())
         {
-            Process.GetCurrentProcess().PriorityClass = ProcessPriorityClass.High;
-            Thread.CurrentThread.Priority = ThreadPriority.Highest;
-        }
-        catch (Exception e)
-        {
-
-            Log.Error("[Set Process Priority Error]", e);
+            try
+            {
+                Process.GetCurrentProcess().PriorityClass = ProcessPriorityClass.High;
+                Thread.CurrentThread.Priority = ThreadPriority.Highest;
+            }
+            catch (Exception e)
+            {
+                Log.Warning("[Set Process Priority Error]", e);
+            }
         }
 
 

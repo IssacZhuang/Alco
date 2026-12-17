@@ -1,6 +1,8 @@
+using System.Numerics;
 using System.Runtime.InteropServices;
 using Alco.Graphics.LowLevel;
 using NUnit.Framework;
+using Mtl = Metal;
 
 namespace Alco.Graphics.Test;
 
@@ -284,6 +286,119 @@ public sealed class GraphicsCoreTests
         if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux())
             Assert.Ignore("Vulkan full backend is only supported on Windows/Linux.");
         RunGpuSuiteForBackend(GraphicsBackend.Vulkan);
+    }
+
+    /// <summary>Verifies that Metal swapchain resize, format, VSync, and destroy wait for in-flight GPU work.</summary>
+    [Test]
+    public void MetalSwapchain_ReconfigureAndDestroyWaitForInFlightFrame()
+    {
+        if (!OperatingSystem.IsMacOS())
+            Assert.Ignore("Metal swapchain test requires macOS.");
+
+        NativeLibrary.Load("/System/Library/Frameworks/QuartzCore.framework/QuartzCore");
+        GPUDevice? device = null;
+        GPUSwapchain? swapchain = null;
+        GPUCommandPool? pool = null;
+        GPUTimelineSemaphore? timeline = null;
+        Mtl.CAMetalLayer layer = default;
+        try
+        {
+            try
+            {
+                device = Gpu.CreateDevice(new DeviceDesc
+                {
+                    Backend = GraphicsBackend.Metal,
+                    Headless = false,
+                    PipelineCacheDirectory = TestFramework.TestUtility.GetPipelineCacheDirectory(),
+                });
+            }
+            catch (GPUException ex) when (ex.Error == Error.Unsupported)
+            {
+                Assert.Ignore($"Metal presentation unavailable on this host: {ex.Message}");
+                return;
+            }
+
+            using Mtl.NSAutoreleasePool autorelease = new();
+            layer = new Mtl.CAMetalLayer(new Mtl.ObjectiveCClass("CAMetalLayer").AllocInit().NativePtr);
+            Assert.That(layer.NativePtr, Is.Not.EqualTo(nint.Zero));
+
+            swapchain = device.CreateSwapchain(new SwapchainDesc
+            {
+                Surface = SurfaceSource.FromMetalLayer(layer.NativePtr),
+                Extent = new Extent2D(64, 64),
+                VSync = true,
+            });
+            pool = device.CreateCommandPool(0);
+            timeline = device.CreateTimelineSemaphore();
+            ulong timelineValue = 0;
+
+            void PresentClear(Extent2D expectedExtent, Vector4 clear)
+            {
+                GPUCommandBuffer cmd = pool.BeginCommands();
+                SwapchainFrame frame = cmd.Acquire(swapchain);
+                Assert.That(frame.RenderView, Is.Not.Null);
+                Assert.That(frame.Extent, Is.EqualTo(expectedExtent));
+                cmd.BeginRenderPass(new GPURenderingDesc
+                {
+                    Colors = [new GPUColorAttachment { RenderView = frame.RenderView, Load = LoadOp.Clear, Store = StoreOp.Store, Clear = clear }],
+                });
+                cmd.EndRenderPass();
+                cmd.EndCommands();
+                TimelinePoint completion = new() { Semaphore = timeline, Value = ++timelineValue };
+                device.SubmitAndPresent(new SubmitDesc { Commands = new ReadOnlySpan<GPUCommandBuffer>(ref cmd), Completion = completion }, swapchain);
+            }
+
+            // Resize immediately after SubmitAndPresent without waiting on the CPU timeline first.
+            PresentClear(new Extent2D(64, 64), new Vector4(1f, 0f, 0f, 1f));
+            Assert.That(swapchain.TryResize(new Extent2D(160, 112), out Error error), Is.True, error.ToString());
+            Assert.That(error, Is.EqualTo(Error.None));
+            Assert.That(swapchain.DrawableExtent, Is.EqualTo(new Extent2D(160, 112)));
+            pool.Reset();
+
+            // Toggle VSync immediately after SubmitAndPresent without waiting first.
+            PresentClear(new Extent2D(160, 112), new Vector4(0f, 1f, 0f, 1f));
+            Assert.That(swapchain.TrySetVSync(false, out error), Is.True, error.ToString());
+            Assert.That(swapchain.VSync, Is.False);
+            pool.Reset();
+
+            // Change format immediately after SubmitAndPresent without waiting first.
+            PresentClear(new Extent2D(160, 112), new Vector4(0f, 0f, 1f, 1f));
+            Assert.That(swapchain.TrySetFormat(Format.Bgra8Srgb, ColorSpace.Srgb, out error), Is.True, error.ToString());
+            Assert.That(swapchain.Format, Is.EqualTo(Format.Bgra8Srgb));
+            pool.Reset();
+
+            // Suspend to zero extent, verify Acquire returns empty, then resize back.
+            PresentClear(new Extent2D(160, 112), new Vector4(1f, 1f, 0f, 1f));
+            Assert.That(swapchain.TryResize(default, out error), Is.True, error.ToString());
+            Assert.That(swapchain.DrawableExtent, Is.EqualTo(default(Extent2D)));
+            pool.Reset();
+            GPUCommandBuffer suspendedCmd = pool.BeginCommands();
+            Assert.That(suspendedCmd.Acquire(swapchain).RenderView, Is.Null);
+            suspendedCmd.EndCommands();
+            pool.Reset();
+
+            Assert.That(swapchain.TryResize(new Extent2D(96, 64), out error), Is.True, error.ToString());
+            Assert.That(swapchain.DrawableExtent, Is.EqualTo(new Extent2D(96, 64)));
+
+            // Destroy immediately after SubmitAndPresent without WaitIdle.
+            PresentClear(new Extent2D(96, 64), new Vector4(0f, 1f, 1f, 1f));
+            swapchain.Destroy();
+            swapchain = null;
+            pool.Reset();
+        }
+        finally
+        {
+            device?.WaitIdle();
+            swapchain?.Destroy();
+            timeline?.Destroy();
+            pool?.Destroy();
+            device?.Destroy();
+            if (layer.NativePtr != 0)
+            {
+                using Mtl.NSAutoreleasePool releasePool = new();
+                layer.Dispose();
+            }
+        }
     }
 
     private static unsafe void RunGpuSuiteForBackend(GraphicsBackend backend)

@@ -45,7 +45,8 @@ internal sealed class MetalSwapchain : GPUSwapchain
     public override bool TryResize(Extent2D extent, out Error error)
     {
         using Mtl.NSAutoreleasePool pool = new();
-        Debug.Assert(Layer.NativePtr != 0 && Owner.MtlQueues[0].Completion.SignaledValue >= LastFrameValue);
+        Debug.Assert(Layer.NativePtr != 0);
+        WaitRetirement();
         ReleaseDrawable();
         MetalInterop.SetLayerDrawableSize(Layer.NativePtr, new MtlCGSize { Width = extent.X, Height = extent.Y });
         CurrentExtent = extent;
@@ -67,7 +68,8 @@ internal sealed class MetalSwapchain : GPUSwapchain
             return false;
         }
         using Mtl.NSAutoreleasePool pool = new();
-        Debug.Assert(Layer.NativePtr != 0 && Owner.MtlQueues[0].Completion.SignaledValue >= LastFrameValue);
+        Debug.Assert(Layer.NativePtr != 0);
+        WaitRetirement();
         ReleaseDrawable();
         Layer.PixelFormat = MetalInterop.PixelFormat(format);
         CurrentFormat = format;
@@ -84,7 +86,8 @@ internal sealed class MetalSwapchain : GPUSwapchain
     public override bool TrySetVSync(bool enabled, out Error error)
     {
         using Mtl.NSAutoreleasePool pool = new();
-        Debug.Assert(Layer.NativePtr != 0 && Owner.MtlQueues[0].Completion.SignaledValue >= LastFrameValue);
+        Debug.Assert(Layer.NativePtr != 0);
+        WaitRetirement();
         ReleaseDrawable();
         Layer.DisplaySyncEnabled = enabled;
         CurrentVSync = enabled;
@@ -96,7 +99,8 @@ internal sealed class MetalSwapchain : GPUSwapchain
     public override void Destroy()
     {
         using Mtl.NSAutoreleasePool pool = new();
-        Debug.Assert(Layer.NativePtr != 0 && Owner.MtlQueues[0].Completion.SignaledValue >= LastFrameValue);
+        Debug.Assert(Layer.NativePtr != 0);
+        WaitRetirement();
         ReleaseDrawable();
         Owner.MtlQueues[0].Handle.RemoveResidencySet(Layer.ResidencySet);
         PresentationCompletion.Dispose();
@@ -122,6 +126,14 @@ internal sealed class MetalSwapchain : GPUSwapchain
         Drawable.Dispose();
         Drawable = default;
         DrawableNeedsSignal = false;
+    }
+
+    private void WaitRetirement()
+    {
+        if (LastFrameValue == 0) return;
+        Mtl.MTLSharedEvent completion = Owner.MtlQueues[0].Completion;
+        if (completion.SignaledValue >= LastFrameValue) return;
+        while (!completion.WaitUntilSignaledValue(LastFrameValue, 1000)) { }
     }
 }
 
