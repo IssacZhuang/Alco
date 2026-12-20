@@ -610,7 +610,7 @@ public sealed class GpuTrailSystem2D : AutoDisposable
         if (length >= 0.001f)
         {
             Vector2 direction = segment / length;
-            if (Vector2.Dot(direction, state.LastDirection) > 0f)
+            if (state.LastDirection == Vector2.Zero || Vector2.Dot(direction, state.LastDirection) > 0f)
             {
                 Vector2 normal = new(-direction.Y, direction.X);
                 Vector2 cursor = state.LastEmitPosition;
