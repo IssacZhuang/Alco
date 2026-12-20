@@ -27,13 +27,19 @@ public struct TonemapRoot
     public float AcesE;
     public float NeutralStartCompression;
     public float NeutralDesaturation;
-    public uint Pad0;
+    public GPUTextureId LutTexId;
     public GPUBufferView ExposureState;
+    public float LutIntensity;
+    public float LutUvMin;
+    public float3 LutUvScale;
+    public float LutUvMax;
+    public float3 LutUvOffset;
+    public uint Pad1;
 };
 
 [shader("compute")]
 [numthreads(TONEMAP_THREAD_GROUP_DIM, TONEMAP_THREAD_GROUP_DIM, 1)]
-void mainCS<let Operator : int, let EnableDither : int, let UseAutoExposure : int>(uint3 id : SV_DispatchThreadID)
+void mainCS<let Operator : int, let EnableDither : int, let UseAutoExposure : int, let EnableLut : int>(uint3 id : SV_DispatchThreadID)
 {
     TonemapRoot root = gpu_load_root<TonemapRoot>();
     if (id.x >= root.DestSize.x || id.y >= root.DestSize.y)
@@ -70,7 +76,13 @@ void mainCS<let Operator : int, let EnableDither : int, let UseAutoExposure : in
     params.AcesE = root.AcesE;
     params.NeutralStartCompression = root.NeutralStartCompression;
     params.NeutralDesaturation = root.NeutralDesaturation;
+    params.LutTexId = root.LutTexId.index;
+    params.LutIntensity = root.LutIntensity;
+    params.LutUvMin = root.LutUvMin;
+    params.LutUvMax = root.LutUvMax;
+    params.LutUvScale = root.LutUvScale;
+    params.LutUvOffset = root.LutUvOffset;
 
     RWTexture2D<float4> dest = gpu_texture<RWTexture2D<float4>>(root.Dest.index);
-    dest[id.xy] = tonemapEvaluate<Operator, EnableDither>(sampled, pixelPos, params);
+    dest[id.xy] = tonemapEvaluate<Operator, EnableDither, EnableLut>(sampled, pixelPos, params);
 }

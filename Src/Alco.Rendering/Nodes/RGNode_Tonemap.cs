@@ -57,8 +57,14 @@ public sealed unsafe class RGNode_Tonemap : IRenderGraphNode
         public float AcesE;
         public float NeutralStartCompression;
         public float NeutralDesaturation;
-        public uint Pad0;
+        public uint LutTexId;
         public GPUBufferView ExposureState;
+        public float LutIntensity;
+        public float LutUvMin;
+        public Vector3 LutUvScale;
+        public float LutUvMax;
+        public Vector3 LutUvOffset;
+        public uint Pad1;
     }
 
     private static readonly Assembly ShaderAssembly = typeof(RGNode_Tonemap).Assembly;
@@ -83,21 +89,29 @@ public sealed unsafe class RGNode_Tonemap : IRenderGraphNode
     private Format? _outputFormat;
     private ACESTonemapData _acesData = ACESTonemapData.Default;
     private NeutralTonemapData _neutralData = NeutralTonemapData.Default;
+    private ColorLut3D? _lut;
+    private bool _lutEnabled = true;
+    private float _lutIntensity = 1.0f;
 
     private TonemapType _computeOperator;
     private bool _computeDither;
     private bool _computeUseAutoExposure;
+    private bool _computeEnableLut;
     private TonemapType _graphicsOperator;
     private bool _graphicsDither;
     private bool _graphicsUseAutoExposure;
+    private bool _graphicsEnableLut;
 
     private RGTexture _frameInput;
     private RGTexture _frameTarget;
     private RGBuffer _frameExposureBuffer;
+    private ColorLut3D? _frameLut;
+    private float _frameLutIntensity;
     private Extent3D _frameTargetExtent;
     private TonemapType _frameEffectiveOperator;
     private bool _frameEffectiveDither;
     private bool _frameUseAutoExposure;
+    private bool _frameEnableLut;
     private bool _frameUseCompute;
 
     /// <summary>Creates a tonemap node operating on a linear <see cref="RenderChain"/>.</summary>
@@ -153,17 +167,19 @@ public sealed unsafe class RGNode_Tonemap : IRenderGraphNode
         Shader graphicsShader = shaderSystem.GetShader(GraphicsModule, ShaderKind.Graphics);
 
         int ditherFlag = _ditherEnabled ? 1 : 0;
-        _computeMaterial = computeShader.CreateMaterial($"{name}_Compute", (int)_operator, ditherFlag, 0);
-        _graphicsMaterial = graphicsShader.CreateMaterial($"{name}_Graphics", (int)_operator, ditherFlag, 0);
+        _computeMaterial = computeShader.CreateMaterial($"{name}_Compute", (int)_operator, ditherFlag, 0, 0);
+        _graphicsMaterial = graphicsShader.CreateMaterial($"{name}_Graphics", (int)_operator, ditherFlag, 0, 0);
         _graphicsMaterial.Rasterization = RasterizationState.CullNone;
         _graphicsMaterial.Blend = BlendState.Opaque;
 
         _computeOperator = _operator;
         _computeDither = _ditherEnabled;
         _computeUseAutoExposure = false;
+        _computeEnableLut = false;
         _graphicsOperator = _operator;
         _graphicsDither = _ditherEnabled;
         _graphicsUseAutoExposure = false;
+        _graphicsEnableLut = false;
 
         VerifyRootLayout<TonemapRoot>(_computeMaterial, "TonemapRoot");
         VerifyRootLayout<TonemapRoot>(_graphicsMaterial, "TonemapRoot");
@@ -229,13 +245,37 @@ public sealed unsafe class RGNode_Tonemap : IRenderGraphNode
     /// <summary>Optional callback supplying an <see cref="AutoExposureState"/> GPU buffer read during tone mapping.</summary>
     public Func<RenderGraphBuilder, RGBuffer>? ExposureProvider { get; set; }
 
+    /// <summary>Optional 3D color grading LUT applied in float precision after tone mapping and before 8-bit output dither.</summary>
+    public ColorLut3D? Lut
+    {
+        get => _lut;
+        set => _lut = value;
+    }
+
+    /// <summary>When true, applies <see cref="Lut"/> when assigned; when false, bypasses LUT sampling while retaining <see cref="Lut"/>.</summary>
+    public bool LutEnabled
+    {
+        get => _lutEnabled;
+        set => _lutEnabled = value;
+    }
+
+    /// <summary>Blend factor in [0, 1] between the tone-mapped image and the 3D LUT output.</summary>
+    public float LutIntensity
+    {
+        get => _lutIntensity;
+        set => _lutIntensity = Math.Clamp(value, 0.0f, 1.0f);
+    }
+
     /// <inheritdoc />
     public void Setup(RenderGraphBuilder builder)
     {
         _frameInput = default;
         _frameTarget = default;
         _frameExposureBuffer = default;
+        _frameLut = null;
+        _frameLutIntensity = 0.0f;
         _frameUseAutoExposure = false;
+        _frameEnableLut = false;
 
         RGTexture input = _chain != null ? _chain.Current : _inputProvider!(builder);
         if (!input.IsValid)
@@ -255,6 +295,15 @@ public sealed unsafe class RGNode_Tonemap : IRenderGraphNode
             ? ExposureProvider(builder)
             : default;
         bool effectiveAutoExposure = exposureBuffer.IsValid;
+        float clampedLutIntensity = Math.Clamp(_lutIntensity, 0.0f, 1.0f);
+        ColorLut3D? effectiveLut = effectiveOperator != TonemapType.Linear &&
+            _lutEnabled &&
+            clampedLutIntensity > 0.0f &&
+            _lut is { IsDisposed: false } lut &&
+            !lut.Texture.IsDisposed
+            ? lut
+            : null;
+        bool effectiveEnableLut = effectiveLut != null;
 
         RGTexture target;
         if (isChain)
@@ -291,10 +340,13 @@ public sealed unsafe class RGNode_Tonemap : IRenderGraphNode
         _frameInput = input;
         _frameTarget = target;
         _frameExposureBuffer = exposureBuffer;
+        _frameLut = effectiveLut;
+        _frameLutIntensity = effectiveEnableLut ? clampedLutIntensity : 0.0f;
         _frameTargetExtent = builder.GetExtent(target);
         _frameEffectiveOperator = effectiveOperator;
         _frameEffectiveDither = effectiveDither;
         _frameUseAutoExposure = effectiveAutoExposure;
+        _frameEnableLut = effectiveEnableLut;
         _frameUseCompute = useCompute;
 
         RenderGraphPassBuilder pass = builder.AddPass(_passName);
@@ -343,9 +395,11 @@ public sealed unsafe class RGNode_Tonemap : IRenderGraphNode
             ref _computeOperator,
             ref _computeDither,
             ref _computeUseAutoExposure,
+            ref _computeEnableLut,
             _frameEffectiveOperator,
             _frameEffectiveDither,
-            _frameUseAutoExposure);
+            _frameUseAutoExposure,
+            _frameEnableLut);
 
         Texture src = context.GetTexture(_frameInput);
         Texture dst = context.GetTexture(_frameTarget);
@@ -373,9 +427,11 @@ public sealed unsafe class RGNode_Tonemap : IRenderGraphNode
             ref _graphicsOperator,
             ref _graphicsDither,
             ref _graphicsUseAutoExposure,
+            ref _graphicsEnableLut,
             _frameEffectiveOperator,
             _frameEffectiveDither,
-            _frameUseAutoExposure);
+            _frameUseAutoExposure,
+            _frameEnableLut);
 
         Texture src = context.GetTexture(_frameInput);
         TonemapRoot rootData = BuildRoot(in context, src.SampledIndex, 0u);
@@ -405,6 +461,30 @@ public sealed unsafe class RGNode_Tonemap : IRenderGraphNode
         GPUBufferView exposureState = _frameUseAutoExposure && _frameExposureBuffer.IsValid
             ? context.GetBuffer(_frameExposureBuffer).View
             : default;
+
+        uint lutTexId = 0u;
+        float lutIntensity = 0.0f;
+        float lutUvMin = 0.0f;
+        float lutUvMax = 1.0f;
+        Vector3 lutUvScale = Vector3.One;
+        Vector3 lutUvOffset = Vector3.Zero;
+
+        if (_frameEnableLut && _frameLut is { IsDisposed: false } lut && !lut.Texture.IsDisposed)
+        {
+            lutTexId = lut.Texture.SampledIndex;
+            lutIntensity = _frameLutIntensity;
+            float invSize = 1.0f / lut.Size;
+            lutUvMin = 0.5f * invSize;
+            lutUvMax = 1.0f - lutUvMin;
+            float uvRange = (lut.Size - 1.0f) * invSize;
+            Vector3 domainRange = lut.DomainMax - lut.DomainMin;
+            lutUvScale = new Vector3(
+                uvRange / MathF.Max(domainRange.X, 1e-6f),
+                uvRange / MathF.Max(domainRange.Y, 1e-6f),
+                uvRange / MathF.Max(domainRange.Z, 1e-6f));
+            lutUvOffset = new Vector3(lutUvMin) - lut.DomainMin * lutUvScale;
+        }
+
         return new TonemapRoot
         {
             Source = sourceIndex,
@@ -421,7 +501,13 @@ public sealed unsafe class RGNode_Tonemap : IRenderGraphNode
             AcesE = _acesData.E,
             NeutralStartCompression = _neutralData.StartCompression,
             NeutralDesaturation = _neutralData.Desaturation,
+            LutTexId = lutTexId,
             ExposureState = exposureState,
+            LutIntensity = lutIntensity,
+            LutUvMin = lutUvMin,
+            LutUvScale = lutUvScale,
+            LutUvMax = lutUvMax,
+            LutUvOffset = lutUvOffset,
         };
     }
 
@@ -456,21 +542,29 @@ public sealed unsafe class RGNode_Tonemap : IRenderGraphNode
         ref TonemapType currentOperator,
         ref bool currentDither,
         ref bool currentUseAutoExposure,
+        ref bool currentEnableLut,
         TonemapType targetOperator,
         bool targetDither,
-        bool targetUseAutoExposure)
+        bool targetUseAutoExposure,
+        bool targetEnableLut)
     {
         if (currentOperator == targetOperator &&
             currentDither == targetDither &&
-            currentUseAutoExposure == targetUseAutoExposure)
+            currentUseAutoExposure == targetUseAutoExposure &&
+            currentEnableLut == targetEnableLut)
         {
             return;
         }
 
-        material.SetSpecializations((int)targetOperator, targetDither ? 1 : 0, targetUseAutoExposure ? 1 : 0);
+        material.SetSpecializations(
+            (int)targetOperator,
+            targetDither ? 1 : 0,
+            targetUseAutoExposure ? 1 : 0,
+            targetEnableLut ? 1 : 0);
         currentOperator = targetOperator;
         currentDither = targetDither;
         currentUseAutoExposure = targetUseAutoExposure;
+        currentEnableLut = targetEnableLut;
     }
 
     private static void VerifyRootLayout<TRoot>(Material material, string rootTypeName) where TRoot : unmanaged

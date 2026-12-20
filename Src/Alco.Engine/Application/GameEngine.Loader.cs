@@ -37,6 +37,9 @@ public partial class GameEngine
         // vector SVG (immutable CPU asset usable across GPU and NoGPU modes)
         yield return new AssetLoaderSvg();
 
+        // 3D color grading LUTs (.cube)
+        yield return new AssetLoaderColorLut3D(RenderingSystem);
+
         // audio
         if (Setting.HasAudio)
         {

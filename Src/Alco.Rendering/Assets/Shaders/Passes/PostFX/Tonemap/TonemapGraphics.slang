@@ -27,8 +27,14 @@ public struct TonemapRoot
     public float AcesE;
     public float NeutralStartCompression;
     public float NeutralDesaturation;
-    public uint Pad0;
+    public GPUTextureId LutTexId;
     public GPUBufferView ExposureState;
+    public float LutIntensity;
+    public float LutUvMin;
+    public float3 LutUvScale;
+    public float LutUvMax;
+    public float3 LutUvOffset;
+    public uint Pad1;
 };
 
 struct V2F
@@ -48,7 +54,7 @@ V2F MainVS(uint vertexIndex : SV_VertexID)
 }
 
 [shader("pixel")]
-float4 MainPS<let Operator : int, let EnableDither : int, let UseAutoExposure : int>(V2F input) : SV_Target0
+float4 MainPS<let Operator : int, let EnableDither : int, let UseAutoExposure : int, let EnableLut : int>(V2F input) : SV_Target0
 {
     TonemapRoot root = gpu_load_root<TonemapRoot>();
     Texture2D<float4> source = gpu_texture<Texture2D<float4>>(root.Source.index);
@@ -78,6 +84,12 @@ float4 MainPS<let Operator : int, let EnableDither : int, let UseAutoExposure : 
     params.AcesE = root.AcesE;
     params.NeutralStartCompression = root.NeutralStartCompression;
     params.NeutralDesaturation = root.NeutralDesaturation;
+    params.LutTexId = root.LutTexId.index;
+    params.LutIntensity = root.LutIntensity;
+    params.LutUvMin = root.LutUvMin;
+    params.LutUvMax = root.LutUvMax;
+    params.LutUvScale = root.LutUvScale;
+    params.LutUvOffset = root.LutUvOffset;
 
-    return tonemapEvaluate<Operator, EnableDither>(sampled, input.Position.xy, params);
+    return tonemapEvaluate<Operator, EnableDither, EnableLut>(sampled, input.Position.xy, params);
 }

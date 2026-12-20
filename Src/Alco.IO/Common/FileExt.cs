@@ -68,6 +68,9 @@ public static class FileExt
     /// <summary>The render node factory asset extension (<c>.rnfact</c>).</summary>
     public const string RenderNodeFactory = ".rnfact";
 
+    /// <summary>The Adobe/Iridas 3D color LUT asset extension (<c>.cube</c>).</summary>
+    public const string LutCube = ".cube";
+
     /// <summary>The sidecar metadata file extension (<c>.meta</c>).</summary>
     public const string Meta = ".meta";
 }

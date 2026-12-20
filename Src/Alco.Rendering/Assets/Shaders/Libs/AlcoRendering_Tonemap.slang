@@ -1,10 +1,13 @@
 // file "AlcoRendering_Tonemap.slang" - module "AlcoRendering_Tonemap"
 //
 // Shared Tonemap constants, parameter payload, ACES fitted & Khronos PBR Neutral
-// operators, gamma correction, and 8-bit IGN output dither.
+// operators, gamma correction, optional 3D LUT color grading, and 8-bit IGN output dither.
 
 #language slang 2025
 module AlcoRendering_Tonemap;
+
+import Core;
+import SharedSampler;
 
 public static const uint TONEMAP_THREAD_GROUP_DIM = 8u;
 
@@ -23,6 +26,12 @@ public struct TonemapParams
     public float AcesE;
     public float NeutralStartCompression;
     public float NeutralDesaturation;
+    public uint LutTexId;
+    public float LutIntensity;
+    public float LutUvMin;
+    public float LutUvMax;
+    public float3 LutUvScale;
+    public float3 LutUvOffset;
 };
 
 [ForceInline]
@@ -103,7 +112,16 @@ public float tonemapOutputDither8Bit(float2 pixelPos)
 }
 
 [ForceInline]
-public float4 tonemapEvaluate<let Operator : int, let EnableDither : int>(
+public float3 tonemapApplyLut3D(float3 ldr, TonemapParams p)
+{
+    float3 uvw = clamp(ldr * p.LutUvScale + p.LutUvOffset, p.LutUvMin, p.LutUvMax);
+    float3 graded = gpu_texture<Texture3D<float4>>(p.LutTexId)
+        .SampleLevel(shared_sampler_linear_clamp(), uvw, 0.0f).rgb;
+    return lerp(ldr, graded, p.LutIntensity);
+}
+
+[ForceInline]
+public float4 tonemapEvaluate<let Operator : int, let EnableDither : int, let EnableLut : int>(
     float4 sampled,
     float2 pixelPos,
     TonemapParams p)
@@ -125,6 +143,10 @@ public float4 tonemapEvaluate<let Operator : int, let EnableDither : int>(
     }
 
     ldr = tonemapApplyGamma(ldr, p.Gamma);
+    if (EnableLut != 0 && p.LutTexId != 0u && p.LutIntensity > 0.0f)
+    {
+        ldr = tonemapApplyLut3D(ldr, p);
+    }
     if (EnableDither != 0)
     {
         ldr += tonemapOutputDither8Bit(pixelPos);

@@ -1,6 +1,7 @@
 using System.Numerics;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Text;
 using Alco.Graphics;
 using Alco.Graphics.LowLevel;
 using NUnit.Framework;
@@ -30,8 +31,14 @@ public unsafe class TestTonemapNode
         public float AcesE;
         public float NeutralStartCompression;
         public float NeutralDesaturation;
-        public uint Pad0;
+        public uint LutTexId;
         public GPUBufferView ExposureState;
+        public float LutIntensity;
+        public float LutUvMin;
+        public Vector3 LutUvScale;
+        public float LutUvMax;
+        public Vector3 LutUvOffset;
+        public uint Pad1;
     }
 
     [Parallelizable(ParallelScope.All)]
@@ -60,8 +67,11 @@ public unsafe class TestTonemapNode
             {
                 for (int autoExp = 0; autoExp <= 1; ++autoExp)
                 {
-                    VerifyModuleLayout(computeModule, ShaderPipelineKind.Compute, op, dither, autoExp, target);
-                    VerifyModuleLayout(graphicsModule, ShaderPipelineKind.Graphics, op, dither, autoExp, target);
+                    for (int enableLut = 0; enableLut <= 1; ++enableLut)
+                    {
+                        VerifyModuleLayout(computeModule, ShaderPipelineKind.Compute, op, dither, autoExp, enableLut, target);
+                        VerifyModuleLayout(graphicsModule, ShaderPipelineKind.Graphics, op, dither, autoExp, enableLut, target);
+                    }
                 }
             }
         }
@@ -390,6 +400,7 @@ public unsafe class TestTonemapNode
         int op,
         int dither,
         int autoExp,
+        int enableLut,
         ShaderTarget target)
     {
         CompiledShader compiled = module.Compile(kind, new ShaderCompileOptions
@@ -399,15 +410,241 @@ public unsafe class TestTonemapNode
                 op.ToString(),
                 dither.ToString(),
                 autoExp.ToString(),
+                enableLut.ToString(),
             ],
         });
 
         Assert.That(compiled.Reflection.Root, Is.Not.Null,
-            $"{module.Name}<{op},{dither},{autoExp}> must reflect TonemapRoot on {target}.");
+            $"{module.Name}<{op},{dither},{autoExp},{enableLut}> must reflect TonemapRoot on {target}.");
         Assert.That(compiled.Reflection.Root!.SizeBytes, Is.EqualTo((uint)sizeof(ExpectedTonemapRoot)),
-            $"{module.Name}<{op},{dither},{autoExp}> root size mismatch on {target}.");
+            $"{module.Name}<{op},{dither},{autoExp},{enableLut}> root size mismatch on {target}.");
         Assert.That(compiled.Reflection.MatchesStructLayout<ExpectedTonemapRoot>("TonemapRoot"), Is.True,
-            $"{module.Name}<{op},{dither},{autoExp}> root field layout mismatch on {target}.");
+            $"{module.Name}<{op},{dither},{autoExp},{enableLut}> root field layout mismatch on {target}.");
+    }
+
+    [Test]
+    public void ColorLut3D_TryParseCube_ValidAndInvalidInputs()
+    {
+        string validCube = """
+            # Test 2x2x2 LUT
+            TITLE "Unit Test LUT"
+            DOMAIN_MIN 0.0 0.0 0.0
+            DOMAIN_MAX 1.0 1.0 1.0
+            LUT_3D_SIZE 2
+
+            0.0 0.0 0.0
+            1.0 0.0 0.0
+            0.0 1.0 0.0
+            1.0 1.0 0.0
+            0.0 0.0 1.0
+            1.0 0.0 1.0
+            0.0 1.0 1.0
+            1.0 1.0 1.0
+            """;
+
+        byte[] utf8WithBom = [0xEF, 0xBB, 0xBF, .. Encoding.UTF8.GetBytes(validCube)];
+        Assert.That(ColorLut3D.TryParseCube(utf8WithBom, out CubeLutData parsed, out string error), Is.True, error);
+        Assert.That(parsed.Size, Is.EqualTo(2));
+        Assert.That(parsed.Title, Is.EqualTo("Unit Test LUT"));
+        Assert.That(parsed.DomainMin, Is.EqualTo(Vector3.Zero));
+        Assert.That(parsed.DomainMax, Is.EqualTo(Vector3.One));
+        Assert.That(parsed.Entries.Length, Is.EqualTo(8));
+        Assert.That(parsed.Entries[1], Is.EqualTo(new Vector3(1f, 0f, 0f)));
+        Assert.That(parsed.Entries[2], Is.EqualTo(new Vector3(0f, 1f, 0f)));
+        Assert.That(parsed.Entries[4], Is.EqualTo(new Vector3(0f, 0f, 1f)));
+
+        Assert.That(ColorLut3D.TryParseCube(Encoding.UTF8.GetBytes("LUT_1D_SIZE 32\n0 0 0\n"), out _, out _), Is.False);
+        Assert.That(ColorLut3D.TryParseCube(Encoding.UTF8.GetBytes("LUT_3D_SIZE 2\n0 0 0\n"), out _, out _), Is.False);
+        Assert.That(ColorLut3D.TryParseCube(Encoding.UTF8.GetBytes("LUT_3D_SIZE 1\n0 0 0\n"), out _, out _), Is.False);
+        Assert.That(ColorLut3D.TryParseCube(Encoding.UTF8.GetBytes("DOMAIN_MIN 1 0 0\nDOMAIN_MAX 0 1 1\nLUT_3D_SIZE 2\n" + string.Concat(Enumerable.Repeat("0 0 0\n", 8))), out _, out _), Is.False);
+    }
+
+    [TestCase(GraphicsBackend.NoGPU)]
+    [TestCase(GraphicsBackend.Metal)]
+    [TestCase(GraphicsBackend.VulkanCompact)]
+    [TestCase(GraphicsBackend.Vulkan)]
+    [TestCase(GraphicsBackend.Dx12)]
+    public void Gpu_Lut3D_IdentityAndGradedParity_AcrossComputeAndGraphics(GraphicsBackend backend)
+    {
+        if (backend == GraphicsBackend.Metal && !OperatingSystem.IsMacOS())
+        {
+            Assert.Ignore("Metal backend is tested on macOS.");
+            return;
+        }
+        if (backend == GraphicsBackend.Vulkan && !OperatingSystem.IsWindows() && !OperatingSystem.IsLinux())
+        {
+            Assert.Ignore("Full Vulkan backend is tested on Windows/Linux.");
+            return;
+        }
+
+        GPUDevice device;
+        try
+        {
+            device = Gpu.CreateDevice(new DeviceDesc
+            {
+                Backend = backend,
+                Headless = true,
+                PipelineCacheDirectory = TestFramework.TestUtility.GetPipelineCacheDirectory(),
+            });
+        }
+        catch (GPUException ex) when (ex.Error == Error.Unsupported)
+        {
+            Assert.Ignore($"Backend {backend} is unsupported on this host: {ex.Message}");
+            return;
+        }
+
+        RenderingSystem rendering = new(device, 32 * 1024 * 1024, shaderOptions: Utility.CreateShaderOptions());
+        RenderContext context = new(rendering);
+        ColorLut3D? identityLut = null;
+        ColorLut3D? swapLut = null;
+        try
+        {
+            const uint width = 64;
+            const uint height = 32;
+            const int lutSize = 16;
+            Vector4[] hdrInput = BuildTestHdrImage((int)width, (int)height);
+
+            Vector3[] identityEntries = new Vector3[lutSize * lutSize * lutSize];
+            Vector3[] swapEntries = new Vector3[lutSize * lutSize * lutSize];
+            int idx = 0;
+            for (int b = 0; b < lutSize; ++b)
+            {
+                float bf = b / (float)(lutSize - 1);
+                for (int g = 0; g < lutSize; ++g)
+                {
+                    float gf = g / (float)(lutSize - 1);
+                    for (int r = 0; r < lutSize; ++r)
+                    {
+                        float rf = r / (float)(lutSize - 1);
+                        identityEntries[idx] = new Vector3(rf, gf, bf);
+                        // Exact linear channel permutation (R,G,B) -> (B,R,G) verifies 3D axis order & trilinear inset.
+                        swapEntries[idx] = new Vector3(bf, rf, gf);
+                        ++idx;
+                    }
+                }
+            }
+
+            identityLut = ColorLut3D.CreateFromRgbData(rendering, lutSize, identityEntries, title: "Identity16");
+            swapLut = ColorLut3D.CreateFromRgbData(rendering, lutSize, swapEntries, title: "SwapBRG16");
+
+            if (backend == GraphicsBackend.NoGPU)
+            {
+                _ = ExecuteRgba8TonemapWithLut(rendering, context, hdrInput, width, height,
+                    identityLut, lutEnabled: true, lutIntensity: 1.0f, TonemapExecutionMode.Compute, readback: false);
+                _ = ExecuteRgba8TonemapWithLut(rendering, context, hdrInput, width, height,
+                    swapLut, lutEnabled: true, lutIntensity: 0.5f, TonemapExecutionMode.Graphics, readback: false);
+                return;
+            }
+
+            byte[] baselineNoLut = ComputeOriginalTonemapGoldenRgba8(
+                hdrInput, (int)width, (int)height, TonemapType.Neutral,
+                NeutralTonemapData.Default, ACESTonemapData.Default, dither: false);
+
+            // 1. Identity 3D LUT matches ungraded Neutral output on both Compute and Graphics.
+            byte[] identityCompute = ExecuteRgba8TonemapWithLut(rendering, context, hdrInput, width, height,
+                identityLut, lutEnabled: true, lutIntensity: 1.0f, TonemapExecutionMode.Compute);
+            byte[] identityGraphics = ExecuteRgba8TonemapWithLut(rendering, context, hdrInput, width, height,
+                identityLut, lutEnabled: true, lutIntensity: 1.0f, TonemapExecutionMode.Graphics);
+            AssertByteImagesClose(identityCompute, identityGraphics, (int)width, (int)height, maxChannelDiff: 1, "IdentityLutComputeVsGraphics");
+            AssertFiniteRegionMatchesGolden(hdrInput, identityCompute, baselineNoLut, (int)width, (int)height, maxChannelDiff: 2, "IdentityLutCompute");
+
+            // 2. Axis-swap 3D LUT at intensity 0.5 matches analytical lerp(ldr, (b,r,g), 0.5) on Compute and Graphics.
+            byte[] swapCompute = ExecuteRgba8TonemapWithLut(rendering, context, hdrInput, width, height,
+                swapLut, lutEnabled: true, lutIntensity: 0.5f, TonemapExecutionMode.Compute);
+            byte[] swapGraphics = ExecuteRgba8TonemapWithLut(rendering, context, hdrInput, width, height,
+                swapLut, lutEnabled: true, lutIntensity: 0.5f, TonemapExecutionMode.Graphics);
+            AssertByteImagesClose(swapCompute, swapGraphics, (int)width, (int)height, maxChannelDiff: 1, "SwapLutComputeVsGraphics");
+
+            byte[] swapGolden = new byte[baselineNoLut.Length];
+            for (int i = 0; i < baselineNoLut.Length; i += 4)
+            {
+                float r = baselineNoLut[i + 0];
+                float g = baselineNoLut[i + 1];
+                float b = baselineNoLut[i + 2];
+                swapGolden[i + 0] = (byte)MathF.Round(r * 0.5f + b * 0.5f);
+                swapGolden[i + 1] = (byte)MathF.Round(g * 0.5f + r * 0.5f);
+                swapGolden[i + 2] = (byte)MathF.Round(b * 0.5f + g * 0.5f);
+                swapGolden[i + 3] = 255;
+            }
+            AssertFiniteRegionMatchesGolden(hdrInput, swapCompute, swapGolden, (int)width, (int)height, maxChannelDiff: 2, "SwapLutHalfIntensity");
+
+            // 3. LutEnabled = false bypasses the LUT completely.
+            byte[] disabledLut = ExecuteRgba8TonemapWithLut(rendering, context, hdrInput, width, height,
+                swapLut, lutEnabled: false, lutIntensity: 1.0f, TonemapExecutionMode.Compute);
+            AssertFiniteRegionMatchesGolden(hdrInput, disabledLut, baselineNoLut, (int)width, (int)height, maxChannelDiff: 2, "DisabledLutBypass");
+        }
+        finally
+        {
+            device.WaitIdle();
+            swapLut?.Dispose();
+            identityLut?.Dispose();
+            context.Dispose();
+            rendering.Dispose();
+            device.Destroy();
+        }
+    }
+
+    private static byte[] ExecuteRgba8TonemapWithLut(
+        RenderingSystem rendering,
+        RenderContext context,
+        Vector4[] hdrInput,
+        uint width,
+        uint height,
+        ColorLut3D? lut,
+        bool lutEnabled,
+        float lutIntensity,
+        TonemapExecutionMode executionMode,
+        bool readback = true)
+    {
+        Texture src = CreateHdrTexture(rendering, width, height,
+            TextureUsage.Sampled | TextureUsage.TransferDestination);
+        Texture dst = rendering.CreateTexture(new TextureDesc
+        {
+            Extent = new Extent3D(width, height, 1u),
+            Format = Format.Rgba8Unorm,
+            Usage = TextureUsage.ColorAttachment | TextureUsage.Storage | TextureUsage.TransferSource,
+        });
+
+        RenderGraph graph = new(rendering, new Extent2D(width, height), "TonemapLutGpu");
+        try
+        {
+            UploadRgba16Float(rendering, src, hdrInput);
+            RGNode_Tonemap tonemap = new(
+                rendering,
+                b => b.ImportTexture(src, "ToneLutSrc"),
+                b => b.ImportTexture(dst, "ToneLutDst", RGUsage.TransferRead))
+            {
+                Operator = TonemapType.Neutral,
+                NeutralData = NeutralTonemapData.Default,
+                DitherEnabled = false,
+                Lut = lut,
+                LutEnabled = lutEnabled,
+                LutIntensity = lutIntensity,
+                ExecutionMode = executionMode,
+                AlwaysProducesOutput = true,
+            };
+            graph.Use(tonemap);
+
+            context.BeginFrame();
+            graph.Execute(context);
+            context.Submit();
+            rendering.WaitIdle();
+
+            if (!readback)
+            {
+                return [];
+            }
+
+            byte[] result = new byte[width * height * 4];
+            rendering.ReadTexture(dst, result);
+            return result;
+        }
+        finally
+        {
+            graph.Dispose();
+            if (!dst.IsDisposed) dst.Dispose();
+            if (!src.IsDisposed) src.Dispose();
+        }
     }
 
     private static void ExecuteNoGpuFrame(RenderGraph graph, RenderContext context)
