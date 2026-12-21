@@ -16,6 +16,7 @@ internal class OpenALSource : AudioSource, IOpenALSourceOwner
 
     private static readonly int AL_DIRECT_CHANNELS_SOFT = AL.GetEnumValue("AL_DIRECT_CHANNELS_SOFT");
     private static readonly int AL_SOURCE_SPATIALIZE_SOFT = AL.GetEnumValue("AL_SOURCE_SPATIALIZE_SOFT");
+    private static readonly int AL_SOURCE_RADIUS = AL.GetEnumValue("AL_SOURCE_RADIUS");
     private static readonly int AL_TRUE = AL.GetEnumValue("AL_TRUE");
     private static readonly int AL_FALSE = AL.GetEnumValue("AL_FALSE");
 
@@ -28,6 +29,7 @@ internal class OpenALSource : AudioSource, IOpenALSourceOwner
     private float _rolloff = 1f;
     private float _referenceDistance = 1f;
     private float _maxDistance = float.MaxValue;
+    private float _sourceRadius;
     private Vector3 _position = Vector3.Zero;
     private Vector3 _velocity = Vector3.Zero;
     private bool _isLooping = false;
@@ -110,6 +112,26 @@ internal class OpenALSource : AudioSource, IOpenALSourceOwner
             _maxDistance = value;
             if (_sourceId != 0)
                 AL.SetSourceProperty(_sourceId, SourceFloat.MaxDistance, value);
+        }
+    }
+
+    public override float SourceRadius
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => _sourceRadius;
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        set
+        {
+            _sourceRadius = float.IsFinite(value) && value > 0f ? value : 0f;
+            UpdateHardwareSourceRadius();
+        }
+    }
+
+    private void UpdateHardwareSourceRadius()
+    {
+        if (_sourceId != 0 && _device.SupportsSourceRadius && AL_SOURCE_RADIUS != 0)
+        {
+            AL.SetSourceProperty(_sourceId, (SourceFloat)AL_SOURCE_RADIUS, _isSpatial ? _sourceRadius : 0f);
         }
     }
 
@@ -275,5 +297,6 @@ internal class OpenALSource : AudioSource, IOpenALSourceOwner
             AL.SetSourceProperty(_sourceId, (SourceBoolean)AL_DIRECT_CHANNELS_SOFT, !isSpatial);
         }
 
+        UpdateHardwareSourceRadius();
     }
 }

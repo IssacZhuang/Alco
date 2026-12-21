@@ -17,6 +17,7 @@ internal sealed unsafe class OpenALAudioStream : AudioStream, IOpenALSourceOwner
     private static readonly AL AL = AL.GetApi(true);
     private static readonly int AL_DIRECT_CHANNELS_SOFT = AL.GetEnumValue("AL_DIRECT_CHANNELS_SOFT");
     private static readonly int AL_SOURCE_SPATIALIZE_SOFT = AL.GetEnumValue("AL_SOURCE_SPATIALIZE_SOFT");
+    private static readonly int AL_SOURCE_RADIUS = AL.GetEnumValue("AL_SOURCE_RADIUS");
     private static readonly int AL_TRUE = AL.GetEnumValue("AL_TRUE");
     private static readonly int AL_FALSE = AL.GetEnumValue("AL_FALSE");
 
@@ -352,6 +353,10 @@ internal sealed unsafe class OpenALAudioStream : AudioStream, IOpenALSourceOwner
         UpdateHardwareGain();
         AL.SetSourceProperty(_sourceId, SourceFloat.Pitch, _pitch);
         AL.SetSourceProperty(_sourceId, SourceVector3.Position, new Vector3(_position.X, _position.Y, -_position.Z));
+        if (_device.SupportsSourceRadius && AL_SOURCE_RADIUS != 0)
+        {
+            AL.SetSourceProperty(_sourceId, (SourceFloat)AL_SOURCE_RADIUS, 0f);
+        }
         SetSpatialSetting(_isSpatial);
     }
 

@@ -122,6 +122,7 @@ internal unsafe class OpenALDevice : AudioDevice
 
     private const string AL_SOFT_source_spatialize = "AL_SOFT_source_spatialize";
     private const string AL_SOFT_direct_channels = "AL_SOFT_direct_channels";
+    private const string AL_EXT_SOURCE_RADIUS = "AL_EXT_SOURCE_RADIUS";
     private const float BaseVolumeMultiplier = 0.8f; // 1.0 volume maps to 0.8 OpenAL gain
 
     private static readonly ALContext ALC = ALContext.GetApi(true);
@@ -146,6 +147,7 @@ internal unsafe class OpenALDevice : AudioDevice
 
     public bool SupportsSpatialize { get; }
     public bool SupportsDirectChannels { get; }
+    public bool SupportsSourceRadius { get; }
 
     public override Vector3 ListenerPosition
     {
@@ -250,6 +252,12 @@ internal unsafe class OpenALDevice : AudioDevice
         if (!SupportsDirectChannels)
         {
             _host.LogWarning("AL_SOFT_direct_channels is not supported, the direct channels is not available");
+        }
+
+        SupportsSourceRadius = AL.IsExtensionPresent(AL_EXT_SOURCE_RADIUS);
+        if (!SupportsSourceRadius)
+        {
+            _host.LogWarning("AL_EXT_SOURCE_RADIUS is not supported, source radius will be ignored");
         }
 
         _alcExt = new ALContextHelper(_device);

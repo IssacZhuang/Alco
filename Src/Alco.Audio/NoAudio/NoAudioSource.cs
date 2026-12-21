@@ -10,6 +10,7 @@ internal class NoAudioSource : AudioSource
     private float _rolloff = 1f;
     private float _referenceDistance = 1f;
     private float _maxDistance = float.MaxValue;
+    private float _sourceRadius;
     private Vector3 _position;
     private Vector3 _velocity;
     private bool _isSpatial;
@@ -49,6 +50,12 @@ internal class NoAudioSource : AudioSource
     {
         get => _maxDistance;
         set => _maxDistance = value;
+    }
+
+    public override float SourceRadius
+    {
+        get => _sourceRadius;
+        set => _sourceRadius = float.IsFinite(value) && value > 0f ? value : 0f;
     }
 
     public override Vector3 Position

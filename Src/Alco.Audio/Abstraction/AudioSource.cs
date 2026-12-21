@@ -72,6 +72,11 @@ public abstract class AudioSource : BaseAudioObject
     /// </summary>
     public abstract float MaxDistance { get; set; }
     /// <summary>
+    /// Physical radius of the source in world units used to soften near-field spatial panning.
+    /// Non-negative; <c>0</c> treats the source as a point source.
+    /// </summary>
+    public abstract float SourceRadius { get; set; }
+    /// <summary>
     /// World-space position of the source when spatialized.
     /// </summary>
     public abstract Vector3 Position { get; set; }

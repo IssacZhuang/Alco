@@ -9,12 +9,32 @@ namespace Alco.Audio;
 public abstract class AudioDevice
 {
     protected readonly IAudioDeviceHost _host;
+    private float _defaultReferenceDistance = 1f;
+    private float _defaultSourceRadius;
 
     /// <summary>
     /// Gets or sets the master output volume for this device.
     /// This is a normalized value in the range [0, 1].
     /// </summary>
     public abstract float Volume { get; set; }
+
+    /// <summary>
+    /// Gets or sets the default <see cref="AudioSource.ReferenceDistance"/> assigned to newly created sources.
+    /// </summary>
+    public float DefaultReferenceDistance
+    {
+        get => _defaultReferenceDistance;
+        set => _defaultReferenceDistance = float.IsFinite(value) && value >= 0f ? value : 0f;
+    }
+
+    /// <summary>
+    /// Gets or sets the default <see cref="AudioSource.SourceRadius"/> assigned to newly created sources.
+    /// </summary>
+    public float DefaultSourceRadius
+    {
+        get => _defaultSourceRadius;
+        set => _defaultSourceRadius = float.IsFinite(value) && value > 0f ? value : 0f;
+    }
 
     /// <summary>
     /// Gets or sets the attenuation mode for audio sources.
@@ -75,7 +95,10 @@ public abstract class AudioDevice
     /// <returns>A new audio source instance.</returns>
     public AudioSource CreateAudioSource()
     {
-        return CreateAudioSourceCore();
+        AudioSource source = CreateAudioSourceCore();
+        source.ReferenceDistance = _defaultReferenceDistance;
+        source.SourceRadius = _defaultSourceRadius;
+        return source;
     }
 
     /// <summary>
