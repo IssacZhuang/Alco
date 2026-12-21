@@ -45,6 +45,7 @@ public sealed partial class RenderingSystem : IDisposable
     private readonly DescriptorSlotAllocator _textureSlots;
     private readonly DescriptorSlotAllocator _samplerSlots;
     private readonly Texture _textureWhite;
+    private Texture? _streamingPlaceholder;
     private readonly SharedSamplers _samplers;
     private readonly UploadQueue _uploadQueue;
     private readonly TimelinePoint _uploadTimeline;
@@ -327,7 +328,8 @@ public sealed partial class RenderingSystem : IDisposable
     /// <param name="texture">The destination texture created with <see cref="TextureUsage.TransferDestination"/>.</param>
     /// <param name="source">The region data including pitch padding; copied before this method returns.</param>
     /// <param name="copy">The destination mip, slices, region, and source memory pitches; default writes full mip zero.</param>
-    public void UploadTexture(Texture texture, ReadOnlySpan<byte> source, in TextureCopyDesc copy = default)
+    /// <param name="moreDataPending">Keep deferred sampling active until the last strip of the last mip is queued.</param>
+    public void UploadTexture(Texture texture, ReadOnlySpan<byte> source, in TextureCopyDesc copy = default, bool moreDataPending = false)
     {
         ArgumentNullException.ThrowIfNull(texture);
         ObjectDisposedException.ThrowIf(_destroyed, this);
@@ -363,6 +365,11 @@ public sealed partial class RenderingSystem : IDisposable
                 if (needsInit)
                     _uploadQueue.InitializeTexture(texture.LowLevelTexture);
                 TextureUpload.UploadTexture(_uploadQueue, texture.LowLevelTexture, texture.Desc, source, copy);
+                if (texture.Initialization.SamplingDeferred && !moreDataPending)
+                {
+                    ((IStreamingTextureHeap)_textureDescriptors).Publish(_uploadQueue, texture.SampledIndex);
+                    texture.Initialization.SamplingDeferred = false;
+                }
             }
             finally
             {
@@ -704,15 +711,45 @@ public sealed partial class RenderingSystem : IDisposable
         return buffer;
     }
 
+    private Texture GetStreamingPlaceholder()
+    {
+        Texture? existing = Volatile.Read(ref _streamingPlaceholder);
+        if (existing != null)
+            return existing;
+
+        lock (_uploadLock)
+        {
+            if (_streamingPlaceholder != null)
+                return _streamingPlaceholder;
+
+            Texture texture = CreateTexture(new TextureDesc { Usage = TextureUsage.Sampled | TextureUsage.TransferDestination });
+            try
+            {
+                UploadTexture(texture, [0, 0, 0, 0]);
+                Volatile.Write(ref _streamingPlaceholder, texture);
+                return texture;
+            }
+            catch
+            {
+                texture.Dispose();
+                throw;
+            }
+        }
+    }
+
     /// <summary>Places a texture with full-chain sampled and per-mip storage descriptors; context frames submit its initialization automatically.</summary>
     /// <param name="desc">The texture description; Sampled allocates one slot and Storage allocates one slot per mip.</param>
+    /// <param name="deferSampling">On Metal, sample transparent black for a streamed 2D image until its final <see cref="UploadTexture"/>.</param>
     /// <returns>The texture wrapper; dispose it after use or let collection reclaim it through <see cref="Tick"/>.</returns>
     /// <exception cref="InvalidOperationException">The texture pool budget or descriptor heap is exhausted, or texture requirements are unsupported.
     /// </exception>
     /// <exception cref="GPUException">The texture or a backing heap could not be created.</exception>
-    public Texture CreateTexture(in TextureDesc desc)
+    public Texture CreateTexture(in TextureDesc desc, bool deferSampling = false)
     {
         Debug.Assert(!_destroyed);
+        IStreamingTextureHeap? streaming = deferSampling && (desc.Usage & TextureUsage.Sampled) != 0
+            ? _textureDescriptors as IStreamingTextureHeap : null;
+        uint placeholderIndex = streaming != null ? GetStreamingPlaceholder().SampledIndex : Texture.NoIndex;
         bool retried = false;
         while (true)
         {
@@ -802,6 +839,11 @@ public sealed partial class RenderingSystem : IDisposable
             if (exhaustionError == null)
             {
                 Texture texture = new(this, desc, allocation, sampledIndex, storageIndex, storageMipIndices);
+                if (streaming != null)
+                {
+                    streaming.SetPlaceholder(sampledIndex, placeholderIndex);
+                    texture.Initialization.SamplingDeferred = true;
+                }
                 lock (_initializationLock)
                 {
                     texture.Initialization.Index = _initializations.Count;
@@ -986,6 +1028,7 @@ public sealed partial class RenderingSystem : IDisposable
         lock (_releaseLock)
             _submissions.Clear();
         _samplers.Destroy();
+        _streamingPlaceholder?.DestroyImmediate();
         _textureWhite.DestroyImmediate();
         ReclaimAllPostedReleases();
         for (int pass = 0; pass < 2 && (_liveBuffers != 0 || _liveTextures != 0 || _liveSamplers != 0 || _liveAccelerationStructures != 0); ++pass)

@@ -27,6 +27,7 @@ public sealed class Texture : RenderingResource
         internal readonly GPUTexture Texture;
         internal int Index = -1;
         internal TimelinePoint Completion;
+        internal bool SamplingDeferred;
 
         internal InitializationState(GPUTexture texture)
         {

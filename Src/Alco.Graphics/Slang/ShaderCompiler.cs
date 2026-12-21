@@ -1148,7 +1148,7 @@ public sealed class ShaderCompiler : IDisposable
                 bool isBufferTable = global.BindingSpace == 0 && global.BindingIndex == 3 &&
                     global.Name == "gpu_buffer_table";
                 bool isMetalPool = isMetal && global.BindingSpace == 0 &&
-                    ((global.Name == "gpu_texture_pool_base" && global.BindingIndex == MetalInterop.ArgTextureHeapIndex) ||
+                    ((global.Name == "gpu_texture_heap" && global.BindingIndex == MetalInterop.ArgTextureHeapIndex) ||
                      (global.Name == "gpu_sampler_heap" && global.BindingIndex == MetalInterop.ArgSamplerHeapIndex));
                 bool isAccelerationStructure = global.Type.Kind == ShaderTypeKind.AccelerationStructure;
                 bool isRayQueryTlas = Target != ShaderTarget.SpirvCompact && isAccelerationStructure &&

@@ -328,6 +328,16 @@ public abstract partial class GPUPipeline
     public abstract void Destroy();
 }
 
+/// <summary>Supports queue-ordered publication of a sampled slot without modifying views used by earlier frames.</summary>
+internal interface IStreamingTextureHeap
+{
+    /// <summary>Redirects a newly allocated sampled slot before any frame references it.</summary>
+    void SetPlaceholder(uint index, uint placeholderIndex);
+
+    /// <summary>Queues the switch to the original view after all scheduled uploads.</summary>
+    void Publish(UploadQueue uploads, uint index);
+}
+
 /// <summary>An application-indexed heap of texture descriptors.</summary>
 /// <remarks>Synchronize overlapping CPU accesses that include a write; order descriptor updates against GPU reads of the affected slots.</remarks>
 public abstract partial class GPUTextureDescriptorHeap

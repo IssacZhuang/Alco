@@ -239,21 +239,14 @@ public static unsafe class ImageUtility
         bool bcSupported)
     {
         ImageLoadOption optionReal = option ?? ImageLoadOption.Default;
-        Texture texture = !info.IsBlockCompressed || !bcSupported
-            ? TextureUtility.CreateTexture(
-                system,
-                (uint)info.Width,
-                (uint)info.Height,
-                optionReal.Format,
-                optionReal.Usage,
-                optionReal.MipLevels)
-            : TextureUtility.CreateTexture(
-                system,
-                (uint)info.Width,
-                (uint)info.Height,
-                info.Format,
-                optionReal.Usage,
-                (uint)info.MipLevels);
+        bool compressed = info.IsBlockCompressed && bcSupported;
+        Texture texture = system.CreateTexture(new TextureDesc
+        {
+            Extent = new Extent3D((uint)info.Width, (uint)info.Height, 1),
+            Format = compressed ? info.Format : optionReal.Format,
+            Usage = optionReal.Usage,
+            MipLevels = compressed ? (uint)info.MipLevels : optionReal.MipLevels,
+        }, deferSampling: true);
 
         return WrapOwnedTexture(texture, optionReal, sprites, isContentLoaded: false);
     }
@@ -398,11 +391,11 @@ public static unsafe class ImageUtility
         for (int level = 0; level < mipLevels; level++)
         {
             uint byteCount = DdsDecoder.GetMipByteCount(width, height, level, blockBytes);
-            TextureUtility.UploadTextureData(
-                system,
+            system.UploadTexture(
                 target,
                 fileBytes.Slice(offset, checked((int)byteCount)),
-                new TextureCopyDesc { MipLevel = (uint)level });
+                new TextureCopyDesc { MipLevel = (uint)level },
+                moreDataPending: level + 1 < mipLevels);
             offset += (int)byteCount;
         }
     }

@@ -254,7 +254,8 @@ public sealed unsafe class ImageUploadQueue : AutoDisposable
                     Offset = new Extent3D(0, offsetY, 0),
                     Extent = new Extent3D(mipWidth, stripHeightTexels, 1),
                     RowPitchBytes = blockRowBytes,
-                });
+                },
+                moreDataPending: rowsToUpload < remainingBlockRows || active.CurrentMip + 1 < active.MipLevels);
 
             uploadedBytes += stripBytes;
             remainingBudget = remainingBudget > stripBytes ? remainingBudget - stripBytes : 0;

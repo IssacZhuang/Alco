@@ -282,7 +282,7 @@ public GPUBufferView gpu_offset_bytes(GPUBufferView view, uint byteOffset)
 
 #ifdef ALCO_GRAPHICS_METAL
 
-[[vk::binding(1)]] ConstantBuffer<uint64_t> gpu_texture_pool_base : register(b1);
+[[vk::binding(1)]] StructuredBuffer<uint64_t> gpu_texture_heap : register(t1);
 
 __target_intrinsic(metal, "GPUSampler")
 struct GPUSampler { uint64_t value; };
@@ -303,7 +303,7 @@ T gpu_texture_from_id<T : IOpaqueDescriptor>(uint64_t resource_id)
 [ForceInline]
 public T gpu_texture<T : IOpaqueDescriptor>(uint index)
 {
-    return gpu_texture_from_id<T>(gpu_texture_pool_base + uint64_t(index));
+    return gpu_texture_from_id<T>(gpu_texture_heap[index]);
 }
 
 [ForceInline]
