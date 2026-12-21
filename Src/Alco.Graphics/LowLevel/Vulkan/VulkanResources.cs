@@ -234,8 +234,23 @@ internal sealed unsafe partial class VulkanRenderView
     }
 }
 
-internal sealed unsafe partial class VulkanTextureDescriptorHeap
+internal sealed unsafe partial class VulkanTextureDescriptorHeap : IStreamingTextureHeap
 {
+    void IStreamingTextureHeap.SetPlaceholder(uint index, uint placeholderIndex)
+    {
+        // Keep the real descriptor in the CPU shadow until the final upload.
+        int stride = (int)Owner.HeapProperties.imageDescriptorSize;
+        Descriptors.AsSpan((int)placeholderIndex * stride, stride)
+            .CopyTo(new Span<byte>(Storage.Range.Cpu + (int)index * stride, stride));
+    }
+
+    void IStreamingTextureHeap.Publish(UploadQueue uploads, uint index)
+    {
+        int stride = (int)Owner.HeapProperties.imageDescriptorSize;
+        int offset = (int)index * stride;
+        uploads.UploadBuffer(Storage.Range.GPURange.Slice((ulong)offset, (ulong)stride), Descriptors.AsSpan(offset, stride));
+    }
+
     /// <summary>Releases the heap.</summary>
     public override void Destroy()
     {

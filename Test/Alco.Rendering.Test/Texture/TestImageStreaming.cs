@@ -9,8 +9,7 @@ using NUnit.Framework;
 namespace Alco.Rendering.Test;
 
 /// <summary>
-/// Tests header-driven <see cref="Image"/> creation and in-place content upload, including streaming,
-/// BC fallback, and error paths on the NoGPU device.
+/// Tests header-driven <see cref="Image"/> creation, in-place upload, and streaming visibility on GPU backends.
 /// </summary>
 [TestFixture]
 public class TestImageStreaming
@@ -411,65 +410,38 @@ public class TestImageStreaming
 
     private readonly record struct SampleRoot(GPUBufferView Output, GPUTextureId Image, uint Frame);
 
-    /// <summary>Checks that a cached Metal slot stays transparent across queued frames until the last strip or mip arrives.</summary>
+    /// <summary>Checks that a cached slot stays transparent across queued frames until the last strip or mip arrives.</summary>
+    /// <param name="backend">The backend used for sampling.</param>
     /// <param name="dds">Test a BC1 mip chain instead of a row-sliced PNG.</param>
-    [TestCase(false)]
-    [TestCase(true)]
+    [Test]
     [Category("AlcoGpu")]
     [NonParallelizable]
-    public void CreateStreaming_Metal_PublishesOnlyCompleteImageAtOriginalSlot(bool dds)
+    public void CreateStreaming_PublishesOnlyCompleteImageAtOriginalSlot(
+        [Values(GraphicsBackend.Vulkan, GraphicsBackend.VulkanCompact, GraphicsBackend.Dx12, GraphicsBackend.Metal)] GraphicsBackend backend,
+        [Values] bool dds)
     {
-        if (!OperatingSystem.IsMacOS())
-            Assert.Ignore("Requires Metal.");
-
-        const string source = """
-            module StreamingSample;
-            import Core;
-            [GPURoot]
-            public struct SampleRoot
-            {
-                public GPUBufferView Output;
-                public GPUTextureId Image;
-                public uint Frame;
-            };
-            [shader("compute")]
-            [numthreads(1, 1, 1)]
-            void mainCS()
-            {
-                let root = gpu_load_root<SampleRoot>();
-                let image = gpu_texture<Texture2D<float4>>(root.Image.index);
-                let sampler = gpu_sampler<SamplerState>(0);
-                gpu_store<float4>(root.Output, root.Frame * 2, image.SampleLevel(sampler, float2(0.5, 0.25), 0));
-                gpu_store<float4>(root.Output, root.Frame * 2 + 1, image.SampleLevel(sampler, float2(0.5, 0.75), 0));
-            }
-            """;
-        using RenderingTestHost host = Utility.CreateRenderingSystem(GraphicsBackend.Metal);
+        using RenderingTestHost host = Utility.CreateRenderingSystem(backend);
         RenderingSystem rendering = host.RenderingSystem;
+        if (rendering.ActiveBackend != backend)
+            Assert.Ignore($"{backend} is unavailable; device creation fell back to {rendering.ActiveBackend}.");
         if (dds && !rendering.Caps.TextureCompressionBc)
             Assert.Ignore("Requires native BC1 sampling.");
-        Shader shader = rendering.Shaders.GetShader(ShaderModule.FromSource("StreamingSample", source), ShaderKind.Compute, "StreamingSample");
+        Shader shader = GetSampleShader(rendering);
         using RenderContext context = new(rendering);
         using Alco.Graphics.Buffer output = rendering.CreateBuffer(6 * 16);
         using ImageUploadQueue queue = new(rendering);
-        byte[] data;
-        if (dds)
+        byte[] data = CreateStreamingData(dds);
+
+        // Seed the pool with nontransparent pixels before reusing the same allocation and slot.
+        GPUTextureId slot;
+        using (Image previous = queue.CreateStreaming(new MemoryStream(data)))
         {
-            data = CreateDdsBytes(8, 8, 3, payloadBytes: 40);
-            for (int block = 0; block < 4; block++)
-            {
-                ushort rgb565 = block < 2 ? (ushort)0xf800 : (ushort)0x07e0;
-                BinaryPrimitives.WriteUInt16LittleEndian(data.AsSpan(128 + block * 8), rgb565);
-            }
-        }
-        else
-        {
-            uint[] pixels = new uint[256 * 256];
-            pixels.AsSpan(0, pixels.Length / 2).Fill(0xff0000ff);
-            pixels.AsSpan(pixels.Length / 2).Fill(0xff00ff00);
-            data = ImageEncodeUtility.EncodePng(MemoryMarshal.AsBytes(pixels.AsSpan()), 256, 256);
+            PumpUntilArrived(queue, previous);
+            slot = previous.Texture.SampledId;
+            rendering.FlushUploads();
+            rendering.WaitIdle();
         }
         using Image image = queue.CreateStreaming(new MemoryStream(data));
-        GPUTextureId slot = image.Texture.SampledId;
         Assert.That(SpinWait.SpinUntil(() => queue.PendingUploadCount == 1, TimeSpan.FromSeconds(10)), Is.True);
 
         for (uint frame = 0; frame < 3; frame++)
@@ -496,6 +468,93 @@ public class TestImageStreaming
             Vector4.Zero, Vector4.Zero,
             Vector4.Zero, Vector4.Zero,
             new Vector4(1, 0, 0, 1), new Vector4(0, 1, 0, 1),
+        }));
+    }
+
+    private static Shader GetSampleShader(RenderingSystem rendering)
+    {
+        const string source = """
+            module StreamingSample;
+            import Core;
+            [GPURoot]
+            public struct SampleRoot
+            {
+                public GPUBufferView Output;
+                public GPUTextureId Image;
+                public uint Frame;
+            };
+            [shader("compute")]
+            [numthreads(1, 1, 1)]
+            void mainCS()
+            {
+                let root = gpu_load_root<SampleRoot>();
+                let image = gpu_texture<Texture2D<float4>>(root.Image.index);
+                let sampler = gpu_sampler<SamplerState>(0);
+                gpu_store<float4>(root.Output, root.Frame * 2, image.SampleLevel(sampler, float2(0.5, 0.25), 0));
+                gpu_store<float4>(root.Output, root.Frame * 2 + 1, image.SampleLevel(sampler, float2(0.5, 0.75), 0));
+            }
+            """;
+        return rendering.Shaders.GetShader(ShaderModule.FromSource("StreamingSample", source), ShaderKind.Compute, "StreamingSample");
+    }
+
+    private static byte[] CreateStreamingData(bool dds)
+    {
+        if (dds)
+        {
+            byte[] data = CreateDdsBytes(8, 8, 3, payloadBytes: 40);
+            for (int block = 0; block < 4; block++)
+            {
+                ushort rgb565 = block < 2 ? (ushort)0xf800 : (ushort)0x07e0;
+                BinaryPrimitives.WriteUInt16LittleEndian(data.AsSpan(128 + block * 8), rgb565);
+            }
+            return data;
+        }
+        uint[] pixels = new uint[256 * 256];
+        pixels.AsSpan(0, pixels.Length / 2).Fill(0xff0000ff);
+        pixels.AsSpan(pixels.Length / 2).Fill(0xff00ff00);
+        return ImageEncodeUtility.EncodePng(MemoryMarshal.AsBytes(pixels.AsSpan()), 256, 256);
+    }
+
+    /// <summary>Checks that publishing during a CPU heap binding preserves that pass and exposes the image at the next bind.</summary>
+    /// <param name="backend">A backend with host-updated descriptors.</param>
+    [TestCase(GraphicsBackend.VulkanCompact)]
+    [TestCase(GraphicsBackend.Dx12)]
+    [Category("AlcoGpu")]
+    [NonParallelizable]
+    public void CreateStreaming_OverlappingPassKeepsPlaceholderAndCanBindNewTextures(GraphicsBackend backend)
+    {
+        using RenderingTestHost host = Utility.CreateRenderingSystem(backend);
+        RenderingSystem rendering = host.RenderingSystem;
+        if (rendering.ActiveBackend != backend)
+            Assert.Ignore($"{backend} is unavailable; device creation fell back to {rendering.ActiveBackend}.");
+        Shader shader = GetSampleShader(rendering);
+        using RenderContext context = new(rendering);
+        using Alco.Graphics.Buffer output = rendering.CreateBuffer(6 * 16);
+        using Texture image = rendering.CreateTexture(new TextureDesc { Usage = ImageLoadOption.DefaultUsage }, deferSampling: true);
+        GPUTextureId slot = image.SampledId;
+        context.BeginFrame();
+        using (RenderContext.ComputeScope compute = context.BeginCompute())
+        {
+            rendering.UploadTexture(image, [255, 0, 0, 255]);
+            using Texture late = TextureUtility.CreateTexture(rendering, [0, 255, 0, 255], 1, 1);
+            SampleRoot before = new(output.View, slot, 0);
+            SampleRoot added = new(output.View, late.SampledId, 1);
+            compute.Dispatch(shader, in before, new Extent3D(1, 1, 1));
+            compute.Dispatch(shader, in added, new Extent3D(1, 1, 1));
+        }
+        using (RenderContext.ComputeScope compute = context.BeginCompute())
+        {
+            SampleRoot after = new(output.View, slot, 2);
+            compute.Dispatch(shader, in after, new Extent3D(1, 1, 1));
+        }
+        context.Submit();
+        Span<Vector4> samples = stackalloc Vector4[6];
+        rendering.ReadBuffer(output, MemoryMarshal.AsBytes(samples));
+        Assert.That(samples.ToArray(), Is.EqualTo(new[]
+        {
+            Vector4.Zero, Vector4.Zero,
+            new Vector4(0, 1, 0, 1), new Vector4(0, 1, 0, 1),
+            new Vector4(1, 0, 0, 1), new Vector4(1, 0, 0, 1),
         }));
     }
 

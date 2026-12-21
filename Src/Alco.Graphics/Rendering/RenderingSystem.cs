@@ -40,7 +40,12 @@ public sealed partial class RenderingSystem : IDisposable
     private GPUHeapPool? _gpuBufferPool;
     private GPUHeapPool? _readbackBufferPool;
     private readonly TextureHeapPool _texturePool;
-    private readonly GPUTextureDescriptorHeap _textureDescriptors;
+    private GPUTextureDescriptorHeap _textureDescriptors;
+    private volatile GPUTextureDescriptorHeap? _boundTextureDescriptors;
+    private readonly IStreamingTextureHeap? _streamingHeap;
+    private List<GPUTextureDescriptorHeap>? _recordingHeaps;
+    private GPUTextureDescriptorHeap? _spareTextureHeap;
+    private uint _pendingStreams;
     private readonly GPUSamplerDescriptorHeap _samplerDescriptors;
     private readonly DescriptorSlotAllocator _textureSlots;
     private readonly DescriptorSlotAllocator _samplerSlots;
@@ -151,8 +156,7 @@ public sealed partial class RenderingSystem : IDisposable
 
             _device = device;
             _texturePool = textures;
-            _textureDescriptors = textureDescriptors;
-            _samplerDescriptors = samplerDescriptors;
+            _streamingHeap = textureDescriptors as IStreamingTextureHeap;
             _textureSlots = new DescriptorSlotAllocator(textureDescriptors.Capacity);
             _samplerSlots = new DescriptorSlotAllocator(samplerDescriptors.Capacity, SharedSamplers.Count);
 
@@ -206,7 +210,17 @@ public sealed partial class RenderingSystem : IDisposable
     /// <summary>The capacity of the system-owned upload staging ring in bytes.</summary>
     public ulong UploadStagingByteCount => _uploadQueue.Stats.Capacity;
 
-    internal GPUTextureDescriptorHeap TextureDescriptorHeap => _textureDescriptors;
+    internal GPUTextureDescriptorHeap TextureDescriptorHeap
+    {
+        get
+        {
+            GPUTextureDescriptorHeap? bound = _boundTextureDescriptors;
+            if (bound != null)
+                return bound;
+            lock (_textureLock)
+                return _boundTextureDescriptors = _textureDescriptors;
+        }
+    }
 
     internal GPUSamplerDescriptorHeap SamplerDescriptorHeap => _samplerDescriptors;
 
@@ -367,7 +381,10 @@ public sealed partial class RenderingSystem : IDisposable
                 TextureUpload.UploadTexture(_uploadQueue, texture.LowLevelTexture, texture.Desc, source, copy);
                 if (texture.Initialization.SamplingDeferred && !moreDataPending)
                 {
-                    ((IStreamingTextureHeap)_textureDescriptors).Publish(_uploadQueue, texture.SampledIndex);
+                    if (_streamingHeap != null)
+                        _streamingHeap.Publish(_uploadQueue, texture.SampledIndex);
+                    else
+                        PublishCpuDescriptor(texture);
                     texture.Initialization.SamplingDeferred = false;
                 }
             }
@@ -711,6 +728,96 @@ public sealed partial class RenderingSystem : IDisposable
         return buffer;
     }
 
+    private void WriteNewDescriptor(uint index, GPUTexture texture, TextureDescriptorType type, TextureDescriptorDesc desc,
+        uint placeholder = Texture.NoIndex)
+    {
+        if (placeholder != Texture.NoIndex && _streamingHeap == null)
+            _textureDescriptors.CopyTextureDescriptors(placeholder, _textureDescriptors, index, 1);
+        else
+        {
+            _textureDescriptors.WriteTextureDescriptor(index, texture, type, desc);
+            if (placeholder != Texture.NoIndex)
+                _streamingHeap!.SetPlaceholder(index, placeholder);
+        }
+
+        // An open pass may still use an older heap and acquire a newly created texture.
+        if (_recordingHeaps != null)
+            foreach (GPUTextureDescriptorHeap heap in _recordingHeaps)
+                _textureDescriptors.CopyTextureDescriptors(index, heap, index, 1);
+    }
+
+    private void PublishCpuDescriptor(Texture texture)
+    {
+        lock (_textureLock)
+        {
+            if (_boundTextureDescriptors != null)
+                PrepareWritableHeap(texture.BirthEpoch);
+            _textureDescriptors.WriteTextureDescriptor(texture.SampledIndex, texture.LowLevelTexture,
+                TextureDescriptorType.Sampled, new TextureDescriptorDesc());
+            EndCpuStream();
+        }
+    }
+
+    // CPU-only heaps cannot overwrite a slot referenced by an earlier frame. All publications
+    // until the next bind share one writable version, including across upload queue flushes.
+    private void PrepareWritableHeap(ulong birthEpoch)
+    {
+        lock (_releaseLock)
+        {
+            if (_activeRecordings.Count == 0)
+            {
+                // Older submissions cannot reference a slot created since the last recording.
+                if (birthEpoch == _epoch)
+                    return;
+                PruneCompletedSubmissionsLocked();
+                if (_submissions.Count == 0)
+                {
+                    _boundTextureDescriptors = null;
+                    return;
+                }
+            }
+        }
+
+        ForkTextureHeap();
+    }
+
+    private void ForkTextureHeap()
+    {
+        GPUTextureDescriptorHeap previous = _textureDescriptors;
+        GPUTextureDescriptorHeap next = _spareTextureHeap ?? _device.CreateTextureDescriptorHeap();
+        _spareTextureHeap = null;
+        previous.CopyTextureDescriptors(0, next, 0, _textureSlots.HighWaterMark);
+        _textureDescriptors = next;
+        lock (_releaseLock)
+        {
+            _boundTextureDescriptors = null;
+            if (_activeRecordings.Count != 0)
+                (_recordingHeaps ??= []).Add(previous);
+        }
+        Defer(() => RecycleTextureHeap(previous));
+    }
+
+    private void RecycleTextureHeap(GPUTextureDescriptorHeap heap)
+    {
+        lock (_textureLock)
+        {
+            _recordingHeaps?.Remove(heap);
+            if (_pendingStreams != 0 && _spareTextureHeap == null)
+                _spareTextureHeap = heap;
+            else
+                heap.Destroy();
+        }
+    }
+
+    private void EndCpuStream()
+    {
+        if (--_pendingStreams == 0)
+        {
+            _spareTextureHeap?.Destroy();
+            _spareTextureHeap = null;
+        }
+    }
+
     private Texture GetStreamingPlaceholder()
     {
         Texture? existing = Volatile.Read(ref _streamingPlaceholder);
@@ -739,7 +846,7 @@ public sealed partial class RenderingSystem : IDisposable
 
     /// <summary>Places a texture with full-chain sampled and per-mip storage descriptors; context frames submit its initialization automatically.</summary>
     /// <param name="desc">The texture description; Sampled allocates one slot and Storage allocates one slot per mip.</param>
-    /// <param name="deferSampling">On Metal, sample transparent black for a streamed 2D image until its final <see cref="UploadTexture"/>.</param>
+    /// <param name="deferSampling">Sample transparent black at the default sampled slot of a streamed 2D image until its final <see cref="UploadTexture"/>.</param>
     /// <returns>The texture wrapper; dispose it after use or let collection reclaim it through <see cref="Tick"/>.</returns>
     /// <exception cref="InvalidOperationException">The texture pool budget or descriptor heap is exhausted, or texture requirements are unsupported.
     /// </exception>
@@ -747,9 +854,8 @@ public sealed partial class RenderingSystem : IDisposable
     public Texture CreateTexture(in TextureDesc desc, bool deferSampling = false)
     {
         Debug.Assert(!_destroyed);
-        IStreamingTextureHeap? streaming = deferSampling && (desc.Usage & TextureUsage.Sampled) != 0
-            ? _textureDescriptors as IStreamingTextureHeap : null;
-        uint placeholderIndex = streaming != null ? GetStreamingPlaceholder().SampledIndex : Texture.NoIndex;
+        bool deferred = deferSampling && (desc.Usage & TextureUsage.Sampled) != 0 && ActiveBackend != GraphicsBackend.NoGPU;
+        uint placeholderIndex = deferred ? GetStreamingPlaceholder().SampledIndex : Texture.NoIndex;
         bool retried = false;
         while (true)
         {
@@ -808,18 +914,20 @@ public sealed partial class RenderingSystem : IDisposable
                     else
                     {
                         if (sampled)
-                            _textureDescriptors.WriteTextureDescriptor(sampledIndex, allocation.Texture!, TextureDescriptorType.Sampled, new TextureDescriptorDesc());
+                            WriteNewDescriptor(sampledIndex, allocation.Texture!, TextureDescriptorType.Sampled, new TextureDescriptorDesc(), placeholderIndex);
                         if (storage)
                         {
                             TextureDescriptorDesc descriptor = new() { MipCount = 1 };
-                            _textureDescriptors.WriteTextureDescriptor(storageIndex, allocation.Texture!, TextureDescriptorType.Storage, descriptor);
+                            WriteNewDescriptor(storageIndex, allocation.Texture!, TextureDescriptorType.Storage, descriptor);
                             for (int index = 0; index < storageMipSlots.Length; ++index)
                             {
                                 descriptor = new TextureDescriptorDesc { BaseMip = (uint)index + 1, MipCount = 1 };
-                                _textureDescriptors.WriteTextureDescriptor(storageMipSlots[index], allocation.Texture!, TextureDescriptorType.Storage, descriptor);
+                                WriteNewDescriptor(storageMipSlots[index], allocation.Texture!, TextureDescriptorType.Storage, descriptor);
                             }
                         }
 
+                        if (deferred && _streamingHeap == null)
+                            ++_pendingStreams;
                         storageMipIndices = storageMips;
                         ++_liveTextures;
                     }
@@ -839,11 +947,7 @@ public sealed partial class RenderingSystem : IDisposable
             if (exhaustionError == null)
             {
                 Texture texture = new(this, desc, allocation, sampledIndex, storageIndex, storageMipIndices);
-                if (streaming != null)
-                {
-                    streaming.SetPlaceholder(sampledIndex, placeholderIndex);
-                    texture.Initialization.SamplingDeferred = true;
-                }
+                texture.Initialization.SamplingDeferred = deferred;
                 lock (_initializationLock)
                 {
                     texture.Initialization.Index = _initializations.Count;
@@ -1433,7 +1537,7 @@ public sealed partial class RenderingSystem : IDisposable
                 {
                     try
                     {
-                        _textureDescriptors.WriteTextureDescriptor(
+                        WriteNewDescriptor(
                             slot,
                             texture.LowLevelTexture,
                             TextureDescriptorType.Sampled,
@@ -1478,7 +1582,7 @@ public sealed partial class RenderingSystem : IDisposable
                 return;
             }
         }
-        FreeTexture(ref allocation, sampledIndex, storageIndex, storageMipIndices, alternateSampledIndices);
+        FreeTexture(ref allocation, sampledIndex, storageIndex, storageMipIndices, alternateSampledIndices, initialization);
     }
 
     private void ReclaimTextures()
@@ -1490,7 +1594,7 @@ public sealed partial class RenderingSystem : IDisposable
             {
                 PendingTextureRelease entry = _textureReleases[index];
                 if (Completed(entry.Initialization.Completion))
-                    FreeTexture(ref entry.Allocation, entry.SampledIndex, entry.StorageIndex, entry.StorageMipIndices, entry.AlternateSampledIndices);
+                    FreeTexture(ref entry.Allocation, entry.SampledIndex, entry.StorageIndex, entry.StorageMipIndices, entry.AlternateSampledIndices, entry.Initialization);
                 else
                     _textureReleases[keep++] = entry;
             }
@@ -1499,11 +1603,13 @@ public sealed partial class RenderingSystem : IDisposable
     }
 
     private void FreeTexture(ref PlacedTexture allocation, uint sampledIndex, uint storageIndex, ReadOnlySpan<uint> storageMipIndices,
-        ReadOnlySpan<uint> alternateSampledIndices)
+        ReadOnlySpan<uint> alternateSampledIndices, Texture.InitializationState initialization)
     {
         lock (_textureLock)
         {
             Debug.Assert(!_destroyed && _liveTextures != 0 && allocation.Texture != null);
+            if (initialization.SamplingDeferred && _streamingHeap == null)
+                EndCpuStream();
             if (sampledIndex != Texture.NoIndex)
                 _textureSlots.Free(sampledIndex);
             if (storageIndex != Texture.NoIndex)
@@ -1589,6 +1695,8 @@ public sealed partial class RenderingSystem : IDisposable
         private readonly uint[] _freeIndices;
         private uint _freeCount;
         private uint _nextIndex;
+
+        internal uint HighWaterMark => _nextIndex;
 
         internal DescriptorSlotAllocator(uint capacity, uint firstIndex = 0)
         {

@@ -90,7 +90,7 @@ public static class LowLevelGraphicsExtensions
         return system.Device;
     }
 
-    /// <summary>Gets the bindless texture descriptor heap of <paramref name="system"/>.</summary>
+    /// <summary>Gets the bindless texture descriptor heap for the current recording. Cache texture indices, not the heap, across frames.</summary>
     public static GPUTextureDescriptorHeap GetTextureDescriptorHeap(this RenderingSystem system)
     {
         ArgumentNullException.ThrowIfNull(system);
