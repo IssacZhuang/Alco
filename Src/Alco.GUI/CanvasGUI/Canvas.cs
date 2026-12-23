@@ -250,7 +250,7 @@ public partial class Canvas : AutoDisposable, INavigationContext
     /// <param name="delta">Elapsed frame time in seconds.</param>
     public void Tick(float delta)
     {
-        _collisionWorld.ClearAll();
+        _collisionWorld.ClearDynamic();
         _tickCounter = 0;
         _navigationFocus = null;
         ScanNavigationFocus(Root);
@@ -397,7 +397,7 @@ public partial class Canvas : AutoDisposable, INavigationContext
     /// <param name="shape">World-space hit shape.</param>
     public void AddClickReciever(UINode node, ShapeBox2D shape)
     {
-        _collisionWorld.PushCollisionTarget(node, shape);
+        _collisionWorld.Add(new() { Shape = shape, Target = node, Motion = CollisionMotionType.Dynamic });
     }
 
     /// <summary>Gives text-input focus to a control and updates platform IME rectangle.</summary>
@@ -457,7 +457,7 @@ public partial class Canvas : AutoDisposable, INavigationContext
     /// <summary>Clears all UI hit-test collision targets and cached hit results.</summary>
     public void ClearCollisionTargets()
     {
-        _collisionWorld.ClearAll();
+        _collisionWorld.ClearDynamic();
         _hitNodes.Clear();
     }
 
@@ -611,9 +611,9 @@ public partial class Canvas : AutoDisposable, INavigationContext
         if (shouldUpdateHover)
         {
             _hitNodes.Clear();
-            _collisionWorld.BuildTree();
+            _collisionWorld.RebuildDynamicBulk();
             NodeCollector collector = new(_hitNodes);
-            _collisionWorld.CastPoint(ref collector, mouseWorldPosition);
+            _collisionWorld.OverlapPoint(mouseWorldPosition, CollisionQueryFilter.DynamicOnly, ref collector);
 
             int bestOrder = -1;
             for (int i = 0; i < _hitNodes.Count; ++i)
@@ -823,11 +823,12 @@ public partial class Canvas : AutoDisposable, INavigationContext
         return true;
     }
 
-    private struct NodeCollector(List<UINode> hitNodes) : ICollisionCastCollector
+    private readonly struct NodeCollector(List<UINode> hitNodes) : ICollisionCollector<OverlapHit2D>
     {
-        public bool OnHit(object target)
+        /// <inheritdoc/>
+        public bool OnHit(in OverlapHit2D hit)
         {
-            if (target is UINode node)
+            if (hit.Target is UINode node)
                 hitNodes.Add(node);
             return true;
         }

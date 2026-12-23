@@ -82,6 +82,7 @@ namespace Alco
             public int NextFree;
             public int Generation;
             public bool Alive;
+            public bool FixedChunk;
         }
 
         private sealed class Chunk : IDisposable
@@ -94,7 +95,7 @@ namespace Alco
             public BoundingBox2D LooseBounds;
             public bool BoundsDirty;
             public bool AccelerationDirty;
-            public bool IsQueuedDirty;
+            public int DirtyIndex = -1;
             public FlatSimdBucket2D? FlatBucket;
             public BvhAabb2D? TreeBvh;
 
@@ -140,230 +141,112 @@ namespace Alco
             }
         }
 
-        private struct StatelessLeafAdapter<TVisitor> : IBvhAabb2DLeafVisitor<TVisitor>
-            where TVisitor : struct, IBvhAabb2DLeafVisitor
-        {
-            [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            public bool OnLeaf(int payload, ref TVisitor state) => state.OnLeaf(payload);
-        }
-
-        private struct StatelessRayClosestAdapter<TVisitor> : IBvhAabb2DRayClosestVisitor<TVisitor>
-            where TVisitor : struct, IBvhAabb2DRayClosestVisitor
-        {
-            [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            public float OnLeaf(int payload, float entryT, float currentBestT, ref TVisitor state) =>
-                state.OnLeaf(payload, entryT, currentBestT);
-        }
-
-        private ref struct InnerLeafForwarder<TVisitor, TState> : IBvhAabb2DLeafVisitor
+        private ref struct StatefulLeaf<TVisitor, TState>(ref TVisitor visitor, ref TState state) : IBvhAabb2DLeafVisitor
             where TVisitor : struct, IBvhAabb2DLeafVisitor<TState>
         {
-            private ref TVisitor _visitor;
-            private ref TState _state;
+            private readonly ref TVisitor _visitor = ref visitor;
+            private readonly ref TState _state = ref state;
+
+            /// <inheritdoc/>
+            public bool OnLeaf(int payload) => _visitor.OnLeaf(payload, ref _state);
+        }
+
+        private ref struct StatefulRay<TVisitor, TState>(ref TVisitor visitor, ref TState state) : IBvhAabb2DRayClosestVisitor
+            where TVisitor : struct, IBvhAabb2DRayClosestVisitor<TState>
+        {
+            private readonly ref TVisitor _visitor = ref visitor;
+            private readonly ref TState _state = ref state;
+
+            /// <inheritdoc/>
+            public float OnLeaf(int payload, float entry, float best) => _visitor.OnLeaf(payload, entry, best, ref _state);
+        }
+
+        private ref struct LeafForwarder<TVisitor>(TVisitor visitor) : IBvhAabb2DLeafVisitor
+            where TVisitor : IBvhAabb2DLeafVisitor, allows ref struct
+        {
+            public TVisitor Visitor = visitor;
             public bool Stopped;
 
-            public InnerLeafForwarder(ref TVisitor visitor, ref TState state)
-            {
-                _visitor = ref visitor;
-                _state = ref state;
-                Stopped = false;
-            }
-
-            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            /// <inheritdoc/>
             public bool OnLeaf(int payload)
             {
-                if (!_visitor.OnLeaf(payload, ref _state))
-                {
-                    Stopped = true;
-                    return false;
-                }
-                return true;
+                Stopped = !Visitor.OnLeaf(payload);
+                return !Stopped;
             }
         }
 
-        private ref struct InnerRayClosestForwarder<TVisitor, TState> : IBvhAabb2DRayClosestVisitor
-            where TVisitor : struct, IBvhAabb2DRayClosestVisitor<TState>
+        private ref struct OverlapChunks<TVisitor>(ChunkedBvhAabb2D owner, BoundingBox2D query, TVisitor visitor)
+            : IBvhAabb2DLeafVisitor where TVisitor : IBvhAabb2DLeafVisitor, allows ref struct
         {
-            private ref TVisitor _visitor;
-            private ref TState _state;
-            public float BestT;
+            public LeafForwarder<TVisitor> Inner = new(visitor);
 
-            public InnerRayClosestForwarder(ref TVisitor visitor, ref TState state, float initialBestT)
-            {
-                _visitor = ref visitor;
-                _state = ref state;
-                BestT = initialBestT;
-            }
-
-            [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            public float OnLeaf(int payload, float entryT, float currentBestT)
-            {
-                float nextBest = _visitor.OnLeaf(payload, entryT, currentBestT, ref _state);
-                if (nextBest < BestT)
-                {
-                    BestT = nextBest;
-                }
-                return nextBest;
-            }
-        }
-
-        private ref struct ChunkPointVisitor<TVisitor, TState> : IBvhAabb2DLeafVisitor
-            where TVisitor : struct, IBvhAabb2DLeafVisitor<TState>
-        {
-            private readonly ChunkedBvhAabb2D _owner;
-            private readonly Vector2 _point;
-            private ref TVisitor _visitor;
-            private ref TState _state;
-
-            public ChunkPointVisitor(ChunkedBvhAabb2D owner, Vector2 point, ref TVisitor visitor, ref TState state)
-            {
-                _owner = owner;
-                _point = point;
-                _visitor = ref visitor;
-                _state = ref state;
-            }
-
-            [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            public bool OnLeaf(int chunkIndex) => _owner.VisitChunkPoint(chunkIndex, _point, ref _visitor, ref _state);
-        }
-
-        private ref struct ChunkOverlapVisitor<TVisitor, TState> : IBvhAabb2DLeafVisitor
-            where TVisitor : struct, IBvhAabb2DLeafVisitor<TState>
-        {
-            private readonly ChunkedBvhAabb2D _owner;
-            private readonly BoundingBox2D _query;
-            private ref TVisitor _visitor;
-            private ref TState _state;
-
-            public ChunkOverlapVisitor(ChunkedBvhAabb2D owner, in BoundingBox2D query, ref TVisitor visitor, ref TState state)
-            {
-                _owner = owner;
-                _query = query;
-                _visitor = ref visitor;
-                _state = ref state;
-            }
-
-            [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            public bool OnLeaf(int chunkIndex) => _owner.VisitChunkOverlap(chunkIndex, _query, ref _visitor, ref _state);
-        }
-
-        private ref struct ChunkRayAllVisitor<TVisitor, TState> : IBvhAabb2DLeafVisitor
-            where TVisitor : struct, IBvhAabb2DLeafVisitor<TState>
-        {
-            private readonly ChunkedBvhAabb2D _owner;
-            private readonly Vector2 _origin;
-            private readonly Vector2 _displacement;
-            private readonly float _maxT;
-            private ref TVisitor _visitor;
-            private ref TState _state;
-
-            public ChunkRayAllVisitor(ChunkedBvhAabb2D owner, Vector2 origin, Vector2 displacement, float maxT, ref TVisitor visitor, ref TState state)
-            {
-                _owner = owner;
-                _origin = origin;
-                _displacement = displacement;
-                _maxT = maxT;
-                _visitor = ref visitor;
-                _state = ref state;
-            }
-
-            [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            public bool OnLeaf(int chunkIndex) => _owner.VisitChunkRayAll(chunkIndex, _origin, _displacement, _maxT, ref _visitor, ref _state);
-        }
-
-        private ref struct ChunkRayClosestVisitor<TVisitor, TState> : IBvhAabb2DRayClosestVisitor
-            where TVisitor : struct, IBvhAabb2DRayClosestVisitor<TState>
-        {
-            private readonly ChunkedBvhAabb2D _owner;
-            private readonly Vector2 _origin;
-            private readonly Vector2 _displacement;
-            private readonly float _segmentMaxT;
-            private ref TVisitor _visitor;
-            private ref TState _state;
-
-            public ChunkRayClosestVisitor(ChunkedBvhAabb2D owner, Vector2 origin, Vector2 displacement, float segmentMaxT, ref TVisitor visitor, ref TState state)
-            {
-                _owner = owner;
-                _origin = origin;
-                _displacement = displacement;
-                _segmentMaxT = segmentMaxT;
-                _visitor = ref visitor;
-                _state = ref state;
-            }
-
-            [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            public float OnLeaf(int chunkIndex, float entryT, float currentBestT) =>
-                _owner.VisitChunkRayClosest(chunkIndex, _origin, _displacement, _segmentMaxT, currentBestT, ref _visitor, ref _state);
-        }
-
-        private struct InnerRayClosestBoxAdapter : IBvhAabb2DRayClosestVisitor
-        {
-            public bool HasHit;
-            public float BestT;
-            public int BestPayload;
-
-            [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            public float OnLeaf(int payload, float entryT, float currentBestT)
-            {
-                if (entryT < currentBestT || (!HasHit && entryT <= currentBestT))
-                {
-                    HasHit = true;
-                    BestT = entryT;
-                    BestPayload = payload;
-                    return entryT;
-                }
-                return currentBestT;
-            }
-        }
-
-        private struct OuterRayClosestBoxAdapter : IBvhAabb2DRayClosestVisitor
-        {
-            private readonly ChunkedBvhAabb2D _owner;
-            private readonly Vector2 _origin;
-            private readonly Vector2 _displacement;
-            private readonly float _segmentMaxT;
-            public bool HasHit;
-            public float BestT;
-            public int BestPayload;
-
-            public OuterRayClosestBoxAdapter(ChunkedBvhAabb2D owner, Vector2 origin, Vector2 displacement, float initialBestT)
-            {
-                _owner = owner;
-                _origin = origin;
-                _displacement = displacement;
-                _segmentMaxT = initialBestT;
-                HasHit = false;
-                BestT = initialBestT;
-                BestPayload = -1;
-            }
-
-            [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            public float OnLeaf(int chunkIndex, float entryT, float currentBestT)
-            {
-                InnerRayClosestBoxAdapter inner = new() { BestT = currentBestT, BestPayload = -1 };
-                StatelessRayClosestAdapter<InnerRayClosestBoxAdapter> adapter = default;
-                float nextBest = _owner.VisitChunkRayClosest(chunkIndex, _origin, _displacement, _segmentMaxT, currentBestT, ref adapter, ref inner);
-                if (inner.HasHit && (inner.BestT < BestT || (!HasHit && inner.BestT <= BestT)))
-                {
-                    HasHit = true;
-                    BestT = inner.BestT;
-                    BestPayload = inner.BestPayload;
-                    return BestT;
-                }
-                return nextBest;
-            }
-        }
-
-        private struct AnyHitStopVisitor : IBvhAabb2DLeafVisitor
-        {
-            public bool Hit;
-
-            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            /// <inheritdoc/>
             public bool OnLeaf(int payload)
             {
-                Hit = true;
-                return false;
+                var chunk = owner._chunks[payload];
+                if (chunk.AccelerationDirty)
+                {
+                    for (int i = 0; i < chunk.Count; i++)
+                    {
+                        ref readonly var entry = ref owner._entries[chunk.EntrySlots[i]];
+                        if (Overlaps(entry.Bounds, query) && !Inner.OnLeaf(entry.Payload))
+                            return false;
+                    }
+                    return true;
+                }
+
+                if (chunk.TreeBvh is { LeafCount: > 0 } tree)
+                    tree.VisitOverlapAabb(query, ref Inner);
+                else
+                    chunk.FlatBucket!.VisitOverlapAabb(query, ref Inner);
+                return !Inner.Stopped;
             }
+        }
+
+        private ref struct SweepChunks<TVisitor>(ChunkedBvhAabb2D owner, BoundingBox2D start, Vector2 delta,
+            float maxT, TVisitor visitor) : IBvhBoundVisitor where TVisitor : IBvhBoundVisitor, allows ref struct
+        {
+            public TVisitor Visitor = visitor;
+
+            /// <inheritdoc/>
+            public float OnLeaf(int payload, float entry, float best)
+            {
+                var chunk = owner._chunks[payload];
+                if (chunk.AccelerationDirty)
+                    return owner.VisitUnbuilt(chunk, new(start, delta), best, ref Visitor);
+                return chunk.TreeBvh is { LeafCount: > 0 } tree
+                    ? tree.VisitSweepAabbClosest(start, delta, maxT, best, ref Visitor)
+                    : chunk.FlatBucket!.VisitSweepAabbClosest(start, delta, maxT, best, ref Visitor);
+            }
+        }
+
+        private ref struct NearestChunks<TVisitor>(ChunkedBvhAabb2D owner, BoundingBox2D query, TVisitor visitor)
+            : IBvhBoundVisitor where TVisitor : IBvhBoundVisitor, allows ref struct
+        {
+            public TVisitor Visitor = visitor;
+
+            /// <inheritdoc/>
+            public float OnLeaf(int payload, float distanceSquared, float best)
+            {
+                var chunk = owner._chunks[payload];
+                if (chunk.AccelerationDirty)
+                    return owner.VisitUnbuilt(chunk, new(query), best, ref Visitor);
+                return chunk.TreeBvh is { LeafCount: > 0 } tree
+                    ? tree.VisitNearestAabb(query, best, ref Visitor)
+                    : chunk.FlatBucket!.VisitNearestAabb(query, best, ref Visitor);
+            }
+        }
+
+        private float VisitUnbuilt<TVisitor>(Chunk chunk, in BvhQuery2D query, float best, ref TVisitor visitor)
+            where TVisitor : IBvhBoundVisitor, allows ref struct
+        {
+            for (int i = 0; i < chunk.Count && best != float.NegativeInfinity; i++)
+            {
+                ref readonly var entry = ref _entries[chunk.EntrySlots[i]];
+                if (query.TryMeasure(entry.Bounds, best, out float bound))
+                    best = MathF.Min(best, visitor.OnLeaf(entry.Payload, bound, best));
+            }
+            return best;
         }
 
         private struct ListLeafCollector : IBvhAabb2DLeafVisitor
@@ -413,7 +296,8 @@ namespace Alco
         private readonly float _invChunkSize;
         private readonly int _treeBuildThreshold;
         private readonly ChunkedTlasMode2D _tlasMode;
-        private readonly ChunkTable<Chunk> _chunkTable = new();
+        private readonly Dictionary<int2, Chunk> _chunkTable = new();
+        private readonly Stack<Chunk> _spareChunks = new();
         private readonly List<Chunk> _chunks = new();
         private readonly List<Chunk> _dirtyChunks = new();
         private readonly List<Chunk> _commitBatchChunks = new();
@@ -427,7 +311,6 @@ namespace Alco
         private int _entryCount;
         private int _highWaterMark;
         private int _freeEntryHead = -1;
-        private int _liveDirtyChunkCount;
         private bool _simdTlasDirty;
         private BoundingBox2D[] _chunkBoundsScratch = new BoundingBox2D[16];
         private int[] _chunkPayloadsScratch = new int[16];
@@ -451,7 +334,7 @@ namespace Alco
         public int ChunkCount => _chunks.Count;
 
         /// <summary>Gets the number of chunks with un-rebuilt local edits pending <see cref="CommitDirty"/>.</summary>
-        public int DirtyChunkCount => _liveDirtyChunkCount;
+        public int DirtyChunkCount => _dirtyChunks.Count;
 
         /// <summary>Gets total unmanaged memory bytes used by the builders, TLAS, and all chunk BLAS storage.</summary>
         public long NativeMemoryBytes
@@ -498,7 +381,7 @@ namespace Alco
         /// Inserts a new AABB entry with caller <paramref name="payload"/> into its single owner chunk and returns its generational handle.
         /// Immediately visible to queries even before <see cref="CommitDirty"/>.
         /// </summary>
-        public ChunkedEntryHandle2D Add(in BoundingBox2D bounds, int payload)
+        public ChunkedEntryHandle2D Add(in BoundingBox2D bounds, int payload, int2? ownerChunk = null)
         {
             ObjectDisposedException.ThrowIf(_isDisposed, this);
             if (payload == BvhAabb2D.EmptyLeafPayload)
@@ -507,7 +390,7 @@ namespace Alco
             }
 
             int slot = AllocateEntrySlot(out int generation);
-            int2 coord = ComputeOwnerChunk(bounds);
+            int2 coord = ownerChunk ?? ComputeOwnerChunk(bounds);
             Chunk chunk = GetOrCreateChunk(coord);
 
             _entries[slot] = new Entry
@@ -515,6 +398,7 @@ namespace Alco
                 Bounds = bounds,
                 Payload = payload,
                 ChunkCoord = coord,
+                FixedChunk = ownerChunk.HasValue,
                 ChunkSlot = -1,
                 NextFree = -1,
                 Generation = generation,
@@ -559,7 +443,7 @@ namespace Alco
             int2 coord = entry.ChunkCoord;
             BoundingBox2D removedBounds = entry.Bounds;
 
-            if (_chunkTable.TryGet(coord, out Chunk? chunk))
+            if (_chunkTable.TryGetValue(coord, out Chunk? chunk))
             {
                 chunk.RemoveSlot(slot, _entries);
                 if (chunk.Count == 0)
@@ -582,7 +466,7 @@ namespace Alco
         }
 
         /// <summary>
-        /// Updates the bounds of an active entry, automatically migrating between owner chunks if needed.
+        /// Updates the bounds of an active entry, migrating between chunks unless an owner was specified.
         /// Returns <c>false</c> if <paramref name="handle"/> is invalid or stale.
         /// </summary>
         public bool UpdateBounds(ChunkedEntryHandle2D handle, in BoundingBox2D newBounds)
@@ -596,13 +480,13 @@ namespace Alco
             ref Entry entry = ref _entries[slot];
             BoundingBox2D oldBounds = entry.Bounds;
             int2 oldCoord = entry.ChunkCoord;
-            int2 newCoord = ComputeOwnerChunk(newBounds);
+            int2 newCoord = entry.FixedChunk ? oldCoord : ComputeOwnerChunk(newBounds);
 
             entry.Bounds = newBounds;
 
             if (oldCoord == newCoord)
             {
-                if (_chunkTable.TryGet(oldCoord, out Chunk? chunk))
+                if (_chunkTable.TryGetValue(oldCoord, out Chunk? chunk))
                 {
                     BoundingBox2D oldLoose = chunk.LooseBounds;
                     if (!ContainsBox(oldLoose, newBounds))
@@ -621,12 +505,13 @@ namespace Alco
                 return true;
             }
 
-            if (_chunkTable.TryGet(oldCoord, out Chunk? oldChunk))
+            if (_chunkTable.TryGetValue(oldCoord, out Chunk? oldChunk))
             {
                 oldChunk.RemoveSlot(slot, _entries);
                 if (oldChunk.Count == 0)
                 {
                     RemoveEmptyChunk(oldChunk);
+                    _spareChunks.Push(oldChunk);
                 }
                 else
                 {
@@ -687,12 +572,12 @@ namespace Alco
         }
 
         /// <summary>Returns true if the specified chunk coordinate currently has a non-empty chunk loaded.</summary>
-        public bool ContainsChunk(int2 chunkCoord) => _chunkTable.TryGet(chunkCoord, out Chunk? chunk) && chunk.Count > 0;
+        public bool ContainsChunk(int2 chunkCoord) => _chunkTable.TryGetValue(chunkCoord, out Chunk? chunk) && chunk.Count > 0;
 
         /// <summary>Gets the tight union AABB of all entries owned by <paramref name="chunkCoord"/>, if loaded.</summary>
         public bool TryGetChunkBounds(int2 chunkCoord, out BoundingBox2D looseBounds)
         {
-            if (!_chunkTable.TryGet(chunkCoord, out Chunk? chunk) || chunk.Count == 0)
+            if (!_chunkTable.TryGetValue(chunkCoord, out Chunk? chunk) || chunk.Count == 0)
             {
                 looseBounds = default;
                 return false;
@@ -714,7 +599,7 @@ namespace Alco
         public int UnloadChunk(int2 chunkCoord, Action<int>? onEntryRemoved = null)
         {
             ObjectDisposedException.ThrowIf(_isDisposed, this);
-            if (!_chunkTable.TryGet(chunkCoord, out Chunk? chunk))
+            if (!_chunkTable.TryGetValue(chunkCoord, out Chunk? chunk))
             {
                 return 0;
             }
@@ -749,7 +634,7 @@ namespace Alco
             for (int i = 0; i < _dirtyChunks.Count; i++)
             {
                 Chunk chunk = _dirtyChunks[i];
-                chunk.IsQueuedDirty = false;
+                chunk.DirtyIndex = -1;
                 if (chunk.Count == 0)
                 {
                     continue;
@@ -782,7 +667,6 @@ namespace Alco
 
             _commitBatchChunks.Clear();
             _dirtyChunks.Clear();
-            _liveDirtyChunkCount = 0;
 
             if (_tlasMode == ChunkedTlasMode2D.MortonSimd && _simdTlasDirty)
             {
@@ -840,6 +724,29 @@ namespace Alco
             }
         }
 
+        /// <summary>Releases compiled buffers while retaining queryable entries and their handles.</summary>
+        public void ReleaseAcceleration()
+        {
+            ObjectDisposedException.ThrowIf(_isDisposed, this);
+            foreach (var chunk in _chunks)
+            {
+                chunk.Dispose();
+                MarkChunkDirty(chunk);
+            }
+            ReleaseBuildBuffers();
+            MarkSimdTlasDirty();
+        }
+
+        private void ReleaseBuildBuffers()
+        {
+            _simdTlas.Clear();
+            _sharedBuilder.Clear();
+            while (_workerScratchPool.TryPop(out BlasWorkerScratch? scratch))
+            {
+                scratch.Dispose();
+            }
+        }
+
         /// <summary>
         /// Clears all entries and chunks, disposing chunk acceleration buffers while advancing
         /// active handle generations so stale handles never match future additions.
@@ -852,16 +759,11 @@ namespace Alco
             }
 
             _chunkTable.Clear();
+            _spareChunks.Clear();
             _chunks.Clear();
             _dirtyChunks.Clear();
-            _liveDirtyChunkCount = 0;
             _dynamicTlas.Clear();
-            _simdTlas.Clear();
-            _sharedBuilder.Clear();
-            while (_workerScratchPool.TryPop(out BlasWorkerScratch? scratch))
-            {
-                scratch.Dispose();
-            }
+            ReleaseBuildBuffers();
             _simdTlasDirty = false;
 
             for (int i = 0; i < _highWaterMark; i++)
@@ -885,313 +787,159 @@ namespace Alco
             VisitPoint(point, ref collector);
         }
 
-        /// <summary>Visits all payloads whose AABB contains <paramref name="point"/> without heap allocation.</summary>
+        private bool UseSimd => _tlasMode == ChunkedTlasMode2D.MortonSimd && !_simdTlasDirty;
+
+        /// <summary>Visits boxes containing the point, including boundaries.</summary>
         public void VisitPoint<TVisitor>(Vector2 point, ref TVisitor visitor)
-            where TVisitor : struct, IBvhAabb2DLeafVisitor
-        {
-            StatelessLeafAdapter<TVisitor> adapter = default;
-            VisitPoint(point, ref adapter, ref visitor);
-        }
+            where TVisitor : IBvhAabb2DLeafVisitor, allows ref struct =>
+            VisitOverlapAabb(new(point, point), ref visitor);
 
-        /// <summary>Visits all payloads whose AABB contains <paramref name="point"/> with mutable caller state passed by reference.</summary>
+        /// <summary>Visits point matches with caller-owned state.</summary>
         public void VisitPoint<TVisitor, TState>(Vector2 point, ref TVisitor visitor, ref TState state)
-            where TVisitor : struct, IBvhAabb2DLeafVisitor<TState>
-        {
-            if (_entryCount == 0)
-            {
-                return;
-            }
+            where TVisitor : struct, IBvhAabb2DLeafVisitor<TState> =>
+            VisitOverlapAabb(new(point, point), ref visitor, ref state);
 
-            ChunkPointVisitor<TVisitor, TState> outer = new(this, point, ref visitor, ref state);
-            if (_tlasMode == ChunkedTlasMode2D.MortonSimd && !_simdTlasDirty)
-            {
-                _simdTlas.VisitPoint(point, ref outer);
-            }
-            else
-            {
-                _dynamicTlas.VisitPoint(point, ref outer);
-            }
-        }
-
-        /// <summary>Finds all payloads whose AABB overlaps <paramref name="query"/>.</summary>
+        /// <summary>Appends intersecting payloads to the results.</summary>
         public void OverlapAabb(in BoundingBox2D query, List<int> results)
         {
             ListLeafCollector collector = new(results);
             VisitOverlapAabb(query, ref collector);
         }
 
-        /// <summary>Visits all payloads whose AABB overlaps <paramref name="query"/> without heap allocation.</summary>
+        /// <summary>Visits all boxes intersecting the query until the visitor stops.</summary>
         public void VisitOverlapAabb<TVisitor>(in BoundingBox2D query, ref TVisitor visitor)
-            where TVisitor : struct, IBvhAabb2DLeafVisitor
+            where TVisitor : IBvhAabb2DLeafVisitor, allows ref struct
         {
-            StatelessLeafAdapter<TVisitor> adapter = default;
-            VisitOverlapAabb(query, ref adapter, ref visitor);
+            OverlapChunks<TVisitor> outer = new(this, query, visitor);
+            if (UseSimd)
+                _simdTlas.VisitOverlapAabb(query, ref outer);
+            else
+                _dynamicTlas.VisitOverlapAabb(query, ref outer);
+            visitor = outer.Inner.Visitor;
         }
 
-        /// <summary>Visits all payloads whose AABB overlaps <paramref name="query"/> with mutable caller state passed by reference.</summary>
+        /// <summary>Visits intersecting boxes with caller-owned state.</summary>
         public void VisitOverlapAabb<TVisitor, TState>(in BoundingBox2D query, ref TVisitor visitor, ref TState state)
             where TVisitor : struct, IBvhAabb2DLeafVisitor<TState>
         {
-            if (_entryCount == 0)
-            {
-                return;
-            }
-
-            ChunkOverlapVisitor<TVisitor, TState> outer = new(this, query, ref visitor, ref state);
-            if (_tlasMode == ChunkedTlasMode2D.MortonSimd && !_simdTlasDirty)
-            {
-                _simdTlas.VisitOverlapAabb(query, ref outer);
-            }
-            else
-            {
-                _dynamicTlas.VisitOverlapAabb(query, ref outer);
-            }
+            StatefulLeaf<TVisitor, TState> adapter = new(ref visitor, ref state);
+            VisitOverlapAabb(query, ref adapter);
         }
 
-        /// <summary>Visits all payloads whose AABB intersects the ray segment within <c>[0, maxT]</c>.</summary>
-        public void VisitRayAll<TVisitor>(Vector2 origin, Vector2 displacement, float maxT, ref TVisitor visitor)
-            where TVisitor : struct, IBvhAabb2DLeafVisitor
-        {
-            StatelessLeafAdapter<TVisitor> adapter = default;
-            VisitRayAll(origin, displacement, maxT, ref adapter, ref visitor);
-        }
-
-        /// <summary>Visits all payloads whose AABB intersects the ray segment within <c>[0, maxT]</c> with mutable caller state passed by reference.</summary>
+        /// <summary>Visits ray matches with caller-owned state.</summary>
         public void VisitRayAll<TVisitor, TState>(Vector2 origin, Vector2 displacement, float maxT, ref TVisitor visitor, ref TState state)
             where TVisitor : struct, IBvhAabb2DLeafVisitor<TState>
         {
-            if (_entryCount == 0 || maxT < 0f)
-            {
-                return;
-            }
-
-            ChunkRayAllVisitor<TVisitor, TState> outer = new(this, origin, displacement, maxT, ref visitor, ref state);
-            if (_tlasMode == ChunkedTlasMode2D.MortonSimd && !_simdTlasDirty)
-            {
-                _simdTlas.VisitRayAll(origin, displacement, maxT, ref outer);
-            }
-            else
-            {
-                _dynamicTlas.VisitRayAll(origin, displacement, maxT, ref outer);
-            }
+            StatefulLeaf<TVisitor, TState> adapter = new(ref visitor, ref state);
+            VisitRayAll(origin, displacement, maxT, ref adapter);
         }
 
-        /// <summary>
-        /// Traverses chunks and leaf AABBs front-to-back along the ray up to <paramref name="maxT"/>,
-        /// allowing <paramref name="visitor"/> to tighten the active fraction dynamically via exact narrowphase tests.
-        /// </summary>
-        public void VisitRayClosest<TVisitor>(Vector2 origin, Vector2 displacement, float maxT, ref TVisitor visitor)
-            where TVisitor : struct, IBvhAabb2DRayClosestVisitor
-        {
-            StatelessRayClosestAdapter<TVisitor> adapter = default;
-            VisitRayClosest(origin, displacement, maxT, ref adapter, ref visitor);
-        }
-
-        /// <summary>
-        /// Traverses chunks and leaf AABBs front-to-back along the ray up to <paramref name="maxT"/> with mutable caller state passed by reference.
-        /// </summary>
+        /// <summary>Visits ray candidates near first with caller-owned state.</summary>
         public void VisitRayClosest<TVisitor, TState>(Vector2 origin, Vector2 displacement, float maxT, ref TVisitor visitor, ref TState state)
             where TVisitor : struct, IBvhAabb2DRayClosestVisitor<TState>
         {
-            if (_entryCount == 0 || maxT < 0f)
-            {
-                return;
-            }
-
-            ChunkRayClosestVisitor<TVisitor, TState> outer = new(this, origin, displacement, maxT, ref visitor, ref state);
-            if (_tlasMode == ChunkedTlasMode2D.MortonSimd && !_simdTlasDirty)
-            {
-                _simdTlas.VisitRayClosest(origin, displacement, maxT, ref outer);
-            }
-            else
-            {
-                _dynamicTlas.VisitRayClosest(origin, displacement, maxT, ref outer);
-            }
+            StatefulRay<TVisitor, TState> adapter = new(ref visitor, ref state);
+            VisitRayClosest(origin, displacement, maxT, ref adapter);
         }
 
-        /// <summary>Finds the closest payload whose AABB is entered within <c>[0, 1]</c>.</summary>
+        /// <summary>Finds the lowest raw ray entry fraction over the unit segment.</summary>
         public bool RayCastClosest(Vector2 origin, Vector2 displacement, out int hitPayload, out float hitT) =>
             RayCastClosest(origin, displacement, 1f, out hitPayload, out hitT);
 
-        /// <summary>Finds the closest payload whose AABB is entered within <c>[0, maxT]</c>.</summary>
+        /// <summary>Finds the lowest raw ray entry fraction, which can be negative for inside starts.</summary>
         public bool RayCastClosest(Vector2 origin, Vector2 displacement, float maxT, out int hitPayload, out float hitT)
         {
-            hitPayload = -1;
-            hitT = 0f;
-            if (_entryCount == 0 || maxT < 0f)
-            {
-                return false;
-            }
-
-            OuterRayClosestBoxAdapter outer = new(this, origin, displacement, maxT);
-            if (_tlasMode == ChunkedTlasMode2D.MortonSimd && !_simdTlasDirty)
-            {
-                _simdTlas.VisitRayClosest(origin, displacement, maxT, ref outer);
-            }
-            else
-            {
-                _dynamicTlas.VisitRayClosest(origin, displacement, maxT, ref outer);
-            }
-
-            if (outer.HasHit)
-            {
-                hitPayload = outer.BestPayload;
-                hitT = outer.BestT;
-                return true;
-            }
-            return false;
+            ClosestBoxVisitor closest = new() { Payload = -1 };
+            VisitRayClosest(origin, displacement, maxT, ref closest);
+            hitPayload = closest.Payload;
+            hitT = closest.Entry;
+            return closest.Found;
         }
 
-        /// <summary>Returns true if any leaf AABB intersects the ray segment within <c>[0, maxT]</c>.</summary>
+        /// <summary>Tests whether the ray segment intersects any leaf.</summary>
         public bool RayCastAny(Vector2 origin, Vector2 displacement, float maxT = 1f)
         {
-            if (_entryCount == 0 || maxT < 0f)
-            {
-                return false;
-            }
-
-            AnyHitStopVisitor visitor = default;
-            VisitRayAll(origin, displacement, maxT, ref visitor);
-            return visitor.Hit;
+            AnyBoxVisitor any = default;
+            VisitRayAll(origin, displacement, maxT, ref any);
+            return any.Found;
         }
 
-        private bool VisitChunkPoint<TVisitor, TState>(int chunkIndex, Vector2 point, ref TVisitor visitor, ref TState state)
-            where TVisitor : struct, IBvhAabb2DLeafVisitor<TState>
-        {
-            Chunk chunk = _chunks[chunkIndex];
-            if (!chunk.AccelerationDirty)
-            {
-                InnerLeafForwarder<TVisitor, TState> forwarder = new(ref visitor, ref state);
-                if (chunk.TreeBvh != null && chunk.TreeBvh.LeafCount > 0)
-                {
-                    chunk.TreeBvh.VisitPoint(point, ref forwarder);
-                }
-                else if (chunk.FlatBucket != null && chunk.FlatBucket.Count > 0)
-                {
-                    chunk.FlatBucket.VisitPoint(point, ref forwarder);
-                }
-                return !forwarder.Stopped;
-            }
+        /// <summary>Visits ray candidates near first with a shrinking fraction limit.</summary>
+        public void VisitRayClosest<TVisitor>(Vector2 origin, Vector2 displacement, float maxT, ref TVisitor visitor)
+            where TVisitor : IBvhAabb2DRayClosestVisitor, allows ref struct =>
+            VisitRayClosest(origin, displacement, maxT, maxT, ref visitor);
 
-            for (int i = 0; i < chunk.Count; i++)
-            {
-                ref readonly Entry entry = ref _entries[chunk.EntrySlots[i]];
-                if (ContainsPoint(entry.Bounds, point) && !visitor.OnLeaf(entry.Payload, ref state))
-                {
-                    return false;
-                }
-            }
-            return true;
+        /// <summary>Continues a ray query with a previously established raw entry bound.</summary>
+        public void VisitRayClosest<TVisitor>(Vector2 origin, Vector2 displacement, float segmentMaxT,
+            float initialBestT, ref TVisitor visitor)
+            where TVisitor : IBvhAabb2DRayClosestVisitor, allows ref struct =>
+            VisitSweepAabbClosest(new(origin, origin), displacement, segmentMaxT, initialBestT, ref visitor);
+
+        /// <summary>Visits ray candidates until the visitor stops.</summary>
+        public void VisitRayAll<TVisitor>(Vector2 origin, Vector2 displacement, float maxT, ref TVisitor visitor)
+            where TVisitor : IBvhAabb2DLeafVisitor, allows ref struct =>
+            VisitSweepAabbAll(new(origin, origin), displacement, maxT, ref visitor);
+
+        /// <summary>Visits swept boxes near first and returns the tightened raw entry bound.</summary>
+        public float VisitSweepAabbClosest<TVisitor>(in BoundingBox2D startAabb, Vector2 displacement,
+            float maxT, ref TVisitor visitor)
+            where TVisitor : IBvhBoundVisitor, allows ref struct =>
+            VisitSweepAabbClosest(startAabb, displacement, maxT, maxT, ref visitor);
+
+        /// <summary>Continues a sweep with an existing bound, which may be negative for inside starts.</summary>
+        public float VisitSweepAabbClosest<TVisitor>(in BoundingBox2D startAabb, Vector2 displacement,
+            float segmentMaxT, float initialBestT, ref TVisitor visitor)
+            where TVisitor : IBvhBoundVisitor, allows ref struct
+        {
+            if (segmentMaxT < 0)
+                return initialBestT;
+
+            float best = MathF.Min(segmentMaxT, initialBestT);
+            SweepChunks<TVisitor> outer = new(this, startAabb, displacement, segmentMaxT, visitor);
+            best = UseSimd
+                ? _simdTlas.VisitSweepAabbClosest(startAabb, displacement, segmentMaxT, best, ref outer)
+                : _dynamicTlas.VisitSweepAabbClosest(startAabb, displacement, segmentMaxT, best, ref outer);
+            visitor = outer.Visitor;
+            return best;
         }
 
-        private bool VisitChunkOverlap<TVisitor, TState>(int chunkIndex, in BoundingBox2D query, ref TVisitor visitor, ref TState state)
-            where TVisitor : struct, IBvhAabb2DLeafVisitor<TState>
+        /// <summary>Visits every box touched during translation until the visitor stops.</summary>
+        public void VisitSweepAabbAll<TVisitor>(in BoundingBox2D startAabb, Vector2 displacement,
+            float maxT, ref TVisitor visitor)
+            where TVisitor : IBvhAabb2DLeafVisitor, allows ref struct
         {
-            Chunk chunk = _chunks[chunkIndex];
-            if (!chunk.AccelerationDirty)
-            {
-                InnerLeafForwarder<TVisitor, TState> forwarder = new(ref visitor, ref state);
-                if (chunk.TreeBvh != null && chunk.TreeBvh.LeafCount > 0)
-                {
-                    chunk.TreeBvh.VisitOverlapAabb(query, ref forwarder);
-                }
-                else if (chunk.FlatBucket != null && chunk.FlatBucket.Count > 0)
-                {
-                    chunk.FlatBucket.VisitOverlapAabb(query, ref forwarder);
-                }
-                return !forwarder.Stopped;
-            }
-
-            for (int i = 0; i < chunk.Count; i++)
-            {
-                ref readonly Entry entry = ref _entries[chunk.EntrySlots[i]];
-                if (Overlaps(entry.Bounds, query) && !visitor.OnLeaf(entry.Payload, ref state))
-                {
-                    return false;
-                }
-            }
-            return true;
+            AllBoxes2D<TVisitor> all = new(visitor);
+            VisitSweepAabbClosest(startAabb, displacement, maxT, ref all);
+            visitor = all.Visitor;
         }
 
-        private bool VisitChunkRayAll<TVisitor, TState>(int chunkIndex, Vector2 origin, Vector2 displacement, float maxT, ref TVisitor visitor, ref TState state)
-            where TVisitor : struct, IBvhAabb2DLeafVisitor<TState>
+        /// <summary>Visits candidates near a point and returns the tightened squared distance bound.</summary>
+        public float VisitNearestAabb<TVisitor>(Vector2 point, float maxDistanceSquared, ref TVisitor visitor)
+            where TVisitor : IBvhBoundVisitor, allows ref struct =>
+            VisitNearestAabb(new BoundingBox2D(point, point), maxDistanceSquared, ref visitor);
+
+        /// <summary>Prunes branches farther from the query box than the best squared distance.</summary>
+        public float VisitNearestAabb<TVisitor>(in BoundingBox2D query, float maxDistanceSquared, ref TVisitor visitor)
+            where TVisitor : IBvhBoundVisitor, allows ref struct
         {
-            Chunk chunk = _chunks[chunkIndex];
-            if (!chunk.AccelerationDirty)
-            {
-                InnerLeafForwarder<TVisitor, TState> forwarder = new(ref visitor, ref state);
-                if (chunk.TreeBvh != null && chunk.TreeBvh.LeafCount > 0)
-                {
-                    chunk.TreeBvh.VisitRayAll(origin, displacement, maxT, ref forwarder);
-                }
-                else if (chunk.FlatBucket != null && chunk.FlatBucket.Count > 0)
-                {
-                    chunk.FlatBucket.VisitRayAll(origin, displacement, maxT, ref forwarder);
-                }
-                return !forwarder.Stopped;
-            }
-
-            float invX = displacement.X != 0f ? 1f / displacement.X : float.MaxValue;
-            float invY = displacement.Y != 0f ? 1f / displacement.Y : float.MaxValue;
-            for (int i = 0; i < chunk.Count; i++)
-            {
-                ref readonly Entry entry = ref _entries[chunk.EntrySlots[i]];
-                if (TryRaySlab(entry.Bounds, origin.X, origin.Y, invX, invY, maxT, out _) && !visitor.OnLeaf(entry.Payload, ref state))
-                {
-                    return false;
-                }
-            }
-            return true;
-        }
-
-        private float VisitChunkRayClosest<TVisitor, TState>(int chunkIndex, Vector2 origin, Vector2 displacement, float segmentMaxT, float currentBestT, ref TVisitor visitor, ref TState state)
-            where TVisitor : struct, IBvhAabb2DRayClosestVisitor<TState>
-        {
-            Chunk chunk = _chunks[chunkIndex];
-            if (!chunk.AccelerationDirty)
-            {
-                InnerRayClosestForwarder<TVisitor, TState> tracker = new(ref visitor, ref state, currentBestT);
-                if (chunk.TreeBvh != null && chunk.TreeBvh.LeafCount > 0)
-                {
-                    chunk.TreeBvh.VisitRayClosest(origin, displacement, segmentMaxT, currentBestT, ref tracker);
-                }
-                else if (chunk.FlatBucket != null && chunk.FlatBucket.Count > 0)
-                {
-                    chunk.FlatBucket.VisitRayClosest(origin, displacement, segmentMaxT, currentBestT, ref tracker);
-                }
-                return tracker.BestT;
-            }
-
-            float bestT = currentBestT;
-            float invX = displacement.X != 0f ? 1f / displacement.X : float.MaxValue;
-            float invY = displacement.Y != 0f ? 1f / displacement.Y : float.MaxValue;
-            for (int i = 0; i < chunk.Count; i++)
-            {
-                ref readonly Entry entry = ref _entries[chunk.EntrySlots[i]];
-                if (TryRaySlab(entry.Bounds, origin.X, origin.Y, invX, invY, segmentMaxT, out float entryT) && entryT <= bestT)
-                {
-                    float nextBest = visitor.OnLeaf(entry.Payload, entryT, bestT, ref state);
-                    if (nextBest < bestT)
-                    {
-                        bestT = nextBest;
-                    }
-                }
-            }
-            return bestT;
+            NearestChunks<TVisitor> outer = new(this, query, visitor);
+            float best = UseSimd
+                ? _simdTlas.VisitNearestAabb(query, maxDistanceSquared, ref outer)
+                : _dynamicTlas.VisitNearestAabb(query, maxDistanceSquared, ref outer);
+            visitor = outer.Visitor;
+            return best;
         }
 
         private Chunk GetOrCreateChunk(int2 coord)
         {
-            if (_chunkTable.TryGet(coord, out Chunk? existing))
+            if (_chunkTable.TryGetValue(coord, out Chunk? existing))
             {
                 return existing;
             }
 
-            Chunk created = new()
-            {
-                Coord = coord,
-                DenseIndex = _chunks.Count,
-            };
+            Chunk created = _spareChunks.TryPop(out var spare) ? spare : new();
+            created.Coord = coord;
+            created.DenseIndex = _chunks.Count;
             _chunks.Add(created);
             _chunkTable.TryAdd(coord, created);
             return created;
@@ -1199,7 +947,7 @@ namespace Alco
 
         private void RemoveEmptyChunk(Chunk chunk)
         {
-            _chunkTable.TryRemove(chunk.Coord, out _);
+            _chunkTable.Remove(chunk.Coord);
 
             if (chunk.TlasNodeHandle != DynamicBvhAabb2D.NullNode)
             {
@@ -1207,10 +955,13 @@ namespace Alco
                 chunk.TlasNodeHandle = DynamicBvhAabb2D.NullNode;
             }
 
-            if (chunk.IsQueuedDirty)
+            if (chunk.DirtyIndex >= 0)
             {
-                chunk.IsQueuedDirty = false;
-                _liveDirtyChunkCount--;
+                var last = _dirtyChunks[^1];
+                _dirtyChunks[chunk.DirtyIndex] = last;
+                last.DirtyIndex = chunk.DirtyIndex;
+                _dirtyChunks.RemoveAt(_dirtyChunks.Count - 1);
+                chunk.DirtyIndex = -1;
             }
 
             int removeIdx = chunk.DenseIndex;
@@ -1332,11 +1083,10 @@ namespace Alco
         private void MarkChunkDirty(Chunk chunk)
         {
             chunk.AccelerationDirty = true;
-            if (!chunk.IsQueuedDirty)
+            if (chunk.DirtyIndex < 0)
             {
-                chunk.IsQueuedDirty = true;
+                chunk.DirtyIndex = _dirtyChunks.Count;
                 _dirtyChunks.Add(chunk);
-                _liveDirtyChunkCount++;
             }
         }
 
@@ -1407,43 +1157,9 @@ namespace Alco
             inner.Max.X >= outer.Max.X || inner.Max.Y >= outer.Max.Y;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static bool ContainsPoint(in BoundingBox2D box, Vector2 point) =>
-            box.Min.X <= point.X && point.X <= box.Max.X &&
-            box.Min.Y <= point.Y && point.Y <= box.Max.Y;
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static bool Overlaps(in BoundingBox2D a, in BoundingBox2D b) =>
             a.Min.X <= b.Max.X && b.Min.X <= a.Max.X &&
             a.Min.Y <= b.Max.Y && b.Min.Y <= a.Max.Y;
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static bool TryRaySlab(
-            in BoundingBox2D box,
-            float orgX,
-            float orgY,
-            float invX,
-            float invY,
-            float maxT,
-            out float rawTMin)
-        {
-            float tx1 = (box.Min.X - orgX) * invX;
-            float tx2 = (box.Max.X - orgX) * invX;
-            float tMin = tx1 < tx2 ? tx1 : tx2;
-            float tMax = tx1 > tx2 ? tx1 : tx2;
-
-            float ty1 = (box.Min.Y - orgY) * invY;
-            float ty2 = (box.Max.Y - orgY) * invY;
-            float tyMin = ty1 < ty2 ? ty1 : ty2;
-            float tyMax = ty1 > ty2 ? ty1 : ty2;
-
-            if (tyMin > tMin) tMin = tyMin;
-            if (tyMax < tMax) tMax = tyMax;
-
-            rawTMin = tMin;
-            float clampedMin = tMin > 0f ? tMin : 0f;
-            float clampedMax = tMax < maxT ? tMax : maxT;
-            return clampedMin <= clampedMax;
-        }
 
         /// <inheritdoc/>
         public void Dispose()

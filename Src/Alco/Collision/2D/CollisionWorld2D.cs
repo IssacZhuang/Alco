@@ -1,252 +1,262 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics.CodeAnalysis;
-using System.Numerics;
 using System.Runtime.InteropServices;
-using Alco;
 
 namespace Alco;
 
-/// <summary>
-/// 2D collision world supporting both collider casting and ray casting against a BVH of targets.
-/// </summary>
-public unsafe class CollisionWorld2D : AutoDisposable
+/// <summary>Indexes static and dynamic 2D shapes. Queries may run concurrently between mutations.</summary>
+public sealed partial class CollisionWorld2D : AutoDisposable
 {
-
-    private readonly NativeBvh2D _bvh;
-
-    /// <summary>
-    /// Gets the BVH that indexes the collision targets.
-    /// </summary>
-    public NativeBvh2D Bvh => _bvh;
-
-    /// <summary>
-    /// Gets or sets the tree construction algorithm used by <see cref="BuildTree"/>; when null, the world's Morton builder is used.
-    /// The world owns and disposes the assigned builder, which keeps per-build scratch state and must not be shared between concurrent worlds.
-    /// </summary>
-    public IBvhBuilder2D? Builder { get; set; }
-
-    //the index of the target in the list is the index of the collider in the list
-    private readonly List<object> _targets = new List<object>();
-
-
-    private MiniHeap<ColliderBox2D> _targetBoxes;
-    private MiniHeap<ColliderSphere2D> _targetSpheres;
-    private NativeArrayList<ColliderRef2D> _targetColliders;
-
-
-    /// <summary>
-    /// Initializes an empty collision world.
-    /// </summary>
-    public CollisionWorld2D()
+    private struct Slot
     {
-        _bvh = new NativeBvh2D();
+        public ColliderHandle2D Handle;
+        public ColliderShape2D Shape;
+        public CollisionFilter Filter;
+        public object? Target;
+        public int SubShapeIndex;
+        public bool Enabled;
+        public bool IsStatic;
+        public int Node;
+        public ChunkedEntryHandle2D StaticEntry;
+        public int DenseIndex;
+        public int NextFree;
     }
 
-    /// <summary>
-    /// Adds a box-shaped collision target that casts can hit but that does not hit other objects.
-    /// </summary>
-    /// <param name="target">The object registered as the hit target.</param>
-    /// <param name="shape">The box shape of the target.</param>
-    public void PushCollisionTarget(object target, in ShapeBox2D shape)
-    {
-        ColliderBox2D* collider = _targetBoxes.Alloc(new ColliderBox2D
-        {
-            Shape = shape
-        });
+    private Slot[] _slots = new Slot[64];
+    private int _used;
+    private int _free = -1;
+    private readonly List<int> _dynamicIds = new();
+    private readonly List<int> _staticIds = new();
+    private readonly DynamicBvhAabb2D _dynamic;
+    private BoundingBox2D[] _buildBounds = [];
+    private int[] _buildHandles = [];
+    private readonly ChunkedBvhAabb2D _static;
+    private readonly Action<int> _releaseOnUnload;
 
-        PushTargetCore(target, collider);
+    /// <summary>Creates a world with configurable chunk acceleration and dynamic padding.</summary>
+    public CollisionWorld2D(int chunkSize = ChunkUtility.DefaultChunkSize, int treeBuildThreshold = 16,
+        ChunkedTlasMode2D tlasMode = ChunkedTlasMode2D.MortonSimd, float dynamicFattenMargin = 0.1f)
+    {
+        _static = new(chunkSize, treeBuildThreshold, tlasMode);
+        _releaseOnUnload = Release;
+        _dynamic = new(fattenMargin: dynamicFattenMargin);
     }
 
-    /// <summary>
-    /// Adds a sphere-shaped collision target that casts can hit but that does not hit other objects.
-    /// </summary>
-    /// <param name="target">The object registered as the hit target.</param>
-    /// <param name="shape">The sphere shape of the target.</param>
-    public void PushCollisionTarget(object target, in ShapeSphere2D shape)
-    {
-        ColliderSphere2D* collider = _targetSpheres.Alloc(new ColliderSphere2D
-        {
-            Shape = shape
-        });
+    /// <summary>Number of nonempty owner chunks.</summary>
+    public int StaticChunkCount => _static.ChunkCount;
 
-        PushTargetCore(target, collider);
-    }
+    /// <summary>Number of chunks pending compilation.</summary>
+    public int DirtyStaticChunkCount => _static.DirtyChunkCount;
 
-    /// <summary>
-    /// Build the BVH tree for the targets using <see cref="Builder"/> (or the tree's default Morton builder).
-    /// </summary>
-    public void BuildTree()
+    /// <summary>Bytes held by native trees and build buffers.</summary>
+    public long NativeMemoryBytes => _static.NativeMemoryBytes;
+
+    /// <summary>Removes all static colliders owned by the chunk and returns the number removed.</summary>
+    public int UnloadStaticChunk(int2 chunkCoord) => _static.UnloadChunk(chunkCoord, _releaseOnUnload);
+
+    /// <summary>Compiles dirty chunks and refreshes the top-level tree.</summary>
+    public void CommitStaticChanges(JobScheduler? scheduler = null) => _static.CommitDirty(scheduler);
+
+    /// <summary>Frees compiled static buffers without invalidating colliders. Queries use dirty chunks until the next commit.</summary>
+    public void ReleaseStaticAcceleration() => _static.ReleaseAcceleration();
+
+    /// <summary>Number of registered colliders, including disabled ones.</summary>
+    public int Count => StaticCount + DynamicCount;
+
+    /// <summary>Number of static registrations.</summary>
+    public int StaticCount => _staticIds.Count;
+
+    /// <summary>Number of dynamic registrations.</summary>
+    public int DynamicCount => _dynamicIds.Count;
+
+    /// <summary>Registers a collider and makes it immediately queryable.</summary>
+    public ColliderHandle2D Add(in ColliderDesc2D desc)
     {
-        if (Builder is { } builder)
+        ObjectDisposedException.ThrowIf(IsDisposed, this);
+        if (desc.Shape.Type == ShapeType2D.None)
+            throw new ArgumentException("A collider requires a shape.", nameof(desc));
+
+        if (_free < 0 && _used == _slots.Length)
+            Array.Resize(ref _slots, _used * 2);
+        int index = _free >= 0 ? _free : _used++;
+        ref var slot = ref _slots[index];
+        if (_free >= 0)
+            _free = slot.NextFree;
+        bool isStatic = desc.Motion == CollisionMotionType.Static;
+        var ids = isStatic ? _staticIds : _dynamicIds;
+        slot = new()
         {
-            _bvh.BuildTree(_targetColliders.AsSpan(), builder);
-        }
+            Handle = new(index, Math.Max(1, slot.Handle.Generation)),
+            Shape = desc.Shape,
+            Filter = desc.Filter,
+            Target = desc.Target,
+            SubShapeIndex = desc.SubShapeIndex,
+            Enabled = desc.Enabled,
+            IsStatic = isStatic,
+            DenseIndex = ids.Count
+        };
+        ids.Add(index);
+        var bounds = slot.Shape.GetBoundingBox();
+        if (isStatic)
+            slot.StaticEntry = _static.Add(bounds, index, desc.StaticChunk);
         else
-        {
-            _bvh.BuildTree(_targetColliders.AsSpan());
-        }
+            slot.Node = _dynamic.Insert(bounds, index);
+        return slot.Handle;
     }
 
-    /// <summary>
-    /// Casts a ray against the world and collects hits using the provided collector.
-    /// </summary>
-    /// <typeparam name="TCollector">The type of the collector.</typeparam>
-    /// <param name="collector">The collector to gather hit results.</param>
-    /// <param name="ray">The ray to cast.</param>
-    public void CastRay<TCollector>(ref TCollector collector, in Ray2D ray) where TCollector : IRayCastCollector2D
-    {
-        RayObjectCollectorAdapter<TCollector> adapter = new RayObjectCollectorAdapter<TCollector>(_targets, collector);
-        _bvh.CastRay(ray, ref adapter);
-        collector = adapter.UserCollector;
-    }
+    /// <summary>Checks that the handle still identifies the same registration.</summary>
+    public bool IsAlive(ColliderHandle2D handle) =>
+        handle.IsValid && (uint)handle.Index < (uint)_used && _slots[handle.Index].Handle == handle;
 
-    /// <summary>
-    /// Casts a sphere collider against the world and collects hits using the provided collector.
-    /// </summary>
-    /// <typeparam name="TCollector">The type of the collector.</typeparam>
-    /// <param name="collector">The collector to gather hit results.</param>
-    /// <param name="shape">The sphere shape to cast.</param>
-    public void CastSphere<TCollector>(ref TCollector collector, in ShapeSphere2D shape) where TCollector : ICollisionCastCollector
+    /// <summary>Replaces the geometry and immediately updates its index.</summary>
+    public bool UpdateShape(ColliderHandle2D handle, in ColliderShape2D shape)
     {
-        ObjectCollectorAdapter<TCollector> adapter = new ObjectCollectorAdapter<TCollector>(_targets, collector);
-        _bvh.CastSphere(shape, ref adapter);
-        collector = adapter.UserCollector;
-    }
-
-    /// <summary>
-    /// Casts a box collider against the world and collects hits using the provided collector.
-    /// </summary>
-    /// <typeparam name="TCollector">The type of the collector.</typeparam>
-    /// <param name="collector">The collector to gather hit results.</param>
-    /// <param name="shape">The box shape to cast.</param>
-    public void CastBox<TCollector>(ref TCollector collector, in ShapeBox2D shape) where TCollector : ICollisionCastCollector
-    {
-        ObjectCollectorAdapter<TCollector> adapter = new ObjectCollectorAdapter<TCollector>(_targets, collector);
-        _bvh.CastBox(shape, ref adapter);
-        collector = adapter.UserCollector;
-    }
-
-    /// <summary>
-    /// Casts a point against the world and collects hits using the provided collector.
-    /// </summary>
-    /// <typeparam name="TCollector">The type of the collector.</typeparam>
-    /// <param name="collector">The collector to gather hit results.</param>
-    /// <param name="point">The point to cast.</param>
-    public void CastPoint<TCollector>(ref TCollector collector, Vector2 point) where TCollector : ICollisionCastCollector
-    {
-        ObjectCollectorAdapter<TCollector> adapter = new ObjectCollectorAdapter<TCollector>(_targets, collector);
-        _bvh.CastPoint(point, ref adapter);
-        collector = adapter.UserCollector;
-    }
-
-    /// <summary>
-    /// Casts a ray against targets and returns the closest hit.
-    /// </summary>
-    public bool TryCastRayClosestHit<TTarget>(in Ray2D ray, [NotNullWhen(true)] out TTarget? hitTarget, out RaycastHit2D hit) where TTarget : class
-    {
-        hitTarget = null;
-        hit = default;
-
-        RayCastResult2D result = _bvh.CastRayClosestHit(ray);
-        if (!result.Hit)
-        {
+        if (!IsAlive(handle) || shape.Type == ShapeType2D.None)
             return false;
-        }
 
-        object obj = _targets[result.Collider.UserData];
-        if (obj is TTarget t)
+        ref var slot = ref _slots[handle.Index];
+        slot.Shape = shape;
+        var bounds = shape.GetBoundingBox();
+        if (slot.IsStatic)
+            _static.UpdateBounds(slot.StaticEntry, bounds);
+        else
+            _dynamic.UpdateBounds(slot.Node, bounds);
+        return true;
+    }
+
+    /// <summary>Changes the filter of a live collider.</summary>
+    public bool UpdateFilter(ColliderHandle2D handle, in CollisionFilter filter)
+    {
+        if (!IsAlive(handle))
+            return false;
+        _slots[handle.Index].Filter = filter;
+        return true;
+    }
+
+    /// <summary>Changes query participation without invalidating the handle.</summary>
+    public bool SetEnabled(ColliderHandle2D handle, bool enabled)
+    {
+        if (!IsAlive(handle))
+            return false;
+        _slots[handle.Index].Enabled = enabled;
+        return true;
+    }
+
+    /// <summary>Checks whether a live registration participates in queries.</summary>
+    public bool IsEnabled(ColliderHandle2D handle) => IsAlive(handle) && _slots[handle.Index].Enabled;
+
+    /// <summary>Reads the shape of a live registration.</summary>
+    public bool TryGetShape(ColliderHandle2D handle, out ColliderShape2D shape)
+    {
+        bool alive = IsAlive(handle);
+        shape = alive ? _slots[handle.Index].Shape : default;
+        return alive;
+    }
+
+    /// <summary>Reads the filter of a live registration.</summary>
+    public bool TryGetFilter(ColliderHandle2D handle, out CollisionFilter filter)
+    {
+        bool alive = IsAlive(handle);
+        filter = alive ? _slots[handle.Index].Filter : default;
+        return alive;
+    }
+
+    /// <summary>Reads the target of a live registration.</summary>
+    public bool TryGetTarget(ColliderHandle2D handle, out object? target)
+    {
+        bool alive = IsAlive(handle);
+        target = alive ? _slots[handle.Index].Target : default;
+        return alive;
+    }
+
+    /// <summary>Removes a live registration. Stale handles have no effect.</summary>
+    public bool Remove(ColliderHandle2D handle)
+    {
+        if (!IsAlive(handle))
+            return false;
+
+        ref readonly var slot = ref _slots[handle.Index];
+        if (slot.IsStatic)
+            _static.Remove(slot.StaticEntry);
+        else
+            _dynamic.Remove(slot.Node);
+        Release(handle.Index);
+        return true;
+    }
+
+    private void Release(int index)
+    {
+        ref var slot = ref _slots[index];
+        var ids = slot.IsStatic ? _staticIds : _dynamicIds;
+        int moved = ids[^1];
+        ids[slot.DenseIndex] = moved;
+        _slots[moved].DenseIndex = slot.DenseIndex;
+        ids.RemoveAt(ids.Count - 1);
+        int generation = slot.Handle.Generation;
+        slot = new()
         {
-            hitTarget = t;
-            hit = result.HitInfo;
-            return true;
-        }
-
-        return false;
+            Handle = new(-1, generation == int.MaxValue ? 1 : generation + 1),
+            NextFree = _free
+        };
+        _free = index;
     }
 
-    /// <summary>
-    /// Removes all collision targets and their colliders.
-    /// </summary>
-    public void ClearTargets()
+    /// <summary>Rebuilds the dynamic tier in Morton order without changing world handles.</summary>
+    public void RebuildDynamicBulk()
     {
-        _targets.Clear();
-        _targetBoxes.Reset();
-        _targetSpheres.Reset();
-        _targetColliders.Clear();
+        ObjectDisposedException.ThrowIf(IsDisposed, this);
+        if (_buildHandles.Length < DynamicCount)
+            _buildHandles = new int[Math.Max(DynamicCount, _buildHandles.Length * 2)];
+        _dynamic.BulkBuild(GatherBounds(_dynamicIds), CollectionsMarshal.AsSpan(_dynamicIds), _buildHandles);
+        for (int i = 0; i < DynamicCount; i++)
+            _slots[_dynamicIds[i]].Node = _buildHandles[i];
     }
 
-    /// <summary>
-    /// Removes all collision targets and resets the world.
-    /// </summary>
-    public void ClearAll()
+    private ReadOnlySpan<BoundingBox2D> GatherBounds(List<int> ids)
     {
-        ClearTargets();
+        if (_buildBounds.Length < ids.Count)
+            _buildBounds = new BoundingBox2D[Math.Max(ids.Count, _buildBounds.Length * 2)];
+        for (int i = 0; i < ids.Count; i++)
+            _buildBounds[i] = _slots[ids[i]].Shape.GetBoundingBox();
+        return _buildBounds.AsSpan(0, ids.Count);
     }
 
-    private void PushTargetCore<T>(object target, T* collider) where T : unmanaged, ICollider2D
+    /// <summary>Invalidates all dynamic handles and retains capacity for reuse.</summary>
+    public void ClearDynamic()
     {
-        _targets.Add(target);
-        int targetIndex = _targets.Count - 1;
-        ColliderRef2D colliderRef = ColliderRef2D.Create(collider);
-        colliderRef.UserData = targetIndex;
-        _targetColliders.Add(colliderRef);
+        _dynamic.Clear();
+        while (_dynamicIds.Count > 0)
+            Release(_dynamicIds[^1]);
     }
 
+    /// <summary>Invalidates all static handles and releases compiled buffers.</summary>
+    public void ClearStatic()
+    {
+        _static.Clear();
+        while (_staticIds.Count > 0)
+            Release(_staticIds[^1]);
+    }
+
+    /// <summary>Invalidates all handles in both tiers.</summary>
+    public void Clear()
+    {
+        ClearDynamic();
+        ClearStatic();
+    }
+
+    /// <inheritdoc/>
     protected override void Dispose(bool disposing)
     {
-        _bvh.Dispose();
+        _static?.Dispose();
+        if (!disposing)
+            return;
 
-        _targetBoxes.Dispose();
-        _targetSpheres.Dispose();
-        _targetColliders.Dispose();
-
-        _targets.Clear();
-
-        (Builder as IDisposable)?.Dispose();
-        Builder = null;
-    }
-
-    // --- Internal Adapters ---
-
-    private struct ObjectCollectorAdapter<TUserCollector> : IBvhCollisionCastCollector2D
-        where TUserCollector : ICollisionCastCollector
-    {
-        private readonly List<object> _targets;
-        public TUserCollector UserCollector;
-
-        public ObjectCollectorAdapter(List<object> targets, TUserCollector userCollector)
-        {
-            _targets = targets;
-            UserCollector = userCollector;
-        }
-
-        public bool OnHit(ColliderCastResult2D result)
-        {
-            int id = result.Collider.UserData;
-            object target = _targets[id];
-            return UserCollector.OnHit(target);
-        }
-    }
-
-
-    private struct RayObjectCollectorAdapter<TUserCollector> : IBvhRayCastCollector2D
-        where TUserCollector : IRayCastCollector2D
-    {
-        private readonly List<object> _targets;
-        public TUserCollector UserCollector;
-
-        public RayObjectCollectorAdapter(List<object> targets, TUserCollector userCollector)
-        {
-            _targets = targets;
-            UserCollector = userCollector;
-        }
-
-        public bool OnHit(RayCastResult2D result)
-        {
-            int id = result.Collider.UserData;
-            object target = _targets[id];
-            return UserCollector.OnHit(target, result.HitInfo);
-        }
+        _dynamic.Clear();
+        _slots = [];
+        _used = 0;
+        _dynamicIds.Clear();
+        _staticIds.Clear();
+        _buildBounds = [];
+        _buildHandles = [];
     }
 }

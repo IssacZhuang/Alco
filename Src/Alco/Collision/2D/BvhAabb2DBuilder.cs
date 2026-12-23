@@ -28,17 +28,8 @@ namespace Alco
         bool OnLeaf(int payload, ref TState state);
     }
 
-    /// <summary>
-    /// Zero-allocation visitor callback for closest-hit ray queries on 2D bounding volume hierarchies.
-    /// </summary>
-    public interface IBvhAabb2DRayClosestVisitor
-    {
-        /// <summary>
-        /// Visits a candidate leaf payload whose AABB entry fraction did not exceed <paramref name="currentBestT"/>.
-        /// Returns the updated maximum hit fraction (any value strictly smaller than <paramref name="currentBestT"/> tightens the ray bound).
-        /// </summary>
-        float OnLeaf(int payload, float entryT, float currentBestT);
-    }
+    /// <summary>Receives raw entry fractions and tightens the ray or sweep bound.</summary>
+    public interface IBvhAabb2DRayClosestVisitor : IBvhBoundVisitor;
 
     /// <summary>
     /// Stateful zero-allocation visitor callback for closest-hit ray queries passing caller state by reference.

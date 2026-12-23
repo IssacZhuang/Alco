@@ -59,7 +59,7 @@ namespace Alco
                 return BoxBoxAxisAligned(box1, box2);
             }
 
-            return IntersectAABBWorldToLocal(box1, box2) && IntersectAABBWorldToLocal(box2, box1);
+            return Collision3D.TestOverlap(box1, box2);
         }
 
         /// <summary>
@@ -94,7 +94,7 @@ namespace Alco
             Quaternion invRot = math.inverse(world.Rotation);
 
             toLocal.Center = math.rotate(toLocal.Center - world.Center, invRot);
-            toLocal.Rotation = math.mul(toLocal.Rotation, invRot);
+            toLocal.Rotation = math.mul(invRot, toLocal.Rotation);
             
             BoundingBox3D localBox = toLocal.GetBoundingBox();
             return worldBox.Intersects(localBox);

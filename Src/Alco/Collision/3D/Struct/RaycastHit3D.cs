@@ -1,8 +1,4 @@
-using System;
 using System.Numerics;
-using System.Collections.Generic;
-
-
 
 namespace Alco
 {
@@ -11,11 +7,17 @@ namespace Alco
     /// </summary>
     public struct RaycastHit3D
     {
+        /// <summary>World-space hit position.</summary>
         public Vector3 Point;
+        /// <summary>Outward unit normal.</summary>
         public Vector3 Normal;
+        /// <summary>Parameter along the displacement.</summary>
         public float Fraction;
+        /// <summary>Whether the ray began strictly inside the target.</summary>
+        public bool StartedInside;
 
-        public override string ToString()
+        /// <summary>Formats the hit for diagnostics.</summary>
+        public override readonly string ToString()
         {
             return $"point: {Point}, normal: {Normal}";
         }

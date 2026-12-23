@@ -272,146 +272,157 @@ namespace Alco
             }
         }
 
-        /// <summary>Finds the closest leaf payload hit by the ray segment within <c>[0, 1]</c>.</summary>
+        /// <summary>Finds the lowest raw ray entry fraction over the unit segment.</summary>
         public bool RayCastClosest(Vector2 origin, Vector2 displacement, out int hitPayload, out float hitT) =>
             RayCastClosest(origin, displacement, 1f, out hitPayload, out hitT);
 
-        /// <summary>Finds the closest leaf payload hit by the ray segment within <c>[0, maxT]</c>.</summary>
+        /// <summary>Finds the lowest raw ray entry fraction, which can be negative for inside starts.</summary>
         public bool RayCastClosest(Vector2 origin, Vector2 displacement, float maxT, out int hitPayload, out float hitT)
         {
-            hitPayload = -1;
-            hitT = 0f;
-            if (_root == NullNode || maxT < 0f)
-            {
-                return false;
-            }
-
-            int stackCap = GetSafeStackCapacity();
-            if (stackCap <= StackAllocThreshold)
-            {
-                int* stackNodes = stackalloc int[stackCap];
-                float* stackDists = stackalloc float[stackCap];
-                return RayCastClosestCore(origin, displacement, maxT, stackNodes, stackDists, out hitPayload, out hitT);
-            }
-
-            int[] rentedNodes = ArrayPool<int>.Shared.Rent(stackCap);
-            float[] rentedDists = ArrayPool<float>.Shared.Rent(stackCap);
-            try
-            {
-                fixed (int* stackNodes = rentedNodes)
-                fixed (float* stackDists = rentedDists)
-                {
-                    return RayCastClosestCore(origin, displacement, maxT, stackNodes, stackDists, out hitPayload, out hitT);
-                }
-            }
-            finally
-            {
-                ArrayPool<int>.Shared.Return(rentedNodes);
-                ArrayPool<float>.Shared.Return(rentedDists);
-            }
+            ClosestBoxVisitor closest = new() { Payload = -1 };
+            VisitRayClosest(origin, displacement, maxT, ref closest);
+            hitPayload = closest.Payload;
+            hitT = closest.Entry;
+            return closest.Found;
         }
 
-        /// <summary>Traverses candidate leaf payloads front-to-back within <c>[0, maxT]</c>, letting <paramref name="visitor"/> tighten <c>bestT</c>.</summary>
+        /// <summary>Tests whether the ray segment intersects any leaf.</summary>
+        public bool RayCastAny(Vector2 origin, Vector2 displacement, float maxT = 1f)
+        {
+            AnyBoxVisitor any = default;
+            VisitRayAll(origin, displacement, maxT, ref any);
+            return any.Found;
+        }
+
+        /// <summary>Visits ray candidates near first with a shrinking fraction limit.</summary>
         public void VisitRayClosest<TVisitor>(Vector2 origin, Vector2 displacement, float maxT, ref TVisitor visitor)
             where TVisitor : IBvhAabb2DRayClosestVisitor, allows ref struct =>
             VisitRayClosest(origin, displacement, maxT, maxT, ref visitor);
 
-        /// <summary>
-        /// Traverses candidate leaf payloads front-to-back within <c>[0, segmentMaxT]</c> with an initial pruning bound
-        /// <paramref name="initialBestT"/>.
-        /// </summary>
-        public void VisitRayClosest<TVisitor>(Vector2 origin, Vector2 displacement, float segmentMaxT, float initialBestT, ref TVisitor visitor)
-            where TVisitor : IBvhAabb2DRayClosestVisitor, allows ref struct
-        {
-            if (_root == NullNode || segmentMaxT < 0f)
-            {
-                return;
-            }
+        /// <summary>Continues a ray query with a previously established raw entry bound.</summary>
+        public void VisitRayClosest<TVisitor>(Vector2 origin, Vector2 displacement, float segmentMaxT,
+            float initialBestT, ref TVisitor visitor)
+            where TVisitor : IBvhAabb2DRayClosestVisitor, allows ref struct =>
+            VisitSweepAabbClosest(new(origin, origin), displacement, segmentMaxT, initialBestT, ref visitor);
 
-            int stackCap = GetSafeStackCapacity();
-            if (stackCap <= StackAllocThreshold)
-            {
-                int* stackNodes = stackalloc int[stackCap];
-                float* stackDists = stackalloc float[stackCap];
-                VisitRayClosestCore(origin, displacement, segmentMaxT, initialBestT, stackNodes, stackDists, ref visitor);
-                return;
-            }
-
-            int[] rentedNodes = ArrayPool<int>.Shared.Rent(stackCap);
-            float[] rentedDists = ArrayPool<float>.Shared.Rent(stackCap);
-            try
-            {
-                fixed (int* stackNodes = rentedNodes)
-                fixed (float* stackDists = rentedDists)
-                {
-                    VisitRayClosestCore(origin, displacement, segmentMaxT, initialBestT, stackNodes, stackDists, ref visitor);
-                }
-            }
-            finally
-            {
-                ArrayPool<int>.Shared.Return(rentedNodes);
-                ArrayPool<float>.Shared.Return(rentedDists);
-            }
-        }
-
-        /// <summary>Returns true if any leaf AABB intersects the ray segment within <c>[0, maxT]</c>.</summary>
-        public bool RayCastAny(Vector2 origin, Vector2 displacement, float maxT = 1f)
-        {
-            if (_root == NullNode || maxT < 0f)
-            {
-                return false;
-            }
-
-            int stackCap = GetSafeStackCapacity();
-            if (stackCap <= StackAllocThreshold)
-            {
-                int* stack = stackalloc int[stackCap];
-                return RayCastAnyCore(origin, displacement, maxT, stack);
-            }
-
-            int[] rented = ArrayPool<int>.Shared.Rent(stackCap);
-            try
-            {
-                fixed (int* stack = rented)
-                {
-                    return RayCastAnyCore(origin, displacement, maxT, stack);
-                }
-            }
-            finally
-            {
-                ArrayPool<int>.Shared.Return(rented);
-            }
-        }
-
-        /// <summary>Visits all leaf payloads intersecting the ray segment within <c>[0, maxT]</c> until <paramref name="visitor"/> returns false.</summary>
+        /// <summary>Visits ray candidates until the visitor stops.</summary>
         public void VisitRayAll<TVisitor>(Vector2 origin, Vector2 displacement, float maxT, ref TVisitor visitor)
+            where TVisitor : IBvhAabb2DLeafVisitor, allows ref struct =>
+            VisitSweepAabbAll(new(origin, origin), displacement, maxT, ref visitor);
+
+        /// <summary>Visits swept boxes near first and returns the tightened raw entry bound.</summary>
+        public float VisitSweepAabbClosest<TVisitor>(in BoundingBox2D startAabb, Vector2 displacement,
+            float maxT, ref TVisitor visitor)
+            where TVisitor : IBvhBoundVisitor, allows ref struct =>
+            VisitSweepAabbClosest(startAabb, displacement, maxT, maxT, ref visitor);
+
+        /// <summary>Continues a sweep with an existing bound, which may be negative for inside starts.</summary>
+        public float VisitSweepAabbClosest<TVisitor>(in BoundingBox2D startAabb, Vector2 displacement,
+            float segmentMaxT, float initialBestT, ref TVisitor visitor)
+            where TVisitor : IBvhBoundVisitor, allows ref struct
+        {
+            if (segmentMaxT < 0)
+                return initialBestT;
+
+            float best = MathF.Min(segmentMaxT, initialBestT);
+            return VisitOrdered(new(startAabb, displacement), best, ref visitor);
+        }
+
+        /// <summary>Visits every box touched during translation until the visitor stops.</summary>
+        public void VisitSweepAabbAll<TVisitor>(in BoundingBox2D startAabb, Vector2 displacement,
+            float maxT, ref TVisitor visitor)
             where TVisitor : IBvhAabb2DLeafVisitor, allows ref struct
         {
-            if (_root == NullNode || maxT < 0f)
-            {
-                return;
-            }
+            AllBoxes2D<TVisitor> all = new(visitor);
+            VisitSweepAabbClosest(startAabb, displacement, maxT, ref all);
+            visitor = all.Visitor;
+        }
 
-            int stackCap = GetSafeStackCapacity();
-            if (stackCap <= StackAllocThreshold)
-            {
-                int* stack = stackalloc int[stackCap];
-                VisitRayAllCore(origin, displacement, maxT, stack, ref visitor);
-                return;
-            }
+        /// <summary>Visits candidates near a point and returns the tightened squared distance bound.</summary>
+        public float VisitNearestAabb<TVisitor>(Vector2 point, float maxDistanceSquared, ref TVisitor visitor)
+            where TVisitor : IBvhBoundVisitor, allows ref struct =>
+            VisitNearestAabb(new BoundingBox2D(point, point), maxDistanceSquared, ref visitor);
 
-            int[] rented = ArrayPool<int>.Shared.Rent(stackCap);
-            try
+        /// <summary>Prunes branches farther from the query box than the best squared distance.</summary>
+        public float VisitNearestAabb<TVisitor>(in BoundingBox2D query, float maxDistanceSquared, ref TVisitor visitor)
+            where TVisitor : IBvhBoundVisitor, allows ref struct =>
+            VisitOrdered(new(query), maxDistanceSquared, ref visitor);
+
+        private float VisitOrdered<TVisitor>(in BvhQuery2D query, float best, ref TVisitor visitor)
+            where TVisitor : IBvhBoundVisitor, allows ref struct
+        {
+            if (_root == NullNode || !query.TryMeasure(_nodes[_root].Bounds, best, out float root))
+                return best;
+
+            Span<BvhCandidate> stack = stackalloc BvhCandidate[GetSafeStackCapacity()];
+            int count = 1;
+            stack[0] = new(_root, root);
+            while (count > 0 && best != float.NegativeInfinity)
             {
-                fixed (int* stack = rented)
+                var item = stack[--count];
+                if (item.Bound > best)
+                    continue;
+
+                ref readonly var node = ref _nodes[item.Index];
+                if (node.Left == NullNode)
                 {
-                    VisitRayAllCore(origin, displacement, maxT, stack, ref visitor);
+                    best = MathF.Min(best, visitor.OnLeaf(node.Payload, item.Bound, best));
+                    continue;
                 }
+
+                bool left = query.TryMeasure(_nodes[node.Left].Bounds, best, out float a);
+                bool right = query.TryMeasure(_nodes[node.Right].Bounds, best, out float b);
+                if (left && right && a < b)
+                {
+                    stack[count++] = new(node.Right, b);
+                    stack[count++] = new(node.Left, a);
+                    continue;
+                }
+                if (left)
+                    stack[count++] = new(node.Left, a);
+                if (right)
+                    stack[count++] = new(node.Right, b);
             }
-            finally
-            {
-                ArrayPool<int>.Shared.Return(rented);
-            }
+            return best;
+        }
+
+        /// <summary>Visits each unordered pair of intersecting stored boxes once. Returns false on early stop.</summary>
+        public bool VisitSelfOverlapPairs<TVisitor>(ref TVisitor visitor)
+            where TVisitor : IBvhPairVisitor, allows ref struct =>
+            _root == NullNode || VisitSelf(_root, ref visitor);
+
+        /// <summary>Visits overlapping payloads from this tree and another tree, in that order.</summary>
+        public bool VisitOverlapPairs<TVisitor>(DynamicBvhAabb2D other, ref TVisitor visitor)
+            where TVisitor : IBvhPairVisitor, allows ref struct
+        {
+            if (ReferenceEquals(this, other))
+                return VisitSelfOverlapPairs(ref visitor);
+            return _root == NullNode || other._root == NullNode ||
+                VisitCross(_root, other, other._root, ref visitor);
+        }
+
+        // A pair is emitted only at the lowest common ancestor of its two leaves.
+        private bool VisitSelf<TVisitor>(int index, ref TVisitor visitor)
+            where TVisitor : IBvhPairVisitor, allows ref struct
+        {
+            ref readonly var node = ref _nodes[index];
+            return node.Left == NullNode ||
+                (VisitSelf(node.Left, ref visitor) && VisitSelf(node.Right, ref visitor) &&
+                 VisitCross(node.Left, this, node.Right, ref visitor));
+        }
+
+        private bool VisitCross<TVisitor>(int a, DynamicBvhAabb2D other, int b, ref TVisitor visitor)
+            where TVisitor : IBvhPairVisitor, allows ref struct
+        {
+            ref readonly var x = ref _nodes[a];
+            ref readonly var y = ref other._nodes[b];
+            if (!Overlaps(x.Bounds, y.Bounds))
+                return true;
+            if (x.Height == 0 && y.Height == 0)
+                return visitor.OnPair(x.Payload, y.Payload);
+            if (x.Height >= y.Height)
+                return VisitCross(x.Left, other, b, ref visitor) && VisitCross(x.Right, other, b, ref visitor);
+            return VisitCross(a, other, y.Left, ref visitor) && VisitCross(a, other, y.Right, ref visitor);
         }
 
         private void BulkBuildCore(
@@ -615,251 +626,6 @@ namespace Alco
                 {
                     stack[sp++] = node.Right;
                     stack[sp++] = node.Left;
-                }
-            }
-        }
-
-        private unsafe void VisitRayAllCore<TVisitor>(Vector2 origin, Vector2 displacement, float maxT, int* stack, ref TVisitor visitor)
-            where TVisitor : IBvhAabb2DLeafVisitor, allows ref struct
-        {
-            float invX = displacement.X != 0f ? 1f / displacement.X : float.MaxValue;
-            float invY = displacement.Y != 0f ? 1f / displacement.Y : float.MaxValue;
-
-            int sp = 0;
-            stack[sp++] = _root;
-            while (sp > 0)
-            {
-                int idx = stack[--sp];
-                ref readonly Node node = ref _nodes[idx];
-                if (!TryRaySlab(node.Bounds, origin.X, origin.Y, invX, invY, maxT, out _))
-                {
-                    continue;
-                }
-
-                if (node.Left == NullNode)
-                {
-                    if (!visitor.OnLeaf(node.Payload))
-                    {
-                        return;
-                    }
-                }
-                else
-                {
-                    stack[sp++] = node.Right;
-                    stack[sp++] = node.Left;
-                }
-            }
-        }
-
-        private unsafe bool RayCastAnyCore(Vector2 origin, Vector2 displacement, float maxT, int* stack)
-        {
-            float invX = displacement.X != 0f ? 1f / displacement.X : float.MaxValue;
-            float invY = displacement.Y != 0f ? 1f / displacement.Y : float.MaxValue;
-
-            int sp = 0;
-            stack[sp++] = _root;
-            while (sp > 0)
-            {
-                int idx = stack[--sp];
-                ref readonly Node node = ref _nodes[idx];
-                if (!TryRaySlab(node.Bounds, origin.X, origin.Y, invX, invY, maxT, out _))
-                {
-                    continue;
-                }
-
-                if (node.Left == NullNode)
-                {
-                    return true;
-                }
-
-                stack[sp++] = node.Right;
-                stack[sp++] = node.Left;
-            }
-            return false;
-        }
-
-        private unsafe bool RayCastClosestCore(
-            Vector2 origin,
-            Vector2 displacement,
-            float maxT,
-            int* stackNodes,
-            float* stackDists,
-            out int hitPayload,
-            out float hitT)
-        {
-            hitPayload = -1;
-            hitT = 0f;
-
-            float invX = displacement.X != 0f ? 1f / displacement.X : float.MaxValue;
-            float invY = displacement.Y != 0f ? 1f / displacement.Y : float.MaxValue;
-
-            if (!TryRaySlab(_nodes[_root].Bounds, origin.X, origin.Y, invX, invY, maxT, out float rootDist))
-            {
-                return false;
-            }
-
-            bool hasHit = false;
-            float bestT = maxT;
-            int bestPayload = -1;
-
-            int sp = 0;
-            stackNodes[sp] = _root;
-            stackDists[sp] = rootDist;
-            sp++;
-
-            while (sp > 0)
-            {
-                sp--;
-                float curDist = stackDists[sp];
-                if (curDist > bestT)
-                {
-                    continue;
-                }
-
-                int idx = stackNodes[sp];
-                ref readonly Node node = ref _nodes[idx];
-                if (node.Left == NullNode)
-                {
-                    if (curDist < bestT || (!hasHit && curDist <= maxT))
-                    {
-                        hasHit = true;
-                        bestT = curDist;
-                        bestPayload = node.Payload;
-                    }
-                    continue;
-                }
-
-                int leftIdx = node.Left;
-                int rightIdx = node.Right;
-                bool hitLeft = TryRaySlab(_nodes[leftIdx].Bounds, origin.X, origin.Y, invX, invY, maxT, out float tLeft) && tLeft <= bestT;
-                bool hitRight = TryRaySlab(_nodes[rightIdx].Bounds, origin.X, origin.Y, invX, invY, maxT, out float tRight) && tRight <= bestT;
-
-                if (hitLeft && hitRight)
-                {
-                    if (tLeft <= tRight)
-                    {
-                        stackNodes[sp] = rightIdx;
-                        stackDists[sp] = tRight;
-                        sp++;
-                        stackNodes[sp] = leftIdx;
-                        stackDists[sp] = tLeft;
-                        sp++;
-                    }
-                    else
-                    {
-                        stackNodes[sp] = leftIdx;
-                        stackDists[sp] = tLeft;
-                        sp++;
-                        stackNodes[sp] = rightIdx;
-                        stackDists[sp] = tRight;
-                        sp++;
-                    }
-                }
-                else if (hitLeft)
-                {
-                    stackNodes[sp] = leftIdx;
-                    stackDists[sp] = tLeft;
-                    sp++;
-                }
-                else if (hitRight)
-                {
-                    stackNodes[sp] = rightIdx;
-                    stackDists[sp] = tRight;
-                    sp++;
-                }
-            }
-
-            if (hasHit)
-            {
-                hitPayload = bestPayload;
-                hitT = bestT;
-                return true;
-            }
-            return false;
-        }
-
-        private unsafe void VisitRayClosestCore<TVisitor>(
-            Vector2 origin,
-            Vector2 displacement,
-            float segmentMaxT,
-            float initialBestT,
-            int* stackNodes,
-            float* stackDists,
-            ref TVisitor visitor)
-            where TVisitor : IBvhAabb2DRayClosestVisitor, allows ref struct
-        {
-            float invX = displacement.X != 0f ? 1f / displacement.X : float.MaxValue;
-            float invY = displacement.Y != 0f ? 1f / displacement.Y : float.MaxValue;
-
-            if (!TryRaySlab(_nodes[_root].Bounds, origin.X, origin.Y, invX, invY, segmentMaxT, out float rootDist))
-            {
-                return;
-            }
-
-            float bestT = initialBestT;
-            int sp = 0;
-            stackNodes[sp] = _root;
-            stackDists[sp] = rootDist;
-            sp++;
-
-            while (sp > 0)
-            {
-                sp--;
-                float curDist = stackDists[sp];
-                if (curDist > bestT)
-                {
-                    continue;
-                }
-
-                int idx = stackNodes[sp];
-                ref readonly Node node = ref _nodes[idx];
-                if (node.Left == NullNode)
-                {
-                    float nextBest = visitor.OnLeaf(node.Payload, curDist, bestT);
-                    if (nextBest < bestT)
-                    {
-                        bestT = nextBest;
-                    }
-                    continue;
-                }
-
-                int leftIdx = node.Left;
-                int rightIdx = node.Right;
-                bool hitLeft = TryRaySlab(_nodes[leftIdx].Bounds, origin.X, origin.Y, invX, invY, segmentMaxT, out float tLeft) && tLeft <= bestT;
-                bool hitRight = TryRaySlab(_nodes[rightIdx].Bounds, origin.X, origin.Y, invX, invY, segmentMaxT, out float tRight) && tRight <= bestT;
-
-                if (hitLeft && hitRight)
-                {
-                    if (tLeft <= tRight)
-                    {
-                        stackNodes[sp] = rightIdx;
-                        stackDists[sp] = tRight;
-                        sp++;
-                        stackNodes[sp] = leftIdx;
-                        stackDists[sp] = tLeft;
-                        sp++;
-                    }
-                    else
-                    {
-                        stackNodes[sp] = leftIdx;
-                        stackDists[sp] = tLeft;
-                        sp++;
-                        stackNodes[sp] = rightIdx;
-                        stackDists[sp] = tRight;
-                        sp++;
-                    }
-                }
-                else if (hitLeft)
-                {
-                    stackNodes[sp] = leftIdx;
-                    stackDists[sp] = tLeft;
-                    sp++;
-                }
-                else if (hitRight)
-                {
-                    stackNodes[sp] = rightIdx;
-                    stackDists[sp] = tRight;
-                    sp++;
                 }
             }
         }
@@ -1191,35 +957,6 @@ namespace Alco
         private static bool Overlaps(in BoundingBox2D a, in BoundingBox2D b) =>
             a.Min.X <= b.Max.X && b.Min.X <= a.Max.X &&
             a.Min.Y <= b.Max.Y && b.Min.Y <= a.Max.Y;
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static bool TryRaySlab(
-            in BoundingBox2D box,
-            float orgX,
-            float orgY,
-            float invX,
-            float invY,
-            float maxT,
-            out float rawTMin)
-        {
-            float tx1 = (box.Min.X - orgX) * invX;
-            float tx2 = (box.Max.X - orgX) * invX;
-            float tMin = tx1 < tx2 ? tx1 : tx2;
-            float tMax = tx1 > tx2 ? tx1 : tx2;
-
-            float ty1 = (box.Min.Y - orgY) * invY;
-            float ty2 = (box.Max.Y - orgY) * invY;
-            float tyMin = ty1 < ty2 ? ty1 : ty2;
-            float tyMax = ty1 > ty2 ? ty1 : ty2;
-
-            if (tyMin > tMin) tMin = tyMin;
-            if (tyMax < tMax) tMax = tyMax;
-
-            rawTMin = tMin;
-            float clampedMin = tMin > 0f ? tMin : 0f;
-            float clampedMax = tMax < maxT ? tMax : maxT;
-            return clampedMin <= clampedMax;
-        }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static uint MortonCode30(float x, float y)

@@ -69,12 +69,6 @@ namespace Alco
             public fixed int Indices[4];
         }
 
-        private struct StackEntry
-        {
-            public int Child;
-            public float Dist;
-        }
-
         private struct ListLeafCollector : IBvhAabb2DLeafVisitor
         {
             private readonly List<int> _results;
@@ -249,152 +243,81 @@ namespace Alco
         //  Queries (thread-safe for concurrent reads after Build)
         // ════════════════════════════════════════════════════════════
 
-        /// <summary>
-        /// Finds the closest leaf item whose AABB is entered by the ray segment <c>origin + displacement * t</c> for <c>t</c> in <c>[0, 1]</c>,
-        /// returning the raw slab entry fraction as <paramref name="hitT"/> (which may be negative when the origin starts inside a box).
-        /// Thread-safe for concurrent reads after building.
-        /// </summary>
+        /// <summary>Finds the lowest raw ray entry fraction over the unit segment.</summary>
         public bool RayCastClosest(Vector2 origin, Vector2 displacement, out int hitIndex, out float hitT) =>
             RayCastClosest(origin, displacement, 1f, out hitIndex, out hitT);
 
-        /// <summary>
-        /// Finds the closest leaf item whose AABB is entered by the ray segment <c>origin + displacement * t</c> for <c>t</c> in <c>[0, maxT]</c>,
-        /// returning the raw slab entry fraction as <paramref name="hitT"/> (which may be negative when the origin starts inside a box).
-        /// Thread-safe for concurrent reads after building.
-        /// </summary>
+        /// <summary>Finds the lowest raw ray entry fraction, which can be negative for inside starts.</summary>
         public bool RayCastClosest(Vector2 origin, Vector2 displacement, float maxT, out int hitIndex, out float hitT)
         {
-            hitIndex = -1;
-            hitT = 0f;
-            if (_rootRef == EmptyRef || maxT < 0f)
-            {
-                return false;
-            }
-
-            int stackCap = _treeDepth * (Width - 1) + Width;
-            if (stackCap <= StackAllocThreshold)
-            {
-                StackEntry* stack = stackalloc StackEntry[stackCap];
-                return RayCastClosestCore(origin, displacement, maxT, stack, out hitIndex, out hitT);
-            }
-
-            StackEntry* rented = MemoryUtility.Alloc<StackEntry>(stackCap);
-            try
-            {
-                return RayCastClosestCore(origin, displacement, maxT, rented, out hitIndex, out hitT);
-            }
-            finally
-            {
-                MemoryUtility.Free(rented);
-            }
+            ClosestBoxVisitor closest = new() { Payload = -1 };
+            VisitRayClosest(origin, displacement, maxT, ref closest);
+            hitIndex = closest.Payload;
+            hitT = closest.Entry;
+            return closest.Found;
         }
 
-        /// <summary>
-        /// Traverses candidate leaf payloads front-to-back along the ray segment up to <paramref name="maxT"/>,
-        /// allowing <paramref name="visitor"/> to tighten the active distance bound dynamically via narrowphase hits.
-        /// Thread-safe for concurrent reads after building.
-        /// </summary>
+        /// <summary>Tests whether the ray segment intersects any leaf.</summary>
+        public bool RayCastAny(Vector2 origin, Vector2 displacement, float maxT = 1f)
+        {
+            AnyBoxVisitor any = default;
+            VisitRayAll(origin, displacement, maxT, ref any);
+            return any.Found;
+        }
+
+        /// <summary>Visits ray candidates near first with a shrinking fraction limit.</summary>
         public void VisitRayClosest<TVisitor>(Vector2 origin, Vector2 displacement, float maxT, ref TVisitor visitor)
             where TVisitor : IBvhAabb2DRayClosestVisitor, allows ref struct =>
             VisitRayClosest(origin, displacement, maxT, maxT, ref visitor);
 
-        /// <summary>
-        /// Traverses candidate leaf payloads front-to-back along the ray segment <c>[0, segmentMaxT]</c> with an initial
-        /// best fraction bound <paramref name="initialBestT"/> (which may be negative when continuing across chunks
-        /// after an origin-inside slab hit).
-        /// </summary>
-        public void VisitRayClosest<TVisitor>(Vector2 origin, Vector2 displacement, float segmentMaxT, float initialBestT, ref TVisitor visitor)
-            where TVisitor : IBvhAabb2DRayClosestVisitor, allows ref struct
-        {
-            if (_rootRef == EmptyRef || segmentMaxT < 0f)
-            {
-                return;
-            }
+        /// <summary>Continues a ray query with a previously established raw entry bound.</summary>
+        public void VisitRayClosest<TVisitor>(Vector2 origin, Vector2 displacement, float segmentMaxT,
+            float initialBestT, ref TVisitor visitor)
+            where TVisitor : IBvhAabb2DRayClosestVisitor, allows ref struct =>
+            VisitSweepAabbClosest(new(origin, origin), displacement, segmentMaxT, initialBestT, ref visitor);
 
-            int stackCap = _treeDepth * (Width - 1) + Width;
-            if (stackCap <= StackAllocThreshold)
-            {
-                StackEntry* stack = stackalloc StackEntry[stackCap];
-                VisitRayClosestCore(origin, displacement, segmentMaxT, initialBestT, stack, ref visitor);
-                return;
-            }
-
-            StackEntry* rented = MemoryUtility.Alloc<StackEntry>(stackCap);
-            try
-            {
-                VisitRayClosestCore(origin, displacement, segmentMaxT, initialBestT, rented, ref visitor);
-            }
-            finally
-            {
-                MemoryUtility.Free(rented);
-            }
-        }
-
-        /// <summary>
-        /// Casts a ray segment against the BVH and returns on the first intersecting leaf AABB in <c>[0, 1]</c>.
-        /// Thread-safe for concurrent reads after building.
-        /// </summary>
-        public bool RayCastAny(Vector2 origin, Vector2 displacement) => RayCastAny(origin, displacement, 1f);
-
-        /// <summary>
-        /// Casts a ray segment against the BVH and returns on the first intersecting leaf AABB in <c>[0, maxT]</c>.
-        /// Thread-safe for concurrent reads after building.
-        /// </summary>
-        public bool RayCastAny(Vector2 origin, Vector2 displacement, float maxT)
-        {
-            if (_rootRef == EmptyRef || maxT < 0f)
-            {
-                return false;
-            }
-
-            int stackCap = _treeDepth * (Width - 1) + Width;
-            if (stackCap <= StackAllocThreshold)
-            {
-                int* stack = stackalloc int[stackCap];
-                return RayCastAnyCore(origin, displacement, maxT, stack);
-            }
-
-            int* rented = MemoryUtility.Alloc<int>(stackCap);
-            try
-            {
-                return RayCastAnyCore(origin, displacement, maxT, rented);
-            }
-            finally
-            {
-                MemoryUtility.Free(rented);
-            }
-        }
-
-        /// <summary>
-        /// Visits all leaf payloads whose AABB intersects the ray segment <c>[0, maxT]</c> until <paramref name="visitor"/> returns <c>false</c>.
-        /// Thread-safe for concurrent reads after building.
-        /// </summary>
+        /// <summary>Visits ray candidates until the visitor stops.</summary>
         public void VisitRayAll<TVisitor>(Vector2 origin, Vector2 displacement, float maxT, ref TVisitor visitor)
+            where TVisitor : IBvhAabb2DLeafVisitor, allows ref struct =>
+            VisitSweepAabbAll(new(origin, origin), displacement, maxT, ref visitor);
+
+        /// <summary>Visits swept boxes near first and returns the tightened raw entry bound.</summary>
+        public float VisitSweepAabbClosest<TVisitor>(in BoundingBox2D startAabb, Vector2 displacement,
+            float maxT, ref TVisitor visitor)
+            where TVisitor : IBvhBoundVisitor, allows ref struct =>
+            VisitSweepAabbClosest(startAabb, displacement, maxT, maxT, ref visitor);
+
+        /// <summary>Continues a sweep with an existing bound, which may be negative for inside starts.</summary>
+        public float VisitSweepAabbClosest<TVisitor>(in BoundingBox2D startAabb, Vector2 displacement,
+            float segmentMaxT, float initialBestT, ref TVisitor visitor)
+            where TVisitor : IBvhBoundVisitor, allows ref struct
+        {
+            if (segmentMaxT < 0)
+                return initialBestT;
+
+            float best = MathF.Min(segmentMaxT, initialBestT);
+            return VisitOrdered(new(startAabb, displacement), best, ref visitor);
+        }
+
+        /// <summary>Visits every box touched during translation until the visitor stops.</summary>
+        public void VisitSweepAabbAll<TVisitor>(in BoundingBox2D startAabb, Vector2 displacement,
+            float maxT, ref TVisitor visitor)
             where TVisitor : IBvhAabb2DLeafVisitor, allows ref struct
         {
-            if (_rootRef == EmptyRef || maxT < 0f)
-            {
-                return;
-            }
-
-            int stackCap = _treeDepth * (Width - 1) + Width;
-            if (stackCap <= StackAllocThreshold)
-            {
-                int* stack = stackalloc int[stackCap];
-                VisitRayAllCore(origin, displacement, maxT, stack, ref visitor);
-                return;
-            }
-
-            int* rented = MemoryUtility.Alloc<int>(stackCap);
-            try
-            {
-                VisitRayAllCore(origin, displacement, maxT, rented, ref visitor);
-            }
-            finally
-            {
-                MemoryUtility.Free(rented);
-            }
+            AllBoxes2D<TVisitor> all = new(visitor);
+            VisitSweepAabbClosest(startAabb, displacement, maxT, ref all);
+            visitor = all.Visitor;
         }
+
+        /// <summary>Visits candidates near a point and returns the tightened squared distance bound.</summary>
+        public float VisitNearestAabb<TVisitor>(Vector2 point, float maxDistanceSquared, ref TVisitor visitor)
+            where TVisitor : IBvhBoundVisitor, allows ref struct =>
+            VisitNearestAabb(new BoundingBox2D(point, point), maxDistanceSquared, ref visitor);
+
+        /// <summary>Prunes branches farther from the query box than the best squared distance.</summary>
+        public float VisitNearestAabb<TVisitor>(in BoundingBox2D query, float maxDistanceSquared, ref TVisitor visitor)
+            where TVisitor : IBvhBoundVisitor, allows ref struct =>
+            VisitOrdered(new(query), maxDistanceSquared, ref visitor);
 
         /// <summary>
         /// Finds all leaf items whose AABB overlaps <paramref name="query"/> and appends their payloads to <paramref name="results"/>.
@@ -478,431 +401,40 @@ namespace Alco
             }
         }
 
-        private bool RayCastClosestCore(Vector2 origin, Vector2 displacement, float maxT, StackEntry* stack, out int hitIndex, out float hitT)
+        private float VisitOrdered<TVisitor>(in BvhQuery2D query, float best, ref TVisitor visitor)
+            where TVisitor : IBvhBoundVisitor, allows ref struct
         {
-            hitIndex = -1;
-            hitT = 0f;
+            if (_rootRef == EmptyRef)
+                return best;
 
-            float invX = displacement.X != 0f ? 1f / displacement.X : float.MaxValue;
-            float invY = displacement.Y != 0f ? 1f / displacement.Y : float.MaxValue;
-            bool posX = invX >= 0f;
-            bool posY = invY >= 0f;
-            Vector128<float> orgX = Vector128.Create(origin.X);
-            Vector128<float> orgY = Vector128.Create(origin.Y);
-            Vector128<float> rdirX = Vector128.Create(invX);
-            Vector128<float> rdirY = Vector128.Create(invY);
-            Vector128<float> zero = Vector128<float>.Zero;
-            Vector128<float> maxTVec = Vector128.Create(maxT);
-
-            Node* nodes = _nodes;
-            Leaf* leaves = _leaves;
-
-            bool hasHit = false;
-            float bestT = maxT;
-            int bestIndex = EmptyLeafPayload;
-
-            int* orderChild = stackalloc int[Width];
-            float* orderDist = stackalloc float[Width];
-            int sp = 0;
-
-            int cur = _rootRef;
-            float curDist = 0f;
-
-            while (true)
+            // The builder switches to balanced splits after depth 64. Reserve
+            // three deferred siblings per level and one four-lane leaf block.
+            Span<BvhCandidate> stack = stackalloc BvhCandidate[_treeDepth * (Width - 1) + Width];
+            int count = 1;
+            stack[0] = new(_rootRef, float.NegativeInfinity);
+            while (count > 0 && best != float.NegativeInfinity)
             {
-                while (true)
+                var item = stack[--count];
+                if (item.Bound > best)
+                    continue;
+
+                if (item.Index < 0)
                 {
-                    if (curDist > bestT)
-                    {
-                        break;
-                    }
-
-                    if (cur < 0)
-                    {
-                        Leaf* leaf = leaves + ~cur;
-                        Vector128<float> t0 = Vector128.Multiply(Vector128.Subtract(leaf->LowerX, orgX), rdirX);
-                        Vector128<float> t1 = Vector128.Multiply(Vector128.Subtract(leaf->UpperX, orgX), rdirX);
-                        Vector128<float> tMin = posX ? t0 : t1;
-                        Vector128<float> tMax = posX ? t1 : t0;
-                        t0 = Vector128.Multiply(Vector128.Subtract(leaf->LowerY, orgY), rdirY);
-                        t1 = Vector128.Multiply(Vector128.Subtract(leaf->UpperY, orgY), rdirY);
-                        tMin = Vector128.Max(tMin, posY ? t0 : t1);
-                        tMax = Vector128.Min(tMax, posY ? t1 : t0);
-                        Vector128<float> leafSeg = Vector128.LessThanOrEqual(Vector128.Max(tMin, zero), Vector128.Min(tMax, maxTVec));
-                        int leafMask = (int)Vector128.BitwiseAnd(leafSeg, Vector128.LessThanOrEqual(tMin, Vector128.Create(bestT))).ExtractMostSignificantBits();
-                        if (leafMask != 0)
-                        {
-                            for (int i = 0; i < Width; i++)
-                            {
-                                if ((leafMask & (1 << i)) != 0)
-                                {
-                                    int payload = leaf->Indices[i];
-                                    if (payload != EmptyLeafPayload)
-                                    {
-                                        float t = tMin.GetElement(i);
-                                        if (t < bestT || (!hasHit && t <= maxT))
-                                        {
-                                            hasHit = true;
-                                            bestT = t;
-                                            bestIndex = payload;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        break;
-                    }
-
-                    Node* node = nodes + cur;
-                    Vector128<float> s0 = Vector128.Multiply(Vector128.Subtract(node->LowerX, orgX), rdirX);
-                    Vector128<float> s1 = Vector128.Multiply(Vector128.Subtract(node->UpperX, orgX), rdirX);
-                    Vector128<float> sMin = posX ? s0 : s1;
-                    Vector128<float> sMax = posX ? s1 : s0;
-                    s0 = Vector128.Multiply(Vector128.Subtract(node->LowerY, orgY), rdirY);
-                    s1 = Vector128.Multiply(Vector128.Subtract(node->UpperY, orgY), rdirY);
-                    sMin = Vector128.Max(sMin, posY ? s0 : s1);
-                    sMax = Vector128.Min(sMax, posY ? s1 : s0);
-                    Vector128<float> nodeSeg = Vector128.LessThanOrEqual(Vector128.Max(sMin, zero), Vector128.Min(sMax, maxTVec));
-                    int nodeMask = (int)Vector128.BitwiseAnd(nodeSeg, Vector128.LessThanOrEqual(sMin, Vector128.Create(bestT))).ExtractMostSignificantBits();
-                    if (nodeMask == 0)
-                    {
-                        break;
-                    }
-
-                    int count = 0;
-                    for (int i = 0; i < Width; i++)
-                    {
-                        if ((nodeMask & (1 << i)) != 0)
-                        {
-                            int child = node->Children[i];
-                            float dist = sMin.GetElement(i);
-                            int j = count++;
-                            while (j > 0 && orderDist[j - 1] > dist)
-                            {
-                                orderDist[j] = orderDist[j - 1];
-                                orderChild[j] = orderChild[j - 1];
-                                j--;
-                            }
-                            orderDist[j] = dist;
-                            orderChild[j] = child;
-                        }
-                    }
-
-                    cur = orderChild[0];
-                    curDist = orderDist[0];
-                    for (int k = count - 1; k >= 1; k--)
-                    {
-                        stack[sp].Child = orderChild[k];
-                        stack[sp].Dist = orderDist[k];
-                        sp++;
-                    }
+                    Leaf* leaf = _leaves + ~item.Index;
+                    uint mask = query.Measure(leaf->LowerX, leaf->UpperX, leaf->LowerY, leaf->UpperY,
+                        best, out var bounds);
+                    int end = BvhCandidate.Push(stack, count, leaf->Indices, bounds, mask);
+                    best = BvhCandidate.Visit(stack, count, end, best, ref visitor);
                 }
-
-                if (sp == 0)
+                else
                 {
-                    break;
+                    Node* node = _nodes + item.Index;
+                    uint mask = query.Measure(node->LowerX, node->UpperX, node->LowerY, node->UpperY,
+                        best, out var bounds);
+                    count = BvhCandidate.Push(stack, count, node->Children, bounds, mask);
                 }
-                sp--;
-                cur = stack[sp].Child;
-                curDist = stack[sp].Dist;
             }
-
-            if (hasHit)
-            {
-                hitIndex = bestIndex;
-                hitT = bestT;
-                return true;
-            }
-            return false;
-        }
-
-        private void VisitRayClosestCore<TVisitor>(Vector2 origin, Vector2 displacement, float segmentMaxT, float initialBestT, StackEntry* stack, ref TVisitor visitor)
-            where TVisitor : IBvhAabb2DRayClosestVisitor, allows ref struct
-        {
-            float invX = displacement.X != 0f ? 1f / displacement.X : float.MaxValue;
-            float invY = displacement.Y != 0f ? 1f / displacement.Y : float.MaxValue;
-            bool posX = invX >= 0f;
-            bool posY = invY >= 0f;
-            Vector128<float> orgX = Vector128.Create(origin.X);
-            Vector128<float> orgY = Vector128.Create(origin.Y);
-            Vector128<float> rdirX = Vector128.Create(invX);
-            Vector128<float> rdirY = Vector128.Create(invY);
-            Vector128<float> zero = Vector128<float>.Zero;
-            Vector128<float> maxTVec = Vector128.Create(segmentMaxT);
-
-            Node* nodes = _nodes;
-            Leaf* leaves = _leaves;
-
-            float bestT = initialBestT;
-            int* orderChild = stackalloc int[Width];
-            float* orderDist = stackalloc float[Width];
-            int sp = 0;
-
-            int cur = _rootRef;
-            float curDist = float.NegativeInfinity;
-
-            while (true)
-            {
-                while (true)
-                {
-                    if (curDist > bestT)
-                    {
-                        break;
-                    }
-
-                    if (cur < 0)
-                    {
-                        Leaf* leaf = leaves + ~cur;
-                        Vector128<float> t0 = Vector128.Multiply(Vector128.Subtract(leaf->LowerX, orgX), rdirX);
-                        Vector128<float> t1 = Vector128.Multiply(Vector128.Subtract(leaf->UpperX, orgX), rdirX);
-                        Vector128<float> tMin = posX ? t0 : t1;
-                        Vector128<float> tMax = posX ? t1 : t0;
-                        t0 = Vector128.Multiply(Vector128.Subtract(leaf->LowerY, orgY), rdirY);
-                        t1 = Vector128.Multiply(Vector128.Subtract(leaf->UpperY, orgY), rdirY);
-                        tMin = Vector128.Max(tMin, posY ? t0 : t1);
-                        tMax = Vector128.Min(tMax, posY ? t1 : t0);
-                        Vector128<float> leafSeg = Vector128.LessThanOrEqual(Vector128.Max(tMin, zero), Vector128.Min(tMax, maxTVec));
-                        int leafMask = (int)Vector128.BitwiseAnd(leafSeg, Vector128.LessThanOrEqual(tMin, Vector128.Create(bestT))).ExtractMostSignificantBits();
-                        if (leafMask != 0)
-                        {
-                            for (int i = 0; i < Width; i++)
-                            {
-                                if ((leafMask & (1 << i)) != 0)
-                                {
-                                    int payload = leaf->Indices[i];
-                                    if (payload != EmptyLeafPayload)
-                                    {
-                                        float entryT = tMin.GetElement(i);
-                                        if (entryT <= bestT)
-                                        {
-                                            float nextBest = visitor.OnLeaf(payload, entryT, bestT);
-                                            if (nextBest < bestT)
-                                            {
-                                                bestT = nextBest;
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        break;
-                    }
-
-                    Node* node = nodes + cur;
-                    Vector128<float> s0 = Vector128.Multiply(Vector128.Subtract(node->LowerX, orgX), rdirX);
-                    Vector128<float> s1 = Vector128.Multiply(Vector128.Subtract(node->UpperX, orgX), rdirX);
-                    Vector128<float> sMin = posX ? s0 : s1;
-                    Vector128<float> sMax = posX ? s1 : s0;
-                    s0 = Vector128.Multiply(Vector128.Subtract(node->LowerY, orgY), rdirY);
-                    s1 = Vector128.Multiply(Vector128.Subtract(node->UpperY, orgY), rdirY);
-                    sMin = Vector128.Max(sMin, posY ? s0 : s1);
-                    sMax = Vector128.Min(sMax, posY ? s1 : s0);
-                    Vector128<float> nodeSeg = Vector128.LessThanOrEqual(Vector128.Max(sMin, zero), Vector128.Min(sMax, maxTVec));
-                    int nodeMask = (int)Vector128.BitwiseAnd(nodeSeg, Vector128.LessThanOrEqual(sMin, Vector128.Create(bestT))).ExtractMostSignificantBits();
-                    if (nodeMask == 0)
-                    {
-                        break;
-                    }
-
-                    int count = 0;
-                    for (int i = 0; i < Width; i++)
-                    {
-                        if ((nodeMask & (1 << i)) != 0)
-                        {
-                            int child = node->Children[i];
-                            float dist = sMin.GetElement(i);
-                            int j = count++;
-                            while (j > 0 && orderDist[j - 1] > dist)
-                            {
-                                orderDist[j] = orderDist[j - 1];
-                                orderChild[j] = orderChild[j - 1];
-                                j--;
-                            }
-                            orderDist[j] = dist;
-                            orderChild[j] = child;
-                        }
-                    }
-
-                    cur = orderChild[0];
-                    curDist = orderDist[0];
-                    for (int k = count - 1; k >= 1; k--)
-                    {
-                        stack[sp].Child = orderChild[k];
-                        stack[sp].Dist = orderDist[k];
-                        sp++;
-                    }
-                }
-
-                if (sp == 0)
-                {
-                    break;
-                }
-                sp--;
-                cur = stack[sp].Child;
-                curDist = stack[sp].Dist;
-            }
-        }
-
-        private bool RayCastAnyCore(Vector2 origin, Vector2 displacement, float maxT, int* stack)
-        {
-            float invX = displacement.X != 0f ? 1f / displacement.X : float.MaxValue;
-            float invY = displacement.Y != 0f ? 1f / displacement.Y : float.MaxValue;
-            bool posX = invX >= 0f;
-            bool posY = invY >= 0f;
-            Vector128<float> orgX = Vector128.Create(origin.X);
-            Vector128<float> orgY = Vector128.Create(origin.Y);
-            Vector128<float> rdirX = Vector128.Create(invX);
-            Vector128<float> rdirY = Vector128.Create(invY);
-            Vector128<float> zero = Vector128<float>.Zero;
-            Vector128<float> maxTVec = Vector128.Create(maxT);
-
-            Node* nodes = _nodes;
-            Leaf* leaves = _leaves;
-
-            int sp = 0;
-            int cur = _rootRef;
-
-            while (true)
-            {
-                while (true)
-                {
-                    if (cur < 0)
-                    {
-                        Leaf* leaf = leaves + ~cur;
-                        Vector128<float> t0 = Vector128.Multiply(Vector128.Subtract(leaf->LowerX, orgX), rdirX);
-                        Vector128<float> t1 = Vector128.Multiply(Vector128.Subtract(leaf->UpperX, orgX), rdirX);
-                        Vector128<float> tMin = posX ? t0 : t1;
-                        Vector128<float> tMax = posX ? t1 : t0;
-                        t0 = Vector128.Multiply(Vector128.Subtract(leaf->LowerY, orgY), rdirY);
-                        t1 = Vector128.Multiply(Vector128.Subtract(leaf->UpperY, orgY), rdirY);
-                        tMin = Vector128.Max(tMin, posY ? t0 : t1);
-                        tMax = Vector128.Min(tMax, posY ? t1 : t0);
-                        int leafMask = (int)Vector128.LessThanOrEqual(Vector128.Max(tMin, zero), Vector128.Min(tMax, maxTVec)).ExtractMostSignificantBits();
-                        for (int i = 0; i < Width; i++)
-                        {
-                            if ((leafMask & (1 << i)) != 0 && leaf->Indices[i] != EmptyLeafPayload)
-                            {
-                                return true;
-                            }
-                        }
-                        break;
-                    }
-
-                    Node* node = nodes + cur;
-                    Vector128<float> s0 = Vector128.Multiply(Vector128.Subtract(node->LowerX, orgX), rdirX);
-                    Vector128<float> s1 = Vector128.Multiply(Vector128.Subtract(node->UpperX, orgX), rdirX);
-                    Vector128<float> sMin = posX ? s0 : s1;
-                    Vector128<float> sMax = posX ? s1 : s0;
-                    s0 = Vector128.Multiply(Vector128.Subtract(node->LowerY, orgY), rdirY);
-                    s1 = Vector128.Multiply(Vector128.Subtract(node->UpperY, orgY), rdirY);
-                    sMin = Vector128.Max(sMin, posY ? s0 : s1);
-                    sMax = Vector128.Min(sMax, posY ? s1 : s0);
-                    int nodeMask = (int)Vector128.LessThanOrEqual(Vector128.Max(sMin, zero), Vector128.Min(sMax, maxTVec)).ExtractMostSignificantBits();
-                    if (nodeMask == 0)
-                    {
-                        break;
-                    }
-
-                    for (int i = Width - 1; i >= 0; i--)
-                    {
-                        if ((nodeMask & (1 << i)) != 0)
-                        {
-                            stack[sp++] = node->Children[i];
-                        }
-                    }
-                    break;
-                }
-
-                if (sp == 0)
-                {
-                    break;
-                }
-                cur = stack[--sp];
-            }
-            return false;
-        }
-
-        private void VisitRayAllCore<TVisitor>(Vector2 origin, Vector2 displacement, float maxT, int* stack, ref TVisitor visitor)
-            where TVisitor : IBvhAabb2DLeafVisitor, allows ref struct
-        {
-            float invX = displacement.X != 0f ? 1f / displacement.X : float.MaxValue;
-            float invY = displacement.Y != 0f ? 1f / displacement.Y : float.MaxValue;
-            bool posX = invX >= 0f;
-            bool posY = invY >= 0f;
-            Vector128<float> orgX = Vector128.Create(origin.X);
-            Vector128<float> orgY = Vector128.Create(origin.Y);
-            Vector128<float> rdirX = Vector128.Create(invX);
-            Vector128<float> rdirY = Vector128.Create(invY);
-            Vector128<float> zero = Vector128<float>.Zero;
-            Vector128<float> maxTVec = Vector128.Create(maxT);
-
-            Node* nodes = _nodes;
-            Leaf* leaves = _leaves;
-
-            int sp = 0;
-            int cur = _rootRef;
-
-            while (true)
-            {
-                while (true)
-                {
-                    if (cur < 0)
-                    {
-                        Leaf* leaf = leaves + ~cur;
-                        Vector128<float> t0 = Vector128.Multiply(Vector128.Subtract(leaf->LowerX, orgX), rdirX);
-                        Vector128<float> t1 = Vector128.Multiply(Vector128.Subtract(leaf->UpperX, orgX), rdirX);
-                        Vector128<float> tMin = posX ? t0 : t1;
-                        Vector128<float> tMax = posX ? t1 : t0;
-                        t0 = Vector128.Multiply(Vector128.Subtract(leaf->LowerY, orgY), rdirY);
-                        t1 = Vector128.Multiply(Vector128.Subtract(leaf->UpperY, orgY), rdirY);
-                        tMin = Vector128.Max(tMin, posY ? t0 : t1);
-                        tMax = Vector128.Min(tMax, posY ? t1 : t0);
-                        int leafMask = (int)Vector128.LessThanOrEqual(Vector128.Max(tMin, zero), Vector128.Min(tMax, maxTVec)).ExtractMostSignificantBits();
-                        for (int i = 0; i < Width; i++)
-                        {
-                            if ((leafMask & (1 << i)) != 0)
-                            {
-                                int payload = leaf->Indices[i];
-                                if (payload != EmptyLeafPayload && !visitor.OnLeaf(payload))
-                                {
-                                    return;
-                                }
-                            }
-                        }
-                        break;
-                    }
-
-                    Node* node = nodes + cur;
-                    Vector128<float> s0 = Vector128.Multiply(Vector128.Subtract(node->LowerX, orgX), rdirX);
-                    Vector128<float> s1 = Vector128.Multiply(Vector128.Subtract(node->UpperX, orgX), rdirX);
-                    Vector128<float> sMin = posX ? s0 : s1;
-                    Vector128<float> sMax = posX ? s1 : s0;
-                    s0 = Vector128.Multiply(Vector128.Subtract(node->LowerY, orgY), rdirY);
-                    s1 = Vector128.Multiply(Vector128.Subtract(node->UpperY, orgY), rdirY);
-                    sMin = Vector128.Max(sMin, posY ? s0 : s1);
-                    sMax = Vector128.Min(sMax, posY ? s1 : s0);
-                    int nodeMask = (int)Vector128.LessThanOrEqual(Vector128.Max(sMin, zero), Vector128.Min(sMax, maxTVec)).ExtractMostSignificantBits();
-                    if (nodeMask == 0)
-                    {
-                        break;
-                    }
-
-                    for (int i = Width - 1; i >= 0; i--)
-                    {
-                        if ((nodeMask & (1 << i)) != 0)
-                        {
-                            stack[sp++] = node->Children[i];
-                        }
-                    }
-                    break;
-                }
-
-                if (sp == 0)
-                {
-                    break;
-                }
-                cur = stack[--sp];
-            }
+            return best;
         }
 
         private void VisitOverlapAabbCore<TVisitor>(in BoundingBox2D query, int* stack, ref TVisitor visitor)

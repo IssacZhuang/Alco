@@ -12,6 +12,12 @@ if (args.Contains("--profile"))
     return;
 }
 
+if (args.Contains("--quick-collision"))
+{
+    BenchmarkCollisionWorld.RunQuick();
+    return;
+}
+
 if (args.Contains("--quick-jpeg"))
 {
     QuickJpegBenchmark.Run();

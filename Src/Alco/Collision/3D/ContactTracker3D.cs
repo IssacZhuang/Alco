@@ -1,0 +1,72 @@
+using System;
+using System.Collections.Generic;
+
+namespace Alco;
+
+/// <summary>A contact transition with both manifolds and the duration of the observed contact.</summary>
+public readonly record struct ContactEvent3D(ContactEventPhase Phase, ColliderHandle3D Handle, object? Target,
+    int SubShapeIndex, ContactManifold3D Manifold, ContactManifold3D PreviousManifold, float ElapsedTime, int StepCount)
+{
+    /// <summary>Finds the previous witness with the same feature ID, independent of manifold order.</summary>
+    public bool TryGetPreviousPoint(int pointIndex, out ContactPoint3D point)
+    {
+        if ((uint)pointIndex < (uint)Manifold.PointCount)
+        {
+            uint id = Manifold[pointIndex].FeatureId;
+            for (int i = 0; i < PreviousManifold.PointCount; i++)
+            {
+                if (PreviousManifold[i].FeatureId != id)
+                    continue;
+                point = PreviousManifold[i];
+                return true;
+            }
+        }
+        point = default;
+        return false;
+    }
+}
+
+/// <summary>Tracks consecutive observations by collider generation and subshape.</summary>
+public sealed class ContactTracker3D
+{
+    private readonly record struct Key(ColliderHandle3D Handle, int SubShapeIndex);
+    private readonly record struct Active(object? Target, ContactManifold3D Manifold, float ElapsedTime, int StepCount);
+    private Dictionary<Key, Active> _previous = new();
+    private Dictionary<Key, Active> _current = new();
+
+    /// <summary>Replaces the output with one event per key. The first observation counts as one full step.</summary>
+    public void Step(ReadOnlySpan<ContactHit3D> currentContacts, float deltaTime, List<ContactEvent3D> outEvents)
+    {
+        outEvents.Clear();
+        foreach (ref readonly var hit in currentContacts)
+        {
+            Key key = new(hit.Handle, hit.SubShapeIndex);
+            if (_current.ContainsKey(key))
+                continue;
+
+            bool stayed = _previous.Remove(key, out var last);
+            Active next = new(hit.Target, hit.Manifold, last.ElapsedTime + deltaTime, last.StepCount + 1);
+            _current.Add(key, next);
+            outEvents.Add(new(stayed ? ContactEventPhase.Stay : ContactEventPhase.Enter,
+                hit.Handle, hit.Target, hit.SubShapeIndex, hit.Manifold, last.Manifold, next.ElapsedTime, next.StepCount));
+        }
+
+        foreach (var (key, last) in _previous)
+        {
+            outEvents.Add(new(ContactEventPhase.Exit, key.Handle, last.Target, key.SubShapeIndex,
+                default, last.Manifold, last.ElapsedTime, last.StepCount));
+        }
+        _previous.Clear();
+        (_previous, _current) = (_current, _previous);
+    }
+
+    /// <summary>Forgets all contacts without emitting exits.</summary>
+    public void Reset()
+    {
+        _previous.Clear();
+        _current.Clear();
+    }
+
+    /// <summary>Clears all observations while retaining capacity.</summary>
+    public void Clear() => Reset();
+}

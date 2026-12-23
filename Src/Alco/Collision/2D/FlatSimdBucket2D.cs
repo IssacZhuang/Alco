@@ -235,236 +235,102 @@ namespace Alco
             }
         }
 
-        /// <summary>Finds the closest payload whose AABB is entered by the ray segment within <c>[0, 1]</c>.</summary>
+        /// <summary>Finds the lowest raw ray entry fraction over the unit segment.</summary>
         public bool RayCastClosest(Vector2 origin, Vector2 displacement, out int hitIndex, out float hitT) =>
             RayCastClosest(origin, displacement, 1f, out hitIndex, out hitT);
 
-        /// <summary>Finds the closest payload whose AABB is entered by the ray segment within <c>[0, maxT]</c>.</summary>
+        /// <summary>Finds the lowest raw ray entry fraction, which can be negative for inside starts.</summary>
         public bool RayCastClosest(Vector2 origin, Vector2 displacement, float maxT, out int hitIndex, out float hitT)
         {
-            hitIndex = -1;
-            hitT = 0f;
-            if (_blockCount == 0 || maxT < 0f)
-            {
-                return false;
-            }
-
-            float invX = displacement.X != 0f ? 1f / displacement.X : float.MaxValue;
-            float invY = displacement.Y != 0f ? 1f / displacement.Y : float.MaxValue;
-            bool posX = invX >= 0f;
-            bool posY = invY >= 0f;
-            Vector128<float> orgX = Vector128.Create(origin.X);
-            Vector128<float> orgY = Vector128.Create(origin.Y);
-            Vector128<float> rdirX = Vector128.Create(invX);
-            Vector128<float> rdirY = Vector128.Create(invY);
-            Vector128<float> zero = Vector128<float>.Zero;
-            Vector128<float> maxTVec = Vector128.Create(maxT);
-            BvhAabb2D.Leaf* blocks = _blocks;
-
-            bool hasHit = false;
-            float bestT = maxT;
-            int bestPayload = BvhAabb2D.EmptyLeafPayload;
-
-            for (int b = 0; b < _blockCount; b++)
-            {
-                BvhAabb2D.Leaf* block = blocks + b;
-                Vector128<float> t0 = Vector128.Multiply(Vector128.Subtract(block->LowerX, orgX), rdirX);
-                Vector128<float> t1 = Vector128.Multiply(Vector128.Subtract(block->UpperX, orgX), rdirX);
-                Vector128<float> tMin = posX ? t0 : t1;
-                Vector128<float> tMax = posX ? t1 : t0;
-                t0 = Vector128.Multiply(Vector128.Subtract(block->LowerY, orgY), rdirY);
-                t1 = Vector128.Multiply(Vector128.Subtract(block->UpperY, orgY), rdirY);
-                tMin = Vector128.Max(tMin, posY ? t0 : t1);
-                tMax = Vector128.Min(tMax, posY ? t1 : t0);
-                Vector128<float> seg = Vector128.LessThanOrEqual(Vector128.Max(tMin, zero), Vector128.Min(tMax, maxTVec));
-                int mask = (int)Vector128.BitwiseAnd(seg, Vector128.LessThanOrEqual(tMin, Vector128.Create(bestT))).ExtractMostSignificantBits();
-                if (mask != 0)
-                {
-                    for (int i = 0; i < Width; i++)
-                    {
-                        if ((mask & (1 << i)) != 0)
-                        {
-                            int payload = block->Indices[i];
-                            if (payload != BvhAabb2D.EmptyLeafPayload)
-                            {
-                                float t = tMin.GetElement(i);
-                                if (t < bestT || (!hasHit && t <= maxT))
-                                {
-                                    hasHit = true;
-                                    bestT = t;
-                                    bestPayload = payload;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (hasHit)
-            {
-                hitIndex = bestPayload;
-                hitT = bestT;
-                return true;
-            }
-            return false;
+            ClosestBoxVisitor closest = new() { Payload = -1 };
+            VisitRayClosest(origin, displacement, maxT, ref closest);
+            hitIndex = closest.Payload;
+            hitT = closest.Entry;
+            return closest.Found;
         }
 
-        /// <summary>Traverses all intersecting payloads within <c>[0, maxT]</c>, letting <paramref name="visitor"/> tighten <c>bestT</c>.</summary>
+        /// <summary>Tests whether the ray segment intersects any leaf.</summary>
+        public bool RayCastAny(Vector2 origin, Vector2 displacement, float maxT = 1f)
+        {
+            AnyBoxVisitor any = default;
+            VisitRayAll(origin, displacement, maxT, ref any);
+            return any.Found;
+        }
+
+        /// <summary>Visits ray candidates near first with a shrinking fraction limit.</summary>
         public void VisitRayClosest<TVisitor>(Vector2 origin, Vector2 displacement, float maxT, ref TVisitor visitor)
             where TVisitor : IBvhAabb2DRayClosestVisitor, allows ref struct =>
             VisitRayClosest(origin, displacement, maxT, maxT, ref visitor);
 
-        /// <summary>
-        /// Traverses all intersecting payloads within <c>[0, segmentMaxT]</c> with an initial pruning bound
-        /// <paramref name="initialBestT"/> (which may be negative after an origin-inside hit).
-        /// </summary>
-        public void VisitRayClosest<TVisitor>(Vector2 origin, Vector2 displacement, float segmentMaxT, float initialBestT, ref TVisitor visitor)
-            where TVisitor : IBvhAabb2DRayClosestVisitor, allows ref struct
-        {
-            if (_blockCount == 0 || segmentMaxT < 0f)
-            {
-                return;
-            }
+        /// <summary>Continues a ray query with a previously established raw entry bound.</summary>
+        public void VisitRayClosest<TVisitor>(Vector2 origin, Vector2 displacement, float segmentMaxT,
+            float initialBestT, ref TVisitor visitor)
+            where TVisitor : IBvhAabb2DRayClosestVisitor, allows ref struct =>
+            VisitSweepAabbClosest(new(origin, origin), displacement, segmentMaxT, initialBestT, ref visitor);
 
-            float invX = displacement.X != 0f ? 1f / displacement.X : float.MaxValue;
-            float invY = displacement.Y != 0f ? 1f / displacement.Y : float.MaxValue;
-            bool posX = invX >= 0f;
-            bool posY = invY >= 0f;
-            Vector128<float> orgX = Vector128.Create(origin.X);
-            Vector128<float> orgY = Vector128.Create(origin.Y);
-            Vector128<float> rdirX = Vector128.Create(invX);
-            Vector128<float> rdirY = Vector128.Create(invY);
-            Vector128<float> zero = Vector128<float>.Zero;
-            Vector128<float> maxTVec = Vector128.Create(segmentMaxT);
-            BvhAabb2D.Leaf* blocks = _blocks;
-
-            float bestT = initialBestT;
-            for (int b = 0; b < _blockCount; b++)
-            {
-                BvhAabb2D.Leaf* block = blocks + b;
-                Vector128<float> t0 = Vector128.Multiply(Vector128.Subtract(block->LowerX, orgX), rdirX);
-                Vector128<float> t1 = Vector128.Multiply(Vector128.Subtract(block->UpperX, orgX), rdirX);
-                Vector128<float> tMin = posX ? t0 : t1;
-                Vector128<float> tMax = posX ? t1 : t0;
-                t0 = Vector128.Multiply(Vector128.Subtract(block->LowerY, orgY), rdirY);
-                t1 = Vector128.Multiply(Vector128.Subtract(block->UpperY, orgY), rdirY);
-                tMin = Vector128.Max(tMin, posY ? t0 : t1);
-                tMax = Vector128.Min(tMax, posY ? t1 : t0);
-                Vector128<float> seg = Vector128.LessThanOrEqual(Vector128.Max(tMin, zero), Vector128.Min(tMax, maxTVec));
-                int mask = (int)Vector128.BitwiseAnd(seg, Vector128.LessThanOrEqual(tMin, Vector128.Create(bestT))).ExtractMostSignificantBits();
-                if (mask != 0)
-                {
-                    for (int i = 0; i < Width; i++)
-                    {
-                        if ((mask & (1 << i)) != 0)
-                        {
-                            int payload = block->Indices[i];
-                            if (payload != BvhAabb2D.EmptyLeafPayload)
-                            {
-                                float entryT = tMin.GetElement(i);
-                                if (entryT <= bestT)
-                                {
-                                    float nextBest = visitor.OnLeaf(payload, entryT, bestT);
-                                    if (nextBest < bestT)
-                                    {
-                                        bestT = nextBest;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        /// <summary>Returns true if any leaf AABB intersects the ray segment within <c>[0, maxT]</c>.</summary>
-        public bool RayCastAny(Vector2 origin, Vector2 displacement, float maxT = 1f)
-        {
-            if (_blockCount == 0 || maxT < 0f)
-            {
-                return false;
-            }
-
-            float invX = displacement.X != 0f ? 1f / displacement.X : float.MaxValue;
-            float invY = displacement.Y != 0f ? 1f / displacement.Y : float.MaxValue;
-            bool posX = invX >= 0f;
-            bool posY = invY >= 0f;
-            Vector128<float> orgX = Vector128.Create(origin.X);
-            Vector128<float> orgY = Vector128.Create(origin.Y);
-            Vector128<float> rdirX = Vector128.Create(invX);
-            Vector128<float> rdirY = Vector128.Create(invY);
-            Vector128<float> zero = Vector128<float>.Zero;
-            Vector128<float> maxTVec = Vector128.Create(maxT);
-            BvhAabb2D.Leaf* blocks = _blocks;
-
-            for (int b = 0; b < _blockCount; b++)
-            {
-                BvhAabb2D.Leaf* block = blocks + b;
-                Vector128<float> t0 = Vector128.Multiply(Vector128.Subtract(block->LowerX, orgX), rdirX);
-                Vector128<float> t1 = Vector128.Multiply(Vector128.Subtract(block->UpperX, orgX), rdirX);
-                Vector128<float> tMin = posX ? t0 : t1;
-                Vector128<float> tMax = posX ? t1 : t0;
-                t0 = Vector128.Multiply(Vector128.Subtract(block->LowerY, orgY), rdirY);
-                t1 = Vector128.Multiply(Vector128.Subtract(block->UpperY, orgY), rdirY);
-                tMin = Vector128.Max(tMin, posY ? t0 : t1);
-                tMax = Vector128.Min(tMax, posY ? t1 : t0);
-                int mask = (int)Vector128.LessThanOrEqual(Vector128.Max(tMin, zero), Vector128.Min(tMax, maxTVec)).ExtractMostSignificantBits();
-                for (int i = 0; i < Width; i++)
-                {
-                    if ((mask & (1 << i)) != 0 && block->Indices[i] != BvhAabb2D.EmptyLeafPayload)
-                    {
-                        return true;
-                    }
-                }
-            }
-            return false;
-        }
-
-        /// <summary>Visits all payloads whose AABB intersects the ray segment within <c>[0, maxT]</c>.</summary>
+        /// <summary>Visits ray candidates until the visitor stops.</summary>
         public void VisitRayAll<TVisitor>(Vector2 origin, Vector2 displacement, float maxT, ref TVisitor visitor)
+            where TVisitor : IBvhAabb2DLeafVisitor, allows ref struct =>
+            VisitSweepAabbAll(new(origin, origin), displacement, maxT, ref visitor);
+
+        /// <summary>Visits swept boxes near first and returns the tightened raw entry bound.</summary>
+        public float VisitSweepAabbClosest<TVisitor>(in BoundingBox2D startAabb, Vector2 displacement,
+            float maxT, ref TVisitor visitor)
+            where TVisitor : IBvhBoundVisitor, allows ref struct =>
+            VisitSweepAabbClosest(startAabb, displacement, maxT, maxT, ref visitor);
+
+        /// <summary>Continues a sweep with an existing bound, which may be negative for inside starts.</summary>
+        public float VisitSweepAabbClosest<TVisitor>(in BoundingBox2D startAabb, Vector2 displacement,
+            float segmentMaxT, float initialBestT, ref TVisitor visitor)
+            where TVisitor : IBvhBoundVisitor, allows ref struct
+        {
+            if (segmentMaxT < 0)
+                return initialBestT;
+
+            float best = MathF.Min(segmentMaxT, initialBestT);
+            return VisitOrdered(new(startAabb, displacement), best, ref visitor);
+        }
+
+        /// <summary>Visits every box touched during translation until the visitor stops.</summary>
+        public void VisitSweepAabbAll<TVisitor>(in BoundingBox2D startAabb, Vector2 displacement,
+            float maxT, ref TVisitor visitor)
             where TVisitor : IBvhAabb2DLeafVisitor, allows ref struct
         {
-            if (_blockCount == 0 || maxT < 0f)
-            {
-                return;
-            }
+            AllBoxes2D<TVisitor> all = new(visitor);
+            VisitSweepAabbClosest(startAabb, displacement, maxT, ref all);
+            visitor = all.Visitor;
+        }
 
-            float invX = displacement.X != 0f ? 1f / displacement.X : float.MaxValue;
-            float invY = displacement.Y != 0f ? 1f / displacement.Y : float.MaxValue;
-            bool posX = invX >= 0f;
-            bool posY = invY >= 0f;
-            Vector128<float> orgX = Vector128.Create(origin.X);
-            Vector128<float> orgY = Vector128.Create(origin.Y);
-            Vector128<float> rdirX = Vector128.Create(invX);
-            Vector128<float> rdirY = Vector128.Create(invY);
-            Vector128<float> zero = Vector128<float>.Zero;
-            Vector128<float> maxTVec = Vector128.Create(maxT);
-            BvhAabb2D.Leaf* blocks = _blocks;
+        /// <summary>Visits candidates near a point and returns the tightened squared distance bound.</summary>
+        public float VisitNearestAabb<TVisitor>(Vector2 point, float maxDistanceSquared, ref TVisitor visitor)
+            where TVisitor : IBvhBoundVisitor, allows ref struct =>
+            VisitNearestAabb(new BoundingBox2D(point, point), maxDistanceSquared, ref visitor);
 
-            for (int b = 0; b < _blockCount; b++)
+        /// <summary>Prunes branches farther from the query box than the best squared distance.</summary>
+        public float VisitNearestAabb<TVisitor>(in BoundingBox2D query, float maxDistanceSquared, ref TVisitor visitor)
+            where TVisitor : IBvhBoundVisitor, allows ref struct =>
+            VisitOrdered(new(query), maxDistanceSquared, ref visitor);
+
+        private float VisitOrdered<TVisitor>(in BvhQuery2D query, float best, ref TVisitor visitor)
+            where TVisitor : IBvhBoundVisitor, allows ref struct
+        {
+            // Sort a default-sized bucket together. Larger buckets use bounded batches.
+            const int blocksPerBatch = 4;
+            Span<BvhCandidate> stack = stackalloc BvhCandidate[Width * blocksPerBatch];
+            for (int b = 0; b < _blockCount && best != float.NegativeInfinity;)
             {
-                BvhAabb2D.Leaf* block = blocks + b;
-                Vector128<float> t0 = Vector128.Multiply(Vector128.Subtract(block->LowerX, orgX), rdirX);
-                Vector128<float> t1 = Vector128.Multiply(Vector128.Subtract(block->UpperX, orgX), rdirX);
-                Vector128<float> tMin = posX ? t0 : t1;
-                Vector128<float> tMax = posX ? t1 : t0;
-                t0 = Vector128.Multiply(Vector128.Subtract(block->LowerY, orgY), rdirY);
-                t1 = Vector128.Multiply(Vector128.Subtract(block->UpperY, orgY), rdirY);
-                tMin = Vector128.Max(tMin, posY ? t0 : t1);
-                tMax = Vector128.Min(tMax, posY ? t1 : t0);
-                int mask = (int)Vector128.LessThanOrEqual(Vector128.Max(tMin, zero), Vector128.Min(tMax, maxTVec)).ExtractMostSignificantBits();
-                for (int i = 0; i < Width; i++)
+                int end = Math.Min(b + blocksPerBatch, _blockCount);
+                int count = 0;
+                for (; b < end; b++)
                 {
-                    if ((mask & (1 << i)) != 0)
-                    {
-                        int payload = block->Indices[i];
-                        if (payload != BvhAabb2D.EmptyLeafPayload && !visitor.OnLeaf(payload))
-                        {
-                            return;
-                        }
-                    }
+                    var block = _blocks + b;
+                    uint mask = query.Measure(block->LowerX, block->UpperX, block->LowerY, block->UpperY,
+                        best, out var bounds);
+                    count = BvhCandidate.Push(stack, count, block->Indices, bounds, mask, sortedPrefix: count);
                 }
+                best = BvhCandidate.Visit(stack, 0, count, best, ref visitor);
             }
+            return best;
         }
 
         /// <inheritdoc/>

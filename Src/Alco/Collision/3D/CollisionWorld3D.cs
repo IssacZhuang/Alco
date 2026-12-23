@@ -1,251 +1,264 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics.CodeAnalysis;
-using System.Numerics;
 using System.Runtime.InteropServices;
-using Alco;
 
 namespace Alco;
 
-/// <summary>
-/// 3D collision world supporting both collider casting and ray casting against a BVH of targets.
-/// </summary>
-public unsafe class CollisionWorld3D : AutoDisposable
+/// <summary>Indexes static and dynamic 3D shapes. Queries may run concurrently between mutations.</summary>
+public sealed partial class CollisionWorld3D : AutoDisposable
 {
-
-    private readonly NativeBvh3D _bvh;
-
-    /// <summary>
-    /// Gets the BVH that indexes the collision targets.
-    /// </summary>
-    public NativeBvh3D Bvh => _bvh;
-
-    /// <summary>
-    /// Gets or sets the tree construction algorithm used by <see cref="BuildTree"/>; when null, the world's Morton builder is used.
-    /// The world owns and disposes the assigned builder, which keeps per-build scratch state and must not be shared between concurrent worlds.
-    /// </summary>
-    public IBvhBuilder3D? Builder { get; set; }
-
-    //the index of the target in the list is the index of the collider in the list
-    private readonly List<object> _targets = new List<object>();
-
-
-    private MiniHeap<ColliderBox3D> _targetBoxes;
-    private MiniHeap<ColliderSphere3D> _targetSpheres;
-    private NativeArrayList<ColliderRef3D> _targetColliders;
-
-
-    /// <summary>
-    /// Initializes an empty collision world.
-    /// </summary>
-    public CollisionWorld3D()
+    private struct Slot
     {
-        _bvh = new NativeBvh3D();
+        public ColliderHandle3D Handle;
+        public ColliderShape3D Shape;
+        public CollisionFilter Filter;
+        public object? Target;
+        public int SubShapeIndex;
+        public bool Enabled;
+        public bool IsStatic;
+        public int Node;
+        public int DenseIndex;
+        public int NextFree;
     }
 
-    /// <summary>
-    /// Adds a box-shaped collision target that casts can hit but that does not hit other objects.
-    /// </summary>
-    /// <param name="target">The object registered as the hit target.</param>
-    /// <param name="shape">The box shape of the target.</param>
-    public void PushCollisionTarget(object target, in ShapeBox3D shape)
-    {
-        ColliderBox3D* collider = _targetBoxes.Alloc(new ColliderBox3D
-        {
-            Shape = shape
-        });
+    private Slot[] _slots = new Slot[64];
+    private int _used;
+    private int _free = -1;
+    private readonly List<int> _dynamicIds = new();
+    private readonly List<int> _staticIds = new();
+    private readonly DynamicBvhAabb3D _dynamic;
+    private BoundingBox3D[] _buildBounds = [];
+    private int[] _buildHandles = [];
+    private readonly DynamicBvhAabb3D _liveStatic = new();
+    private readonly BvhAabb3D _static = new();
+    private readonly BvhAabb3DBuilder _builder = new();
+    private bool _staticDirty;
 
-        PushTargetCore(target, collider);
+    /// <summary>Creates a world with configurable dynamic padding.</summary>
+    public CollisionWorld3D(float dynamicFattenMargin = 0.1f)
+    {
+        _dynamic = new(fattenMargin: dynamicFattenMargin);
     }
 
-    /// <summary>
-    /// Adds a sphere-shaped collision target that casts can hit but that does not hit other objects.
-    /// </summary>
-    /// <param name="target">The object registered as the hit target.</param>
-    /// <param name="shape">The sphere shape of the target.</param>
-    public void PushCollisionTarget(object target, in ShapeSphere3D shape)
-    {
-        ColliderSphere3D* collider = _targetSpheres.Alloc(new ColliderSphere3D
-        {
-            shape = shape
-        });
+    /// <summary>Bytes held by the compiled tree and its build buffers.</summary>
+    public long NativeMemoryBytes => _static.NativeMemoryBytes + _builder.NativeMemoryBytes;
 
-        PushTargetCore(target, collider);
+    /// <summary>Compiles the live static tier into a four-wide tree.</summary>
+    public void CommitStaticChanges()
+    {
+        ObjectDisposedException.ThrowIf(IsDisposed, this);
+        if (!_staticDirty)
+            return;
+
+        _static.Build(GatherBounds(_staticIds), CollectionsMarshal.AsSpan(_staticIds), _builder);
+        _staticDirty = false;
     }
 
-    /// <summary>
-    /// Build the BVH tree for the targets using <see cref="Builder"/> (or the tree's default Morton builder).
-    /// </summary>
-    public void BuildTree()
+    /// <summary>Number of registered colliders, including disabled ones.</summary>
+    public int Count => StaticCount + DynamicCount;
+
+    /// <summary>Number of static registrations.</summary>
+    public int StaticCount => _staticIds.Count;
+
+    /// <summary>Number of dynamic registrations.</summary>
+    public int DynamicCount => _dynamicIds.Count;
+
+    /// <summary>Registers a collider and makes it immediately queryable.</summary>
+    public ColliderHandle3D Add(in ColliderDesc3D desc)
     {
-        if (Builder is { } builder)
+        ObjectDisposedException.ThrowIf(IsDisposed, this);
+        if (desc.Shape.Type == ShapeType3D.None)
+            throw new ArgumentException("A collider requires a shape.", nameof(desc));
+
+        if (_free < 0 && _used == _slots.Length)
+            Array.Resize(ref _slots, _used * 2);
+        int index = _free >= 0 ? _free : _used++;
+        ref var slot = ref _slots[index];
+        if (_free >= 0)
+            _free = slot.NextFree;
+        bool isStatic = desc.Motion == CollisionMotionType.Static;
+        var ids = isStatic ? _staticIds : _dynamicIds;
+        slot = new()
         {
-            _bvh.BuildTree(_targetColliders.AsSpan(), builder);
+            Handle = new(index, Math.Max(1, slot.Handle.Generation)),
+            Shape = desc.Shape,
+            Filter = desc.Filter,
+            Target = desc.Target,
+            SubShapeIndex = desc.SubShapeIndex,
+            Enabled = desc.Enabled,
+            IsStatic = isStatic,
+            DenseIndex = ids.Count
+        };
+        ids.Add(index);
+        var bounds = slot.Shape.GetBoundingBox();
+        if (isStatic)
+        {
+            slot.Node = _liveStatic.Insert(bounds, index);
+            _staticDirty = true;
         }
         else
-        {
-            _bvh.BuildTree(_targetColliders.AsSpan());
-        }
+            slot.Node = _dynamic.Insert(bounds, index);
+        return slot.Handle;
     }
 
-    /// <summary>
-    /// Casts a ray against the world and collects hits using the provided collector.
-    /// </summary>
-    /// <typeparam name="TCollector">The type of the collector.</typeparam>
-    /// <param name="collector">The collector to gather hit results.</param>
-    /// <param name="ray">The ray to cast.</param>
-    public void CastRay<TCollector>(ref TCollector collector, in Ray3D ray) where TCollector : IRayCastCollector3D
-    {
-        RayObjectCollectorAdapter<TCollector> adapter = new RayObjectCollectorAdapter<TCollector>(_targets, collector);
-        _bvh.CastRay(ray, ref adapter);
-        collector = adapter.UserCollector;
-    }
+    /// <summary>Checks that the handle still identifies the same registration.</summary>
+    public bool IsAlive(ColliderHandle3D handle) =>
+        handle.IsValid && (uint)handle.Index < (uint)_used && _slots[handle.Index].Handle == handle;
 
-    /// <summary>
-    /// Casts a sphere collider against the world and collects hits using the provided collector.
-    /// </summary>
-    /// <typeparam name="TCollector">The type of the collector.</typeparam>
-    /// <param name="collector">The collector to gather hit results.</param>
-    /// <param name="shape">The sphere shape to cast.</param>
-    public void CastSphere<TCollector>(ref TCollector collector, in ShapeSphere3D shape) where TCollector : ICollisionCastCollector
+    /// <summary>Replaces the geometry and immediately updates its index.</summary>
+    public bool UpdateShape(ColliderHandle3D handle, in ColliderShape3D shape)
     {
-        ObjectCollectorAdapter<TCollector> adapter = new ObjectCollectorAdapter<TCollector>(_targets, collector);
-        _bvh.CastSphere(shape, ref adapter);
-        collector = adapter.UserCollector;
-    }
-
-    /// <summary>
-    /// Casts a box collider against the world and collects hits using the provided collector.
-    /// </summary>
-    /// <typeparam name="TCollector">The type of the collector.</typeparam>
-    /// <param name="collector">The collector to gather hit results.</param>
-    /// <param name="shape">The box shape to cast.</param>
-    public void CastBox<TCollector>(ref TCollector collector, in ShapeBox3D shape) where TCollector : ICollisionCastCollector
-    {
-        ObjectCollectorAdapter<TCollector> adapter = new ObjectCollectorAdapter<TCollector>(_targets, collector);
-        _bvh.CastBox(shape, ref adapter);
-        collector = adapter.UserCollector;
-    }
-
-    /// <summary>
-    /// Casts a point against the world and collects hits using the provided collector.
-    /// </summary>
-    /// <typeparam name="TCollector">The type of the collector.</typeparam>
-    /// <param name="collector">The collector to gather hit results.</param>
-    /// <param name="point">The point to cast.</param>
-    public void CastPoint<TCollector>(ref TCollector collector, Vector3 point) where TCollector : ICollisionCastCollector
-    {
-        ObjectCollectorAdapter<TCollector> adapter = new ObjectCollectorAdapter<TCollector>(_targets, collector);
-        _bvh.CastPoint(point, ref adapter);
-        collector = adapter.UserCollector;
-    }
-
-    /// <summary>
-    /// Casts a ray against targets and returns the closest hit.
-    /// </summary>
-    public bool TryCastRayClosestHit<TTarget>(in Ray3D ray, [NotNullWhen(true)] out TTarget? hitTarget, out RaycastHit3D hit) where TTarget : class
-    {
-        hitTarget = null;
-        hit = default;
-
-        RayCastResult3D result = _bvh.CastRayClosestHit(ray);
-        if (!result.Hit)
-        {
+        if (!IsAlive(handle) || shape.Type == ShapeType3D.None)
             return false;
-        }
 
-        object obj = _targets[result.Collider.UserData];
-        if (obj is TTarget t)
+        ref var slot = ref _slots[handle.Index];
+        slot.Shape = shape;
+        var bounds = shape.GetBoundingBox();
+        if (slot.IsStatic)
+            _staticDirty |= _liveStatic.UpdateBounds(slot.Node, bounds);
+        else
+            _dynamic.UpdateBounds(slot.Node, bounds);
+        return true;
+    }
+
+    /// <summary>Changes the filter of a live collider.</summary>
+    public bool UpdateFilter(ColliderHandle3D handle, in CollisionFilter filter)
+    {
+        if (!IsAlive(handle))
+            return false;
+        _slots[handle.Index].Filter = filter;
+        return true;
+    }
+
+    /// <summary>Changes query participation without invalidating the handle.</summary>
+    public bool SetEnabled(ColliderHandle3D handle, bool enabled)
+    {
+        if (!IsAlive(handle))
+            return false;
+        _slots[handle.Index].Enabled = enabled;
+        return true;
+    }
+
+    /// <summary>Reads the shape of a live registration.</summary>
+    public bool TryGetShape(ColliderHandle3D handle, out ColliderShape3D shape)
+    {
+        bool alive = IsAlive(handle);
+        shape = alive ? _slots[handle.Index].Shape : default;
+        return alive;
+    }
+
+    /// <summary>Reads the filter of a live registration.</summary>
+    public bool TryGetFilter(ColliderHandle3D handle, out CollisionFilter filter)
+    {
+        bool alive = IsAlive(handle);
+        filter = alive ? _slots[handle.Index].Filter : default;
+        return alive;
+    }
+
+    /// <summary>Reads the target of a live registration.</summary>
+    public bool TryGetTarget(ColliderHandle3D handle, out object? target)
+    {
+        bool alive = IsAlive(handle);
+        target = alive ? _slots[handle.Index].Target : default;
+        return alive;
+    }
+
+    /// <summary>Removes a live registration. Stale handles have no effect.</summary>
+    public bool Remove(ColliderHandle3D handle)
+    {
+        if (!IsAlive(handle))
+            return false;
+
+        ref readonly var slot = ref _slots[handle.Index];
+        if (slot.IsStatic)
         {
-            hitTarget = t;
-            hit = result.HitInfo;
-            return true;
+            _liveStatic.Remove(slot.Node);
+            _staticDirty = true;
         }
-
-        return false;
+        else
+            _dynamic.Remove(slot.Node);
+        Release(handle.Index);
+        return true;
     }
 
-    /// <summary>
-    /// Removes all collision targets and their colliders.
-    /// </summary>
-    public void ClearTargets()
+    private void Release(int index)
     {
-        _targets.Clear();
-        _targetBoxes.Reset();
-        _targetSpheres.Reset();
-        _targetColliders.Clear();
+        ref var slot = ref _slots[index];
+        var ids = slot.IsStatic ? _staticIds : _dynamicIds;
+        int moved = ids[^1];
+        ids[slot.DenseIndex] = moved;
+        _slots[moved].DenseIndex = slot.DenseIndex;
+        ids.RemoveAt(ids.Count - 1);
+        int generation = slot.Handle.Generation;
+        slot = new()
+        {
+            Handle = new(-1, generation == int.MaxValue ? 1 : generation + 1),
+            NextFree = _free
+        };
+        _free = index;
     }
 
-    /// <summary>
-    /// Removes all collision targets and resets the world.
-    /// </summary>
-    public void ClearAll()
+    /// <summary>Rebuilds the dynamic tier in Morton order without changing world handles.</summary>
+    public void RebuildDynamicBulk()
     {
-        ClearTargets();
+        ObjectDisposedException.ThrowIf(IsDisposed, this);
+        if (_buildHandles.Length < DynamicCount)
+            _buildHandles = new int[Math.Max(DynamicCount, _buildHandles.Length * 2)];
+        _dynamic.BulkBuild(GatherBounds(_dynamicIds), CollectionsMarshal.AsSpan(_dynamicIds), _buildHandles);
+        for (int i = 0; i < DynamicCount; i++)
+            _slots[_dynamicIds[i]].Node = _buildHandles[i];
     }
 
-    private void PushTargetCore<T>(object target, T* collider) where T : unmanaged, ICollider3D
+    private ReadOnlySpan<BoundingBox3D> GatherBounds(List<int> ids)
     {
-        _targets.Add(target);
-        int targetIndex = _targets.Count - 1;
-        ColliderRef3D colliderRef = ColliderRef3D.Create(collider);
-        colliderRef.UserData = targetIndex;
-        _targetColliders.Add(colliderRef);
+        if (_buildBounds.Length < ids.Count)
+            _buildBounds = new BoundingBox3D[Math.Max(ids.Count, _buildBounds.Length * 2)];
+        for (int i = 0; i < ids.Count; i++)
+            _buildBounds[i] = _slots[ids[i]].Shape.GetBoundingBox();
+        return _buildBounds.AsSpan(0, ids.Count);
     }
 
+    /// <summary>Invalidates all dynamic handles and retains capacity for reuse.</summary>
+    public void ClearDynamic()
+    {
+        _dynamic.Clear();
+        while (_dynamicIds.Count > 0)
+            Release(_dynamicIds[^1]);
+    }
+
+    /// <summary>Invalidates all static handles and releases compiled buffers.</summary>
+    public void ClearStatic()
+    {
+        _static.Clear();
+        _liveStatic.Clear();
+        _builder.Clear();
+        _staticDirty = false;
+        while (_staticIds.Count > 0)
+            Release(_staticIds[^1]);
+    }
+
+    /// <summary>Invalidates all handles in both tiers.</summary>
+    public void Clear()
+    {
+        ClearDynamic();
+        ClearStatic();
+    }
+
+    /// <inheritdoc/>
     protected override void Dispose(bool disposing)
     {
-        _bvh.Dispose();
+        _static?.Dispose();
+        _builder.Dispose();
+        if (!disposing)
+            return;
 
-        _targetBoxes.Dispose();
-        _targetSpheres.Dispose();
-        _targetColliders.Dispose();
-
-        _targets.Clear();
-
-        (Builder as IDisposable)?.Dispose();
-        Builder = null;
-    }
-
-    // --- Internal Adapters ---
-
-    private struct ObjectCollectorAdapter<TUserCollector> : IBvhCollisionCollector3D
-        where TUserCollector : ICollisionCastCollector
-    {
-        private readonly List<object> _targets;
-        public TUserCollector UserCollector;
-
-        public ObjectCollectorAdapter(List<object> targets, TUserCollector userCollector)
-        {
-            _targets = targets;
-            UserCollector = userCollector;
-        }
-
-        public bool OnHit(ColliderCastResult3D result)
-        {
-            int id = result.Collider.UserData;
-            object target = _targets[id];
-            return UserCollector.OnHit(target);
-        }
-    }
-
-    private struct RayObjectCollectorAdapter<TUserCollector> : IBvhRayCastCollector3D
-        where TUserCollector : IRayCastCollector3D
-    {
-        private readonly List<object> _targets;
-        public TUserCollector UserCollector;
-
-        public RayObjectCollectorAdapter(List<object> targets, TUserCollector userCollector)
-        {
-            _targets = targets;
-            UserCollector = userCollector;
-        }
-
-        public bool OnHit(RayCastResult3D result)
-        {
-            int id = result.Collider.UserData;
-            object target = _targets[id];
-            return UserCollector.OnHit(target, result.HitInfo);
-        }
+        _dynamic.Clear();
+        _liveStatic.Clear();
+        _slots = [];
+        _used = 0;
+        _dynamicIds.Clear();
+        _staticIds.Clear();
+        _buildBounds = [];
+        _buildHandles = [];
     }
 }

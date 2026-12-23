@@ -310,17 +310,17 @@ namespace Alco.Test
             }
         }
 
-        /// <summary>Verifies ChunkedCollisionWorld2D finalization frees unmanaged BVH and worker scratch buffers when not disposed explicitly.</summary>
-        [Test(Description = "ChunkedCollisionWorld2D finalization releases unmanaged BVH and worker scratch buffers")]
+        /// <summary>Verifies CollisionWorld2D finalization frees unmanaged BVH and worker scratch buffers when not disposed explicitly.</summary>
+        [Test(Description = "CollisionWorld2D finalization releases unmanaged BVH and worker scratch buffers")]
         [NonParallelizable]
-        public void TestChunkedCollisionWorld2DFinalizationReleasesNativeMemory()
+        public void TestCollisionWorld2DFinalizationReleasesNativeMemory()
         {
             HashSet<IntPtr> baseline = SnapshotBvhBuilderAllocations();
 
             [MethodImpl(MethodImplOptions.NoInlining)]
-            static WeakReference<ChunkedCollisionWorld2D> CreateAndBuildWithoutDispose(JobScheduler scheduler)
+            static WeakReference<CollisionWorld2D> CreateAndBuildWithoutDispose(JobScheduler scheduler)
             {
-                ChunkedCollisionWorld2D world = new(chunkSize: 16, treeBuildThreshold: 4, tlasMode: ChunkedTlasMode2D.MortonSimd);
+                CollisionWorld2D world = new(chunkSize: 16, treeBuildThreshold: 4, tlasMode: ChunkedTlasMode2D.MortonSimd);
                 object target = new();
                 for (int cx = 0; cx < 4; cx++)
                 {
@@ -330,23 +330,23 @@ namespace Alco.Test
                         {
                             float x = cx * 16f + 1f + (i % 4) * 3f;
                             float y = cy * 16f + 1f + (i / 4) * 3f;
-                            world.Add(target, new ShapeBox2D(new Vector2(x, y), new Vector2(0.5f, 0.5f)));
+                            world.Add(new() { Target = target, Shape = ColliderShape2D.CreateBox(new(x, y), new(0.5f)) });
                         }
                     }
                 }
 
-                world.RebuildDirtyTrees(scheduler);
-                return new WeakReference<ChunkedCollisionWorld2D>(world);
+                world.CommitStaticChanges(scheduler);
+                return new WeakReference<CollisionWorld2D>(world);
             }
 
             using JobScheduler scheduler = new(frameWorkerCount: 4, backgroundWorkerCount: 1);
-            WeakReference<ChunkedCollisionWorld2D> worldRef = CreateAndBuildWithoutDispose(scheduler);
+            WeakReference<CollisionWorld2D> worldRef = CreateAndBuildWithoutDispose(scheduler);
             ForceFullGc();
 
-            Assert.That(worldRef.TryGetTarget(out _), Is.False, "ChunkedCollisionWorld2D should be garbage-collected");
+            Assert.That(worldRef.TryGetTarget(out _), Is.False, "CollisionWorld2D should be garbage-collected");
             HashSet<IntPtr> remaining = SnapshotBvhBuilderAllocations();
             remaining.ExceptWith(baseline);
-            Assert.That(remaining, Is.Empty, "ChunkedCollisionWorld2D finalizer leaked BvhAabb2DBuilder native buffers");
+            Assert.That(remaining, Is.Empty, "CollisionWorld2D finalizer leaked BvhAabb2DBuilder native buffers");
         }
     }
 }
