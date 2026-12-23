@@ -42,10 +42,69 @@ internal sealed unsafe partial class MetalTextureHeapOwner : GPUTextureHeapOwner
 
 internal sealed unsafe partial class MetalTexture : GPUTexture
 {
+    private readonly record struct TextureViewKey(
+        Mtl.MTLPixelFormat PixelFormat,
+        Mtl.MTLTextureType TextureType,
+        uint BaseMip,
+        uint MipCount,
+        uint BaseLayer,
+        uint LayerCount);
+
+    private struct CachedTextureView
+    {
+        public TextureViewKey Key;
+        public Mtl.MTLTexture View;
+        public ulong Id;
+    }
+
     internal MetalDevice Owner = null!;
     internal Mtl.MTLTexture Native;
     internal TextureDesc Desc;
     internal MetalSwapchain? Swapchain;
+    private List<CachedTextureView>? OwnedViews;
+
+    /// <summary>Returns the GPU resource ID for a descriptor view, creating and caching a texture view only when needed.</summary>
+    public ulong GetDescriptorResourceId(TextureDescriptorType type, in TextureDescriptorDesc desc)
+    {
+        Mtl.MTLPixelFormat baseFormat = MetalInterop.PixelFormat(Desc.Format);
+        Mtl.MTLPixelFormat pixelFormat = desc.Format == Format.Undefined ? baseFormat : MetalInterop.PixelFormat(desc.Format);
+        if (desc.Aspect == TextureAspect.Stencil && Desc.Format == Format.D32FloatS8Uint)
+            pixelFormat = Mtl.MTLPixelFormat.X32Stencil8;
+        Mtl.MTLTextureType baseType = Native.TextureType;
+        Mtl.MTLTextureType textureType = baseType;
+        if (type == TextureDescriptorType.Storage && (textureType == Mtl.MTLTextureType.Cube || textureType == Mtl.MTLTextureType.CubeArray))
+            textureType = Mtl.MTLTextureType.Type2DArray;
+        uint mipCount = desc.MipCount != 0 ? desc.MipCount : Desc.MipLevels - desc.BaseMip;
+        uint layerCount = desc.LayerCount != 0 ? desc.LayerCount : Desc.LayerCount - desc.BaseLayer;
+
+        if (pixelFormat == baseFormat && textureType == baseType &&
+            desc.BaseMip == 0 && mipCount == Desc.MipLevels &&
+            desc.BaseLayer == 0 && layerCount == Desc.LayerCount)
+        {
+            ulong nativeId = Native.GpuResourceID._impl;
+            Debug.Assert(nativeId != 0);
+            return nativeId;
+        }
+
+        TextureViewKey key = new(pixelFormat, textureType, desc.BaseMip, mipCount, desc.BaseLayer, layerCount);
+        lock (Owner.TextureViewsLock)
+        {
+            if (OwnedViews != null)
+            {
+                for (int i = 0; i < OwnedViews.Count; ++i)
+                    if (OwnedViews[i].Key == key) return OwnedViews[i].Id;
+            }
+            Mtl.NSRange levels = new() { location = desc.BaseMip, length = mipCount };
+            Mtl.NSRange slices = new() { location = desc.BaseLayer, length = layerCount };
+            Mtl.MTLTexture view = Native.NewTextureView(pixelFormat, textureType, levels, slices);
+            if (view.NativePtr == 0) throw MetalBackend.CreationFailure(default, "texture descriptor view");
+            if (Owner.ShaderValidation) MetalBackend.AddResident(Owner, view);
+            ulong viewId = view.GpuResourceID._impl;
+            Debug.Assert(viewId != 0);
+            (OwnedViews ??= []).Add(new CachedTextureView { Key = key, View = view, Id = viewId });
+            return viewId;
+        }
+    }
 
     /// <summary>Creates a render-target view.</summary>
     /// <param name="desc">The attachment mip level and slice.</param>
@@ -69,6 +128,16 @@ internal sealed unsafe partial class MetalTexture : GPUTexture
     {
         using Mtl.NSAutoreleasePool pool = new();
         Debug.Assert(Swapchain == null, "swapchain textures are borrowed");
+        if (OwnedViews != null)
+        {
+            for (int i = 0; i < OwnedViews.Count; ++i)
+            {
+                Mtl.MTLTexture view = OwnedViews[i].View;
+                if (Owner.ShaderValidation) MetalBackend.RemoveResident(Owner, view);
+                view.Dispose();
+            }
+            OwnedViews = null;
+        }
         if (Owner.ShaderValidation) MetalBackend.RemoveResident(Owner, Native);
         Native.Dispose();
     }
@@ -103,22 +172,43 @@ internal sealed unsafe partial class MetalRenderView : GPURenderView
 
 internal sealed unsafe partial class MetalTextureDescriptorHeap : GPUTextureDescriptorHeap, IStreamingTextureHeap
 {
-    internal MetalDevice Owner = null!;
-    internal Mtl.MTLTextureViewPool Pool;
-    internal GPUHeap ResourceIds;
-    internal ulong BaseId;
+    private readonly MetalDevice Owner;
+    private readonly GPUHeap ResourceIds;
+    private Dictionary<uint, ulong>? DeferredIds;
+
+    /// <summary>Creates a descriptor heap backed by a GPU table of texture resource IDs.</summary>
+    public MetalTextureDescriptorHeap(MetalDevice owner, uint capacity, GPUHeap resourceIds)
+    {
+        Owner = owner;
+        Capacity = capacity;
+        ResourceIds = resourceIds;
+    }
+
+    /// <summary>Owning Metal device.</summary>
+    public MetalDevice Device => Owner;
 
     /// <summary>GPU address of the shader-visible texture IDs.</summary>
     public ulong ResourceIdsAddress => ((MetalGpuHeapOwner)ResourceIds.Owner!).Address;
 
     private ulong* Ids => (ulong*)ResourceIds.Range.Cpu;
 
-    void IStreamingTextureHeap.SetPlaceholder(uint index, uint placeholderIndex) => Ids[index] = BaseId + placeholderIndex;
+    void IStreamingTextureHeap.SetPlaceholder(uint index, uint placeholderIndex)
+    {
+        Debug.Assert(index < Capacity && placeholderIndex < Capacity);
+        ulong actualId = Ids[index];
+        ulong placeholderId = Ids[placeholderIndex];
+        Debug.Assert(actualId != 0 && placeholderId != 0);
+        (DeferredIds ??= [])[index] = actualId;
+        Ids[index] = placeholderId;
+    }
 
     void IStreamingTextureHeap.Publish(UploadQueue uploads, uint index)
     {
         // Earlier frames can still read this slot. Order the ID change with the final texel upload on the GPU.
-        ulong id = BaseId + index;
+        Debug.Assert(index < Capacity);
+        ulong id = 0;
+        bool found = DeferredIds != null && DeferredIds.Remove(index, out id);
+        Debug.Assert(found && id != 0);
         uploads.UploadBuffer(ResourceIds.Range.GPURange.Slice((ulong)index * sizeof(ulong), sizeof(ulong)),
             MemoryMarshal.AsBytes(new ReadOnlySpan<ulong>(in id)));
     }
@@ -127,8 +217,8 @@ internal sealed unsafe partial class MetalTextureDescriptorHeap : GPUTextureDesc
     public override void Destroy()
     {
         using Mtl.NSAutoreleasePool pool = new();
+        DeferredIds?.Clear();
         ResourceIds.Destroy();
-        Pool.Dispose();
     }
 
     /// <summary>Binds a texture view into one heap slot.</summary>
@@ -141,44 +231,28 @@ internal sealed unsafe partial class MetalTextureDescriptorHeap : GPUTextureDesc
         MetalTexture metalTexture = (MetalTexture)texture;
         using Mtl.NSAutoreleasePool pool = new();
         Debug.Assert(index < Capacity && metalTexture.Owner == Owner && metalTexture.Swapchain == null);
-        Mtl.MTLTextureViewDescriptor view = new();
-        view.PixelFormat = MetalInterop.PixelFormat(desc.Format == Format.Undefined ? metalTexture.Desc.Format : desc.Format);
-        if (desc.Aspect == TextureAspect.Stencil && metalTexture.Desc.Format == Format.D32FloatS8Uint) view.PixelFormat = Mtl.MTLPixelFormat.X32Stencil8;
-        view.TextureType = metalTexture.Native.TextureType;
-        if (type == TextureDescriptorType.Storage && (view.TextureType == Mtl.MTLTextureType.Cube || view.TextureType == Mtl.MTLTextureType.CubeArray))
-            view.TextureType = Mtl.MTLTextureType.Type2DArray;
-        view.LevelRange = new Mtl.NSRange { location = desc.BaseMip, length = desc.MipCount != 0 ? desc.MipCount : metalTexture.Desc.MipLevels - desc.BaseMip };
-        view.SliceRange = new Mtl.NSRange
-        {
-            location = desc.BaseLayer,
-            length = desc.LayerCount != 0 ? desc.LayerCount : metalTexture.Desc.LayerCount - desc.BaseLayer,
-        };
-        Mtl.MTLResourceID resource = Pool.SetTextureView(metalTexture.Native, view, index);
-        Debug.Assert(resource._impl == BaseId + index);
-        Ids[index] = resource._impl;
-        view.Dispose();
+        DeferredIds?.Remove(index);
+        Ids[index] = metalTexture.GetDescriptorResourceId(type, in desc);
     }
 
     /// <summary>Copies heap slots into another heap.</summary>
     public override void CopyTextureDescriptors(uint sourceIndex, GPUTextureDescriptorHeap destination, uint destinationIndex, uint count)
     {
         MetalTextureDescriptorHeap destinationHeap = (MetalTextureDescriptorHeap)destination;
-        using Mtl.NSAutoreleasePool pool = new();
         Debug.Assert(Owner == destinationHeap.Owner && sourceIndex + count <= Capacity && destinationIndex + count <= destinationHeap.Capacity);
         if (count == 0 || (this == destinationHeap && sourceIndex == destinationIndex)) return;
-        if (this == destinationHeap && destinationIndex > sourceIndex && destinationIndex < sourceIndex + count)
+        bool backwards = this == destinationHeap && destinationIndex > sourceIndex;
+        for (uint n = 0; n < count; ++n)
         {
-            for (uint i = count; i != 0; --i)
-                destinationHeap.Pool.CopyResourceViewsFromPool(Pool, new Mtl.NSRange { location = sourceIndex + i - 1, length = 1 }, destinationIndex + i - 1);
+            uint i = backwards ? count - 1 - n : n;
+            uint src = sourceIndex + i;
+            uint dst = destinationIndex + i;
+            destinationHeap.Ids[dst] = Ids[src];
+            if (DeferredIds != null && DeferredIds.TryGetValue(src, out ulong deferredId))
+                (destinationHeap.DeferredIds ??= [])[dst] = deferredId;
+            else
+                destinationHeap.DeferredIds?.Remove(dst);
         }
-        else if (this == destinationHeap && sourceIndex > destinationIndex && sourceIndex < destinationIndex + count)
-        {
-            for (uint i = 0; i < count; ++i)
-                destinationHeap.Pool.CopyResourceViewsFromPool(Pool, new Mtl.NSRange { location = sourceIndex + i, length = 1 }, destinationIndex + i);
-        }
-        else destinationHeap.Pool.CopyResourceViewsFromPool(Pool, new Mtl.NSRange { location = sourceIndex, length = count }, destinationIndex);
-        for (uint i = 0; i < count; ++i)
-            destinationHeap.Ids[destinationIndex + i] = destinationHeap.BaseId + destinationIndex + i;
     }
 }
 
@@ -482,24 +556,12 @@ internal sealed unsafe partial class MetalDevice : GPUDevice
     /// <returns>The descriptor heap.</returns>
     public override GPUTextureDescriptorHeap CreateTextureDescriptorHeap(uint capacity)
     {
+        // Avoid MTLTextureViewPool: macOS 26.5.1 (25F80) AGXMetalG16G corrupts device texture lookups when a view pool is allocated.
         using Mtl.NSAutoreleasePool pool = new();
-        using Mtl.MTLResourceViewPoolDescriptor viewPoolDescriptor = new() { ResourceViewCount = capacity };
-        if (viewPoolDescriptor.NativePtr == 0) throw MetalBackend.CreationFailure(default, "texture descriptor heap descriptor");
-        MetalTextureDescriptorHeap result = new() { Owner = this, Capacity = capacity };
-        try
-        {
-            Mtl.NSError error = default;
-            result.Pool = MtlDevice.NewTextureViewPool(viewPoolDescriptor, ref error);
-            if (result.Pool.NativePtr == 0) throw MetalBackend.CreationFailure(error, "texture descriptor heap");
-            result.BaseId = result.Pool.BaseResourceID._impl;
-            result.ResourceIds = CreateGPUHeap((ulong)capacity * sizeof(ulong));
-        }
-        catch (GPUException)
-        {
-            result.Pool.Dispose();
-            throw;
-        }
-        return result;
+        ulong byteCount = (ulong)capacity * sizeof(ulong);
+        GPUHeap resourceIds = CreateGPUHeap(byteCount);
+        NativeMemory.Clear(resourceIds.Range.Cpu, (nuint)byteCount);
+        return new MetalTextureDescriptorHeap(this, capacity, resourceIds);
     }
 
     /// <summary>Creates a sampler descriptor heap.</summary>

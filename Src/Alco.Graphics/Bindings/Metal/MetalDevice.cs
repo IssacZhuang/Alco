@@ -155,11 +155,6 @@ namespace Metal
             return new(ObjectiveCRuntime.IntPtr_objc_msgSend(NativePtr, sel_newSharedEvent));
         }
 
-        public MTLTextureViewPool NewTextureViewPool(MTLResourceViewPoolDescriptor descriptor, ref NSError error)
-        {
-            return new(ObjectiveCRuntime.IntPtr_objc_msgSend(NativePtr, sel_newTextureViewPoolWithDescriptorerror, descriptor, ref error.NativePtr));
-        }
-
         public bool SupportsFamily(MTLGPUFamily gpuFamily)
         {
             return ObjectiveCRuntime.bool_objc_msgSend(NativePtr, sel_supportsFamily, (long)gpuFamily);
@@ -188,7 +183,6 @@ namespace Metal
         private static readonly Selector sel_newResidencySetWithDescriptorerror = "newResidencySetWithDescriptor:error:";
         private static readonly Selector sel_newSamplerStateWithDescriptor = "newSamplerStateWithDescriptor:";
         private static readonly Selector sel_newSharedEvent = "newSharedEvent";
-        private static readonly Selector sel_newTextureViewPoolWithDescriptorerror = "newTextureViewPoolWithDescriptor:error:";
         private static readonly Selector sel_registryID = "registryID";
         private static readonly Selector sel_release = "release";
         private static readonly Selector sel_supportsBCTextureCompression = "supportsBCTextureCompression";

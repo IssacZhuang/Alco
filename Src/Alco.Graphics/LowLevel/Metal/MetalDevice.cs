@@ -151,6 +151,7 @@ internal sealed unsafe partial class MetalDevice : GPUDevice
     internal bool Headless;
     internal int SwapchainCount;
     internal readonly Lock ResidencyLock = new();
+    internal readonly Lock TextureViewsLock = new();
     internal CounterPage CounterPages = null!;
     internal int CounterPageCount;
     internal bool ShaderValidation;

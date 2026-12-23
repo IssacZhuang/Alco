@@ -477,7 +477,7 @@ internal sealed unsafe partial class MetalCommandBuffer : GPUCommandBuffer
     {
         MetalTextureDescriptorHeap textureHeap = (MetalTextureDescriptorHeap)heap;
         using Mtl.NSAutoreleasePool autorelease = new();
-        Debug.Assert(Recording && textureHeap.Owner == Owner);
+        Debug.Assert(Recording && textureHeap.Device == Owner);
         TextureHeapAddress = textureHeap.ResourceIdsAddress;
         Arguments.SetAddress(TextureHeapAddress, MetalInterop.ArgTextureHeapIndex);
     }

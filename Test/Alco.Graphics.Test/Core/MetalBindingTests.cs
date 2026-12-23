@@ -27,7 +27,7 @@ internal static unsafe class MetalBindingTests
             .Where(static t => t.Namespace == "Metal" && !t.IsNested)
             .ToArray();
 
-        const int bindingTypeCount = 127;
+        const int bindingTypeCount = 123;
         check(metalTypes.Length == bindingTypeCount, $"Metal binding top-level type count == {bindingTypeCount} (got {metalTypes.Length})");
         check(metalTypes.All(static t => t.IsNotPublic), "All top-level Metal binding types are internal");
 

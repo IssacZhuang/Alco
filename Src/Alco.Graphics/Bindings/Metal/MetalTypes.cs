@@ -323,13 +323,22 @@ namespace Metal
             ObjectiveCRuntime.objc_msgSend(NativePtr, sel_release);
         }
 
+        public MTLResourceID GpuResourceID => ObjectiveCRuntime.MTLResourceID_objc_msgSend(NativePtr, sel_gpuResourceID);
+
         public ulong Height => ObjectiveCRuntime.ulong_objc_msgSend(NativePtr, sel_height);
 
         public MTLTextureType TextureType => (MTLTextureType)ObjectiveCRuntime.ulong_objc_msgSend(NativePtr, sel_textureType);
 
         public ulong Width => ObjectiveCRuntime.ulong_objc_msgSend(NativePtr, sel_width);
 
+        public MTLTexture NewTextureView(MTLPixelFormat pixelFormat, MTLTextureType textureType, NSRange levelRange, NSRange sliceRange)
+        {
+            return new(ObjectiveCRuntime.IntPtr_objc_msgSend(NativePtr, sel_newTextureViewWithPixelFormattextureTypelevelsslices, (ulong)pixelFormat, (ulong)textureType, levelRange, sliceRange));
+        }
+
+        private static readonly Selector sel_gpuResourceID = "gpuResourceID";
         private static readonly Selector sel_height = "height";
+        private static readonly Selector sel_newTextureViewWithPixelFormattextureTypelevelsslices = "newTextureViewWithPixelFormat:textureType:levels:slices:";
         private static readonly Selector sel_release = "release";
         private static readonly Selector sel_textureType = "textureType";
         private static readonly Selector sel_width = "width";
@@ -421,125 +430,6 @@ namespace Metal
         private static readonly Selector sel_setUsage = "setUsage:";
         private static readonly Selector sel_setWidth = "setWidth:";
         private static readonly Selector sel_usage = "usage";
-    }
-
-    internal struct MTLTextureViewDescriptor : IDisposable
-    {
-        public IntPtr NativePtr;
-
-        public static implicit operator IntPtr(MTLTextureViewDescriptor obj) => obj.NativePtr;
-
-        public MTLTextureViewDescriptor()
-        {
-            var cls = new ObjectiveCClass("MTLTextureViewDescriptor");
-            NativePtr = cls.AllocInit();
-        }
-
-        public void Dispose()
-        {
-            ObjectiveCRuntime.objc_msgSend(NativePtr, sel_release);
-        }
-
-        public NSRange LevelRange
-        {
-            set => ObjectiveCRuntime.objc_msgSend(NativePtr, sel_setLevelRange, value);
-        }
-
-        public MTLPixelFormat PixelFormat
-        {
-            set => ObjectiveCRuntime.objc_msgSend(NativePtr, sel_setPixelFormat, (ulong)value);
-        }
-
-        public NSRange SliceRange
-        {
-            set => ObjectiveCRuntime.objc_msgSend(NativePtr, sel_setSliceRange, value);
-        }
-
-        public MTLTextureType TextureType
-        {
-            get => (MTLTextureType)ObjectiveCRuntime.ulong_objc_msgSend(NativePtr, sel_textureType);
-            set => ObjectiveCRuntime.objc_msgSend(NativePtr, sel_setTextureType, (ulong)value);
-        }
-
-        private static readonly Selector sel_release = "release";
-        private static readonly Selector sel_setLevelRange = "setLevelRange:";
-        private static readonly Selector sel_setPixelFormat = "setPixelFormat:";
-        private static readonly Selector sel_setSliceRange = "setSliceRange:";
-        private static readonly Selector sel_setTextureType = "setTextureType:";
-        private static readonly Selector sel_textureType = "textureType";
-    }
-
-    internal struct MTLResourceViewPool : IDisposable
-    {
-        public IntPtr NativePtr;
-
-        public static implicit operator IntPtr(MTLResourceViewPool obj) => obj.NativePtr;
-
-        public MTLResourceViewPool(IntPtr ptr) => NativePtr = ptr;
-
-        public void Dispose()
-        {
-            ObjectiveCRuntime.objc_msgSend(NativePtr, sel_release);
-        }
-
-        private static readonly Selector sel_release = "release";
-    }
-
-    internal struct MTLResourceViewPoolDescriptor : IDisposable
-    {
-        public IntPtr NativePtr;
-
-        public static implicit operator IntPtr(MTLResourceViewPoolDescriptor obj) => obj.NativePtr;
-
-        public MTLResourceViewPoolDescriptor()
-        {
-            var cls = new ObjectiveCClass("MTLResourceViewPoolDescriptor");
-            NativePtr = cls.AllocInit();
-        }
-
-        public void Dispose()
-        {
-            ObjectiveCRuntime.objc_msgSend(NativePtr, sel_release);
-        }
-
-        public ulong ResourceViewCount
-        {
-            set => ObjectiveCRuntime.objc_msgSend(NativePtr, sel_setResourceViewCount, value);
-        }
-
-        private static readonly Selector sel_release = "release";
-        private static readonly Selector sel_setResourceViewCount = "setResourceViewCount:";
-    }
-
-    internal struct MTLTextureViewPool : IDisposable
-    {
-        public IntPtr NativePtr;
-
-        public static implicit operator MTLResourceViewPool(MTLTextureViewPool obj) => new(obj.NativePtr);
-
-        public MTLTextureViewPool(IntPtr ptr) => NativePtr = ptr;
-
-        public void Dispose()
-        {
-            ObjectiveCRuntime.objc_msgSend(NativePtr, sel_release);
-        }
-
-        public MTLResourceID BaseResourceID => ObjectiveCRuntime.MTLResourceID_objc_msgSend(NativePtr, sel_baseResourceID);
-
-        public MTLResourceID CopyResourceViewsFromPool(MTLResourceViewPool sourcePool, NSRange sourceRange, ulong destinationIndex)
-        {
-            return ObjectiveCRuntime.MTLResourceID_objc_msgSend(NativePtr, sel_copyResourceViewsFromPoolsourceRangedestinationIndex, sourcePool, sourceRange, destinationIndex);
-        }
-
-        public MTLResourceID SetTextureView(MTLTexture texture, MTLTextureViewDescriptor descriptor, ulong index)
-        {
-            return ObjectiveCRuntime.MTLResourceID_objc_msgSend(NativePtr, sel_setTextureViewdescriptoratIndex, texture, descriptor, index);
-        }
-
-        private static readonly Selector sel_baseResourceID = "baseResourceID";
-        private static readonly Selector sel_copyResourceViewsFromPoolsourceRangedestinationIndex = "copyResourceViewsFromPool:sourceRange:destinationIndex:";
-        private static readonly Selector sel_release = "release";
-        private static readonly Selector sel_setTextureViewdescriptoratIndex = "setTextureView:descriptor:atIndex:";
     }
 
     internal struct MTLSamplerDescriptor : IDisposable
