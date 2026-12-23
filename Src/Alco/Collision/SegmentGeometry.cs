@@ -1,10 +1,32 @@
 using System;
+using System.Runtime.CompilerServices;
 
 namespace Alco;
 
 /// <summary>Segment projections and rounded ray intersections in two or three dimensions.</summary>
 internal static class SegmentGeometry
 {
+    /// <summary>Clips one closed slab and remembers its entering face.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void Slab(double origin, double delta, double min, double max, int axis,
+        ref double enter, ref double exit, ref int face)
+    {
+        if (delta == 0)
+        {
+            if (origin < min || origin > max)
+                exit = double.NegativeInfinity;
+            return;
+        }
+        double near = ((delta > 0 ? min : max) - origin) / delta;
+        double far = ((delta > 0 ? max : min) - origin) / delta;
+        if (near >= enter)
+        {
+            enter = near;
+            face = axis;
+        }
+        exit = Math.Min(exit, far);
+    }
+
     /// <summary>Returns the nearest point on a closed segment.</summary>
     public static WideVector Project(WideVector p, WideVector a, WideVector b)
     {
@@ -67,19 +89,13 @@ internal static class SegmentGeometry
     public static bool TryRayCapsule(WideVector origin, WideVector delta, WideVector a, WideVector b,
         double radius, double maxT, out double time, out WideVector normal)
     {
+        // A valid entering point on the finite cylinder is already on the convex hull.
+        if (TryRayCylinder(origin, delta, a, b, radius, maxT, out time, out normal))
+            return true;
+
         bool found = TryRaySphere(origin - a, delta, radius, maxT, out time, out normal);
-        var axis = b - a;
-        if (axis.Squared == 0)
-            return found;
-
-        if (TryRaySphere(origin - b, delta, radius, found ? time : maxT, out double t, out var n))
-        {
-            time = t;
-            normal = n;
-            found = true;
-        }
-
-        if (!TryRayCylinder(origin, delta, a, b, radius, found ? time : maxT, out t, out n))
+        if ((b - a).Squared == 0 ||
+            !TryRaySphere(origin - b, delta, radius, found ? time : maxT, out double t, out var n))
             return found;
 
         time = t;

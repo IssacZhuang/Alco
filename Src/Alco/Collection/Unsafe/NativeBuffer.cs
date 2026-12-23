@@ -120,7 +120,6 @@ namespace Alco
             if (_isDisposed) return;
             _isDisposed = true;
             FreeMemory();
-            GC.SuppressFinalize(this);
         }
 
         /// <summary>

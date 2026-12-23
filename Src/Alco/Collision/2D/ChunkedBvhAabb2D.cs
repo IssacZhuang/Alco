@@ -1,8 +1,8 @@
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Threading;
 
 namespace Alco
 {
@@ -178,6 +178,7 @@ namespace Alco
         private ref struct OverlapChunks<TVisitor>(ChunkedBvhAabb2D owner, BoundingBox2D query, TVisitor visitor)
             : IBvhAabb2DLeafVisitor where TVisitor : IBvhAabb2DLeafVisitor, allows ref struct
         {
+            /// <summary>Propagates cancellation across chunks.</summary>
             public LeafForwarder<TVisitor> Inner = new(visitor);
 
             /// <inheritdoc/>
@@ -199,6 +200,35 @@ namespace Alco
                     tree.VisitOverlapAabb(query, ref Inner);
                 else
                     chunk.FlatBucket!.VisitOverlapAabb(query, ref Inner);
+                return !Inner.Stopped;
+            }
+        }
+
+        private ref struct AllSweepChunks<TVisitor>(ChunkedBvhAabb2D owner, BoundingBox2D start, Vector2 delta,
+            float maxT, TVisitor visitor) : IBvhAabb2DLeafVisitor where TVisitor : IBvhAabb2DLeafVisitor, allows ref struct
+        {
+            /// <summary>Propagates cancellation across chunks.</summary>
+            public LeafForwarder<TVisitor> Inner = new(visitor);
+
+            /// <inheritdoc/>
+            public bool OnLeaf(int payload)
+            {
+                var chunk = owner._chunks[payload];
+                if (chunk.AccelerationDirty)
+                {
+                    var query = new BvhQuery2D(start, delta);
+                    for (int i = 0; i < chunk.Count; i++)
+                    {
+                        ref readonly var entry = ref owner._entries[chunk.EntrySlots[i]];
+                        if (query.TryMeasure(entry.Bounds, maxT, out _) && !Inner.OnLeaf(entry.Payload))
+                            return false;
+                    }
+                    return true;
+                }
+                if (chunk.TreeBvh is { LeafCount: > 0 } tree)
+                    tree.VisitSweepAabbAll(start, delta, maxT, ref Inner);
+                else
+                    chunk.FlatBucket!.VisitSweepAabbAll(start, delta, maxT, ref Inner);
                 return !Inner.Stopped;
             }
         }
@@ -265,10 +295,14 @@ namespace Alco
 
         private sealed class BlasWorkerScratch : IDisposable
         {
+            /// <summary>Reusable native build buffers.</summary>
             public readonly BvhAabb2DBuilder Builder = new();
+            /// <summary>Gathered chunk bounds.</summary>
             public BoundingBox2D[] Bounds = new BoundingBox2D[16];
+            /// <summary>Gathered chunk payloads.</summary>
             public int[] Payloads = new int[16];
 
+            /// <summary>Reserves space for a chunk.</summary>
             public void EnsureCapacity(int count)
             {
                 if (Bounds.Length < count)
@@ -279,16 +313,36 @@ namespace Alco
                 }
             }
 
+            /// <inheritdoc/>
             public void Dispose() => Builder.Dispose();
         }
 
         private sealed class ParallelBlasCommitJob(ChunkedBvhAabb2D owner) : IBatchRangeJob
         {
-            public int Count => owner._commitBatchChunks.Count;
+            private int _next;
 
+            /// <summary>Number of independent builders for this commit.</summary>
+            public int Count { get; private set; }
+
+            /// <summary>Resets the work queue before scheduling the workers.</summary>
+            public void Reset(int workers)
+            {
+                Count = workers;
+                _next = -1;
+            }
+
+            /// <inheritdoc/>
             public void Execute(int startIndex, int count)
             {
-                owner.RebuildCommitBatchRange(startIndex, count);
+                // Each job index owns a builder. Claim chunks as workers finish to balance uneven loads.
+                var scratch = owner._workerScratchPool[startIndex];
+                int i;
+                while ((i = Interlocked.Increment(ref _next)) < owner._commitBatchChunks.Count)
+                {
+                    Chunk chunk = owner._commitBatchChunks[i];
+                    owner.RebuildChunkBlasWithScratch(chunk, scratch);
+                    chunk.AccelerationDirty = false;
+                }
             }
         }
 
@@ -301,7 +355,7 @@ namespace Alco
         private readonly List<Chunk> _chunks = new();
         private readonly List<Chunk> _dirtyChunks = new();
         private readonly List<Chunk> _commitBatchChunks = new();
-        private readonly ConcurrentStack<BlasWorkerScratch> _workerScratchPool = new();
+        private readonly List<BlasWorkerScratch> _workerScratchPool = new();
         private readonly DynamicBvhAabb2D _dynamicTlas = new(initialCapacity: 128, fattenMargin: 0f);
         private readonly BvhAabb2D _simdTlas = new();
         private readonly BvhAabb2DBuilder _sharedBuilder = new();
@@ -583,11 +637,7 @@ namespace Alco
                 return false;
             }
 
-            if (chunk.BoundsDirty)
-            {
-                RecomputeChunkBounds(chunk);
-            }
-            looseBounds = chunk.LooseBounds;
+            looseBounds = chunk.BoundsDirty ? MeasureChunkBounds(chunk) : chunk.LooseBounds;
             return true;
         }
 
@@ -652,6 +702,10 @@ namespace Alco
             if (batchCount > 2 && scheduler != null && !scheduler.IsDisposed)
             {
                 _parallelBlasCommitJob ??= new ParallelBlasCommitJob(this);
+                int workers = Math.Min(batchCount, scheduler.FrameWorkerCount + 1);
+                while (_workerScratchPool.Count < workers)
+                    _workerScratchPool.Add(new());
+                _parallelBlasCommitJob.Reset(workers);
                 JobHandle handle = scheduler.ScheduleBatch(_parallelBlasCommitJob, batchSize: 1, lane: JobLane.Frame);
                 scheduler.Complete(handle);
             }
@@ -671,27 +725,6 @@ namespace Alco
             if (_tlasMode == ChunkedTlasMode2D.MortonSimd && _simdTlasDirty)
             {
                 RebuildSimdTlas();
-            }
-        }
-
-        private void RebuildCommitBatchRange(int startIndex, int count)
-        {
-            BlasWorkerScratch scratch = _workerScratchPool.TryPop(out BlasWorkerScratch? pooled)
-                ? pooled
-                : new BlasWorkerScratch();
-            try
-            {
-                int end = Math.Min(startIndex + count, _commitBatchChunks.Count);
-                for (int i = startIndex; i < end; i++)
-                {
-                    Chunk chunk = _commitBatchChunks[i];
-                    RebuildChunkBlasWithScratch(chunk, scratch);
-                    chunk.AccelerationDirty = false;
-                }
-            }
-            finally
-            {
-                _workerScratchPool.Push(scratch);
             }
         }
 
@@ -741,10 +774,9 @@ namespace Alco
         {
             _simdTlas.Clear();
             _sharedBuilder.Clear();
-            while (_workerScratchPool.TryPop(out BlasWorkerScratch? scratch))
-            {
+            foreach (var scratch in _workerScratchPool)
                 scratch.Dispose();
-            }
+            _workerScratchPool.Clear();
         }
 
         /// <summary>
@@ -908,9 +940,12 @@ namespace Alco
             float maxT, ref TVisitor visitor)
             where TVisitor : IBvhAabb2DLeafVisitor, allows ref struct
         {
-            AllBoxes2D<TVisitor> all = new(visitor);
-            VisitSweepAabbClosest(startAabb, displacement, maxT, ref all);
-            visitor = all.Visitor;
+            AllSweepChunks<TVisitor> outer = new(this, startAabb, displacement, maxT, visitor);
+            if (UseSimd)
+                _simdTlas.VisitSweepAabbAll(startAabb, displacement, maxT, ref outer);
+            else
+                _dynamicTlas.VisitSweepAabbAll(startAabb, displacement, maxT, ref outer);
+            visitor = outer.Inner.Visitor;
         }
 
         /// <summary>Visits candidates near a point and returns the tightened squared distance bound.</summary>
@@ -990,11 +1025,7 @@ namespace Alco
                 return;
             }
 
-            BoundingBox2D union = _entries[chunk.EntrySlots[0]].Bounds;
-            for (int i = 1; i < chunk.Count; i++)
-            {
-                union = BoundingBox2D.Merge(union, _entries[chunk.EntrySlots[i]].Bounds);
-            }
+            var union = MeasureChunkBounds(chunk);
             chunk.LooseBounds = union;
             chunk.BoundsDirty = false;
 
@@ -1002,6 +1033,16 @@ namespace Alco
             {
                 _dynamicTlas.UpdateBounds(chunk.TlasNodeHandle, union);
             }
+        }
+
+        private BoundingBox2D MeasureChunkBounds(Chunk chunk)
+        {
+            BoundingBox2D union = _entries[chunk.EntrySlots[0]].Bounds;
+            for (int i = 1; i < chunk.Count; i++)
+            {
+                union = BoundingBox2D.Merge(union, _entries[chunk.EntrySlots[i]].Bounds);
+            }
+            return union;
         }
 
         private void RebuildChunkBlas(Chunk chunk)

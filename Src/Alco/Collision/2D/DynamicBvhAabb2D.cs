@@ -1,56 +1,24 @@
 using System;
-using System.Buffers;
 using System.Collections.Generic;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 
 namespace Alco
 {
-    /// <summary>
-    /// Incremental 2D dynamic AABB tree with surface-area-heuristic (SAH) insertion,
-    /// AVL height-based tree rotations, optional AABB fattening, and Morton bottom-up <c>BulkBuild</c>.
-    /// Ideal for dynamic entities or a mutable top-level chunk hierarchy (<c>DynamicTlas</c>).
-    /// Read queries are thread-safe concurrently when no mutation is in progress.
-    /// </summary>
+    /// <summary>Four-wide 2D AABB hierarchy with stable handles and writer-side spatial maintenance.</summary>
     public unsafe sealed class DynamicBvhAabb2D
     {
         /// <summary>Sentinel node handle indicating null / unallocated node.</summary>
         public const int NullNode = -1;
 
-        private const int StackAllocThreshold = 256;
-        private const int MaxMortonBuildDepth = 64;
-
-        private struct Node
-        {
-            public BoundingBox2D Bounds;
-            public int ParentOrNextFree;
-            public int Left;
-            public int Right;
-            public int Height;
-            public int Payload;
-            public bool IsAllocated;
-        }
-
-        private readonly struct BulkItem
-        {
-            public readonly BoundingBox2D Bounds;
-            public readonly int OriginalIndex;
-            public readonly int Payload;
-
-            public BulkItem(BoundingBox2D bounds, int originalIndex, int payload)
-            {
-                Bounds = bounds;
-                OriginalIndex = originalIndex;
-                Payload = payload;
-            }
-        }
-
         private struct ListLeafCollector : IBvhAabb2DLeafVisitor
         {
             private readonly List<int> _results;
 
+            /// <summary>Appends matches to the caller’s list.</summary>
             public ListLeafCollector(List<int> results) => _results = results;
 
+            /// <inheritdoc/>
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public bool OnLeaf(int payload)
             {
@@ -59,23 +27,19 @@ namespace Alco
             }
         }
 
-        private Node[] _nodes;
-        private int _root = NullNode;
-        private int _nodeCount;
-        private int _leafCount;
-        private int _freeList;
+        private readonly DynamicTree<BoundingBox2D, BvhAabb2D.Node, BvhLayout2D> _tree;
 
         /// <summary>Gets or sets the AABB inflation margin applied around stored leaf bounds to absorb minor movement.</summary>
         public float FattenMargin { get; set; }
 
         /// <summary>Gets the number of active leaf items currently stored in the tree.</summary>
-        public int Count => _leafCount;
+        public int Count => _tree.Count;
 
-        /// <summary>Gets total node slot capacity currently allocated.</summary>
-        public int Capacity => _nodes.Length;
+        /// <summary>Gets the allocated item handle capacity.</summary>
+        public int Capacity => _tree.Payloads.Length;
 
         /// <summary>Gets the union bounds of all active items, or <c>default</c> when empty.</summary>
-        public BoundingBox2D RootBounds => _root != NullNode ? _nodes[_root].Bounds : default;
+        public BoundingBox2D RootBounds => _tree.RootBounds;
 
         /// <summary>
         /// Initializes an empty <see cref="DynamicBvhAabb2D"/> with the specified capacity and optional AABB fatten margin.
@@ -84,70 +48,43 @@ namespace Alco
         {
             int cap = Math.Max(4, initialCapacity);
             FattenMargin = Math.Max(0f, fattenMargin);
-            _nodes = new Node[cap];
-            InitFreeList(0, cap);
+            _tree = new(cap);
         }
 
         /// <summary>
         /// Removes all items while retaining allocated capacity.
         /// </summary>
-        public void Clear()
-        {
-            Array.Clear(_nodes);
-            _root = NullNode;
-            _nodeCount = 0;
-            _leafCount = 0;
-            InitFreeList(0, _nodes.Length);
-        }
+        public void Clear() => _tree.Clear();
 
         /// <summary>
-        /// Rebuilds the entire tree in balanced Morton order over <paramref name="bounds"/> with sequential payloads <c>0..bounds.Length-1</c>,
+        /// Rebuilds the entire tree in Morton order over <paramref name="bounds"/> with sequential payloads <c>0..bounds.Length-1</c>,
         /// returning the created node handles in <paramref name="outHandles"/>.
         /// </summary>
         public void BulkBuild(ReadOnlySpan<BoundingBox2D> bounds, Span<int> outHandles)
         {
-            BulkBuildCore(bounds, ReadOnlySpan<int>.Empty, hasExplicitPayloads: false, outHandles);
+            _tree.BulkBuild(bounds, [], outHandles, FattenMargin);
         }
 
         /// <summary>
-        /// Rebuilds the entire tree in balanced Morton order over <paramref name="bounds"/> and explicit <paramref name="payloads"/>,
+        /// Rebuilds the entire tree in Morton order over <paramref name="bounds"/> and explicit <paramref name="payloads"/>,
         /// returning the created node handles in <paramref name="outHandles"/>.
         /// </summary>
         public void BulkBuild(ReadOnlySpan<BoundingBox2D> bounds, ReadOnlySpan<int> payloads, Span<int> outHandles)
         {
             if (payloads.Length < bounds.Length)
-            {
-                throw new ArgumentException("Payloads span length must be at least bounds span length.", nameof(payloads));
-            }
-            BulkBuildCore(bounds, payloads, hasExplicitPayloads: true, outHandles);
+                throw new ArgumentException("Expected a payload for every box.", nameof(payloads));
+            _tree.BulkBuild(bounds, payloads, outHandles, FattenMargin);
         }
 
         /// <summary>
         /// Inserts a new item with the given <paramref name="bounds"/> and <paramref name="payload"/> and returns its stable node handle.
         /// </summary>
-        public int Insert(in BoundingBox2D bounds, int payload)
-        {
-            int leaf = AllocateNode();
-            _nodes[leaf].Bounds = Fatten(bounds);
-            _nodes[leaf].Payload = payload;
-            _nodes[leaf].Height = 0;
-            _nodes[leaf].Left = NullNode;
-            _nodes[leaf].Right = NullNode;
-            _leafCount++;
-            InsertLeaf(leaf);
-            return leaf;
-        }
+        public int Insert(in BoundingBox2D bounds, int payload) => _tree.Insert(Fatten(bounds), payload);
 
         /// <summary>
         /// Removes the item associated with <paramref name="nodeHandle"/> from the tree.
         /// </summary>
-        public void Remove(int nodeHandle)
-        {
-            ValidateLeafHandle(nodeHandle);
-            RemoveLeaf(nodeHandle);
-            FreeNode(nodeHandle);
-            _leafCount--;
-        }
+        public void Remove(int nodeHandle) => _tree.Remove(nodeHandle);
 
         /// <summary>
         /// Updates the bounds of an existing item identified by <paramref name="nodeHandle"/>,
@@ -156,44 +93,29 @@ namespace Alco
         /// </summary>
         public bool UpdateBounds(int nodeHandle, in BoundingBox2D newBounds)
         {
-            ValidateLeafHandle(nodeHandle);
-            ref Node node = ref _nodes[nodeHandle];
-            if (ContainsBox(node.Bounds, newBounds))
-            {
-                if (FattenMargin > 0f || EqualBoxes(node.Bounds, newBounds))
-                {
-                    return false;
-                }
-            }
-
-            RemoveLeaf(nodeHandle);
-            _nodes[nodeHandle].Bounds = Fatten(newBounds);
-            _nodes[nodeHandle].Height = 0;
-            _nodes[nodeHandle].Left = NullNode;
-            _nodes[nodeHandle].Right = NullNode;
-            InsertLeaf(nodeHandle);
+            int slot = _tree.Slot(nodeHandle);
+            var old = _tree.Bounds(slot);
+            if (FattenMargin > 0 ? ContainsBox(old, newBounds) : EqualBoxes(old, newBounds))
+                return false;
+            _tree.Update(nodeHandle, slot, Fatten(newBounds));
             return true;
         }
 
         /// <summary>Gets the stored (possibly fattened) bounds of the item at <paramref name="nodeHandle"/>.</summary>
-        public BoundingBox2D GetBounds(int nodeHandle)
-        {
-            ValidateLeafHandle(nodeHandle);
-            return _nodes[nodeHandle].Bounds;
-        }
+        public BoundingBox2D GetBounds(int nodeHandle) => _tree.Bounds(_tree.Slot(nodeHandle));
 
         /// <summary>Gets the payload stored at <paramref name="nodeHandle"/>.</summary>
         public int GetPayload(int nodeHandle)
         {
-            ValidateLeafHandle(nodeHandle);
-            return _nodes[nodeHandle].Payload;
+            _tree.Slot(nodeHandle);
+            return _tree.Payloads[nodeHandle];
         }
 
         /// <summary>Updates the payload stored at an active <paramref name="nodeHandle"/>.</summary>
         public void SetPayload(int nodeHandle, int payload)
         {
-            ValidateLeafHandle(nodeHandle);
-            _nodes[nodeHandle].Payload = payload;
+            _tree.Slot(nodeHandle);
+            _tree.Payloads[nodeHandle] = payload;
         }
 
         /// <summary>Finds all leaf payloads whose AABB contains <paramref name="point"/>.</summary>
@@ -205,34 +127,8 @@ namespace Alco
 
         /// <summary>Visits all leaf payloads whose AABB contains <paramref name="point"/> without heap allocation.</summary>
         public void VisitPoint<TVisitor>(Vector2 point, ref TVisitor visitor)
-            where TVisitor : IBvhAabb2DLeafVisitor, allows ref struct
-        {
-            if (_root == NullNode)
-            {
-                return;
-            }
-
-            int stackCap = GetSafeStackCapacity();
-            if (stackCap <= StackAllocThreshold)
-            {
-                int* stack = stackalloc int[stackCap];
-                VisitPointCore(point, stack, ref visitor);
-                return;
-            }
-
-            int[] rented = ArrayPool<int>.Shared.Rent(stackCap);
-            try
-            {
-                fixed (int* stack = rented)
-                {
-                    VisitPointCore(point, stack, ref visitor);
-                }
-            }
-            finally
-            {
-                ArrayPool<int>.Shared.Return(rented);
-            }
-        }
+            where TVisitor : IBvhAabb2DLeafVisitor, allows ref struct =>
+            VisitOverlapAabb(new(point, point), ref visitor);
 
         /// <summary>Finds all leaf payloads whose AABB overlaps <paramref name="query"/>.</summary>
         public void OverlapAabb(in BoundingBox2D query, List<int> results)
@@ -245,31 +141,9 @@ namespace Alco
         public void VisitOverlapAabb<TVisitor>(in BoundingBox2D query, ref TVisitor visitor)
             where TVisitor : IBvhAabb2DLeafVisitor, allows ref struct
         {
-            if (_root == NullNode)
-            {
-                return;
-            }
-
-            int stackCap = GetSafeStackCapacity();
-            if (stackCap <= StackAllocThreshold)
-            {
-                int* stack = stackalloc int[stackCap];
-                VisitOverlapAabbCore(query, stack, ref visitor);
-                return;
-            }
-
-            int[] rented = ArrayPool<int>.Shared.Rent(stackCap);
-            try
-            {
-                fixed (int* stack = rented)
-                {
-                    VisitOverlapAabbCore(query, stack, ref visitor);
-                }
-            }
-            finally
-            {
-                ArrayPool<int>.Shared.Return(rented);
-            }
+            fixed (BvhAabb2D.Node* nodes = _tree.Blocks)
+                BvhWalk2D.All(nodes, nodes, _tree.Root, _tree.Depth, _tree.Payloads,
+                    new BvhOverlap2D(query), 0, ref visitor);
         }
 
         /// <summary>Finds the lowest raw ray entry fraction over the unit segment.</summary>
@@ -333,9 +207,9 @@ namespace Alco
             float maxT, ref TVisitor visitor)
             where TVisitor : IBvhAabb2DLeafVisitor, allows ref struct
         {
-            AllBoxes2D<TVisitor> all = new(visitor);
-            VisitSweepAabbClosest(startAabb, displacement, maxT, ref all);
-            visitor = all.Visitor;
+            fixed (BvhAabb2D.Node* nodes = _tree.Blocks)
+                BvhWalk2D.All(nodes, nodes, _tree.Root, _tree.Depth, _tree.Payloads,
+                    new BvhQuery2D(startAabb, displacement), maxT, ref visitor);
         }
 
         /// <summary>Visits candidates near a point and returns the tightened squared distance bound.</summary>
@@ -351,593 +225,23 @@ namespace Alco
         private float VisitOrdered<TVisitor>(in BvhQuery2D query, float best, ref TVisitor visitor)
             where TVisitor : IBvhBoundVisitor, allows ref struct
         {
-            if (_root == NullNode || !query.TryMeasure(_nodes[_root].Bounds, best, out float root))
-                return best;
-
-            Span<BvhCandidate> stack = stackalloc BvhCandidate[GetSafeStackCapacity()];
-            int count = 1;
-            stack[0] = new(_root, root);
-            while (count > 0 && best != float.NegativeInfinity)
-            {
-                var item = stack[--count];
-                if (item.Bound > best)
-                    continue;
-
-                ref readonly var node = ref _nodes[item.Index];
-                if (node.Left == NullNode)
-                {
-                    best = MathF.Min(best, visitor.OnLeaf(node.Payload, item.Bound, best));
-                    continue;
-                }
-
-                bool left = query.TryMeasure(_nodes[node.Left].Bounds, best, out float a);
-                bool right = query.TryMeasure(_nodes[node.Right].Bounds, best, out float b);
-                if (left && right && a < b)
-                {
-                    stack[count++] = new(node.Right, b);
-                    stack[count++] = new(node.Left, a);
-                    continue;
-                }
-                if (left)
-                    stack[count++] = new(node.Left, a);
-                if (right)
-                    stack[count++] = new(node.Right, b);
-            }
-            return best;
+            fixed (BvhAabb2D.Node* nodes = _tree.Blocks)
+                return BvhWalk2D.Ordered(nodes, nodes, _tree.Root, _tree.Depth, _tree.Payloads,
+                    query, best, ref visitor);
         }
 
         /// <summary>Visits each unordered pair of intersecting stored boxes once. Returns false on early stop.</summary>
         public bool VisitSelfOverlapPairs<TVisitor>(ref TVisitor visitor)
             where TVisitor : IBvhPairVisitor, allows ref struct =>
-            _root == NullNode || VisitSelf(_root, ref visitor);
+            _tree.Pairs(_tree, ref visitor);
 
         /// <summary>Visits overlapping payloads from this tree and another tree, in that order.</summary>
         public bool VisitOverlapPairs<TVisitor>(DynamicBvhAabb2D other, ref TVisitor visitor)
-            where TVisitor : IBvhPairVisitor, allows ref struct
-        {
-            if (ReferenceEquals(this, other))
-                return VisitSelfOverlapPairs(ref visitor);
-            return _root == NullNode || other._root == NullNode ||
-                VisitCross(_root, other, other._root, ref visitor);
-        }
+            where TVisitor : IBvhPairVisitor, allows ref struct =>
+            _tree.Pairs(other._tree, ref visitor);
 
-        // A pair is emitted only at the lowest common ancestor of its two leaves.
-        private bool VisitSelf<TVisitor>(int index, ref TVisitor visitor)
-            where TVisitor : IBvhPairVisitor, allows ref struct
-        {
-            ref readonly var node = ref _nodes[index];
-            return node.Left == NullNode ||
-                (VisitSelf(node.Left, ref visitor) && VisitSelf(node.Right, ref visitor) &&
-                 VisitCross(node.Left, this, node.Right, ref visitor));
-        }
-
-        private bool VisitCross<TVisitor>(int a, DynamicBvhAabb2D other, int b, ref TVisitor visitor)
-            where TVisitor : IBvhPairVisitor, allows ref struct
-        {
-            ref readonly var x = ref _nodes[a];
-            ref readonly var y = ref other._nodes[b];
-            if (!Overlaps(x.Bounds, y.Bounds))
-                return true;
-            if (x.Height == 0 && y.Height == 0)
-                return visitor.OnPair(x.Payload, y.Payload);
-            if (x.Height >= y.Height)
-                return VisitCross(x.Left, other, b, ref visitor) && VisitCross(x.Right, other, b, ref visitor);
-            return VisitCross(a, other, y.Left, ref visitor) && VisitCross(a, other, y.Right, ref visitor);
-        }
-
-        private void BulkBuildCore(
-            ReadOnlySpan<BoundingBox2D> bounds,
-            ReadOnlySpan<int> payloads,
-            bool hasExplicitPayloads,
-            Span<int> outHandles)
-        {
-            int n = bounds.Length;
-            if (!outHandles.IsEmpty && outHandles.Length < n)
-            {
-                throw new ArgumentException("outHandles length must be empty or at least bounds.Length.", nameof(outHandles));
-            }
-
-            Clear();
-            if (n == 0)
-            {
-                return;
-            }
-
-            int requiredNodes = 2 * n - 1;
-            if (_nodes.Length < requiredNodes)
-            {
-                _nodes = new Node[requiredNodes];
-            }
-
-            Vector2 sceneMin = new(float.MaxValue);
-            Vector2 sceneMax = new(float.MinValue);
-            for (int i = 0; i < n; i++)
-            {
-                Vector2 center = bounds[i].Min + bounds[i].Max;
-                sceneMin = Vector2.Min(sceneMin, center);
-                sceneMax = Vector2.Max(sceneMax, center);
-            }
-
-            ulong[] rentedPairs = ArrayPool<ulong>.Shared.Rent(n);
-            BulkItem[] rentedItems = ArrayPool<BulkItem>.Shared.Rent(n);
-            try
-            {
-                Vector2 extent = sceneMax - sceneMin;
-                float invX = extent.X > 0f ? 1f / extent.X : 0f;
-                float invY = extent.Y > 0f ? 1f / extent.Y : 0f;
-
-                for (int i = 0; i < n; i++)
-                {
-                    Vector2 center = bounds[i].Min + bounds[i].Max;
-                    uint code = MortonCode30(
-                        (center.X - sceneMin.X) * invX,
-                        (center.Y - sceneMin.Y) * invY);
-                    rentedPairs[i] = ((ulong)code << 32) | (uint)i;
-                }
-
-                Array.Sort(rentedPairs, 0, n);
-                for (int i = 0; i < n; i++)
-                {
-                    int srcIdx = (int)(uint)rentedPairs[i];
-                    int payload = hasExplicitPayloads ? payloads[srcIdx] : srcIdx;
-                    rentedItems[i] = new BulkItem(Fatten(bounds[srcIdx]), srcIdx, payload);
-                }
-
-                _nodeCount = 0;
-                _leafCount = n;
-                _root = BuildMortonRange(rentedPairs, rentedItems, 0, n, 0, outHandles);
-                _nodes[_root].ParentOrNextFree = NullNode;
-                InitFreeList(_nodeCount, _nodes.Length);
-            }
-            finally
-            {
-                ArrayPool<ulong>.Shared.Return(rentedPairs);
-                ArrayPool<BulkItem>.Shared.Return(rentedItems);
-            }
-        }
-
-        private int BuildMortonRange(
-            ulong[] sortedPairs,
-            BulkItem[] sortedItems,
-            int start,
-            int end,
-            int depth,
-            Span<int> outHandles)
-        {
-            if (end - start == 1)
-            {
-                int leafIdx = _nodeCount++;
-                BulkItem item = sortedItems[start];
-                _nodes[leafIdx] = new Node
-                {
-                    Bounds = item.Bounds,
-                    ParentOrNextFree = NullNode,
-                    Left = NullNode,
-                    Right = NullNode,
-                    Height = 0,
-                    Payload = item.Payload,
-                    IsAllocated = true,
-                };
-                if (!outHandles.IsEmpty)
-                {
-                    outHandles[item.OriginalIndex] = leafIdx;
-                }
-                return leafIdx;
-            }
-
-            int split = depth < MaxMortonBuildDepth ? FindMortonSplit(sortedPairs, start, end) : (start + end) / 2;
-            int left = BuildMortonRange(sortedPairs, sortedItems, start, split, depth + 1, outHandles);
-            int right = BuildMortonRange(sortedPairs, sortedItems, split, end, depth + 1, outHandles);
-
-            int parent = _nodeCount++;
-            ref Node pNode = ref _nodes[parent];
-            pNode.Left = left;
-            pNode.Right = right;
-            pNode.ParentOrNextFree = NullNode;
-            pNode.Bounds = BoundingBox2D.Merge(_nodes[left].Bounds, _nodes[right].Bounds);
-            pNode.Height = 1 + Math.Max(_nodes[left].Height, _nodes[right].Height);
-            pNode.Payload = 0;
-            pNode.IsAllocated = true;
-
-            _nodes[left].ParentOrNextFree = parent;
-            _nodes[right].ParentOrNextFree = parent;
-            return parent;
-        }
-
-        private static int FindMortonSplit(ulong[] sortedPairs, int start, int end)
-        {
-            uint first = (uint)(sortedPairs[start] >> 32);
-            uint last = (uint)(sortedPairs[end - 1] >> 32);
-            uint xor = first ^ last;
-            if (xor == 0)
-            {
-                return (start + end) / 2;
-            }
-
-            uint splitBit = 0x80000000u >> BitOperations.LeadingZeroCount(xor);
-            int lo = start + 1;
-            int hi = end - 1;
-            while (lo < hi)
-            {
-                int mid = (lo + hi) / 2;
-                if (((uint)(sortedPairs[mid] >> 32) & splitBit) == 0)
-                {
-                    lo = mid + 1;
-                }
-                else
-                {
-                    hi = mid;
-                }
-            }
-            return lo;
-        }
-
-        private unsafe void VisitPointCore<TVisitor>(Vector2 point, int* stack, ref TVisitor visitor)
-            where TVisitor : IBvhAabb2DLeafVisitor, allows ref struct
-        {
-            int sp = 0;
-            stack[sp++] = _root;
-            while (sp > 0)
-            {
-                int idx = stack[--sp];
-                ref readonly Node node = ref _nodes[idx];
-                if (!ContainsPoint(node.Bounds, point))
-                {
-                    continue;
-                }
-
-                if (node.Left == NullNode)
-                {
-                    if (!visitor.OnLeaf(node.Payload))
-                    {
-                        return;
-                    }
-                }
-                else
-                {
-                    stack[sp++] = node.Right;
-                    stack[sp++] = node.Left;
-                }
-            }
-        }
-
-        private unsafe void VisitOverlapAabbCore<TVisitor>(in BoundingBox2D query, int* stack, ref TVisitor visitor)
-            where TVisitor : IBvhAabb2DLeafVisitor, allows ref struct
-        {
-            int sp = 0;
-            stack[sp++] = _root;
-            while (sp > 0)
-            {
-                int idx = stack[--sp];
-                ref readonly Node node = ref _nodes[idx];
-                if (!Overlaps(node.Bounds, query))
-                {
-                    continue;
-                }
-
-                if (node.Left == NullNode)
-                {
-                    if (!visitor.OnLeaf(node.Payload))
-                    {
-                        return;
-                    }
-                }
-                else
-                {
-                    stack[sp++] = node.Right;
-                    stack[sp++] = node.Left;
-                }
-            }
-        }
-
-        private void InsertLeaf(int leaf)
-        {
-            if (_root == NullNode)
-            {
-                _root = leaf;
-                _nodes[_root].ParentOrNextFree = NullNode;
-                return;
-            }
-
-            BoundingBox2D leafBox = _nodes[leaf].Bounds;
-            int index = _root;
-            while (_nodes[index].Left != NullNode)
-            {
-                int left = _nodes[index].Left;
-                int right = _nodes[index].Right;
-
-                float perimeter = Perimeter(_nodes[index].Bounds);
-                BoundingBox2D combined = BoundingBox2D.Merge(_nodes[index].Bounds, leafBox);
-                float combinedPerimeter = Perimeter(combined);
-
-                float costParent = 2f * combinedPerimeter;
-                float inheritanceCost = 2f * (combinedPerimeter - perimeter);
-
-                float costLeft = ComputeChildCost(_nodes[left], leafBox, inheritanceCost);
-                float costRight = ComputeChildCost(_nodes[right], leafBox, inheritanceCost);
-
-                if (costParent < costLeft && costParent < costRight)
-                {
-                    break;
-                }
-
-                index = costLeft < costRight ? left : right;
-            }
-
-            int sibling = index;
-            int oldParent = _nodes[sibling].ParentOrNextFree;
-            int newParent = AllocateNode();
-            _nodes[newParent].ParentOrNextFree = oldParent;
-            _nodes[newParent].Bounds = BoundingBox2D.Merge(leafBox, _nodes[sibling].Bounds);
-            _nodes[newParent].Height = _nodes[sibling].Height + 1;
-            _nodes[newParent].Left = sibling;
-            _nodes[newParent].Right = leaf;
-            _nodes[sibling].ParentOrNextFree = newParent;
-            _nodes[leaf].ParentOrNextFree = newParent;
-
-            if (oldParent != NullNode)
-            {
-                if (_nodes[oldParent].Left == sibling)
-                {
-                    _nodes[oldParent].Left = newParent;
-                }
-                else
-                {
-                    _nodes[oldParent].Right = newParent;
-                }
-            }
-            else
-            {
-                _root = newParent;
-            }
-
-            FixUpwards(_nodes[leaf].ParentOrNextFree);
-        }
-
-        private void RemoveLeaf(int leaf)
-        {
-            if (leaf == _root)
-            {
-                _root = NullNode;
-                return;
-            }
-
-            int parent = _nodes[leaf].ParentOrNextFree;
-            int grandParent = _nodes[parent].ParentOrNextFree;
-            int sibling = _nodes[parent].Left == leaf ? _nodes[parent].Right : _nodes[parent].Left;
-
-            if (grandParent != NullNode)
-            {
-                if (_nodes[grandParent].Left == parent)
-                {
-                    _nodes[grandParent].Left = sibling;
-                }
-                else
-                {
-                    _nodes[grandParent].Right = sibling;
-                }
-                _nodes[sibling].ParentOrNextFree = grandParent;
-                FreeNode(parent);
-                FixUpwards(grandParent);
-            }
-            else
-            {
-                _root = sibling;
-                _nodes[sibling].ParentOrNextFree = NullNode;
-                FreeNode(parent);
-            }
-        }
-
-        private void FixUpwards(int index)
-        {
-            while (index != NullNode)
-            {
-                index = Balance(index);
-                int left = _nodes[index].Left;
-                int right = _nodes[index].Right;
-                _nodes[index].Height = 1 + Math.Max(_nodes[left].Height, _nodes[right].Height);
-                _nodes[index].Bounds = BoundingBox2D.Merge(_nodes[left].Bounds, _nodes[right].Bounds);
-                index = _nodes[index].ParentOrNextFree;
-            }
-        }
-
-        private int Balance(int a)
-        {
-            if (_nodes[a].Left == NullNode || _nodes[a].Height < 2)
-            {
-                return a;
-            }
-
-            int b = _nodes[a].Left;
-            int c = _nodes[a].Right;
-            int balance = _nodes[c].Height - _nodes[b].Height;
-
-            if (balance > 1)
-            {
-                int f = _nodes[c].Left;
-                int g = _nodes[c].Right;
-                _nodes[c].Left = a;
-                _nodes[c].ParentOrNextFree = _nodes[a].ParentOrNextFree;
-                _nodes[a].ParentOrNextFree = c;
-
-                if (_nodes[c].ParentOrNextFree != NullNode)
-                {
-                    if (_nodes[_nodes[c].ParentOrNextFree].Left == a)
-                    {
-                        _nodes[_nodes[c].ParentOrNextFree].Left = c;
-                    }
-                    else
-                    {
-                        _nodes[_nodes[c].ParentOrNextFree].Right = c;
-                    }
-                }
-                else
-                {
-                    _root = c;
-                }
-
-                if (_nodes[f].Height > _nodes[g].Height)
-                {
-                    _nodes[c].Right = f;
-                    _nodes[a].Right = g;
-                    _nodes[g].ParentOrNextFree = a;
-                    _nodes[a].Bounds = BoundingBox2D.Merge(_nodes[b].Bounds, _nodes[g].Bounds);
-                    _nodes[c].Bounds = BoundingBox2D.Merge(_nodes[a].Bounds, _nodes[f].Bounds);
-                    _nodes[a].Height = 1 + Math.Max(_nodes[b].Height, _nodes[g].Height);
-                    _nodes[c].Height = 1 + Math.Max(_nodes[a].Height, _nodes[f].Height);
-                }
-                else
-                {
-                    _nodes[c].Right = g;
-                    _nodes[a].Right = f;
-                    _nodes[f].ParentOrNextFree = a;
-                    _nodes[a].Bounds = BoundingBox2D.Merge(_nodes[b].Bounds, _nodes[f].Bounds);
-                    _nodes[c].Bounds = BoundingBox2D.Merge(_nodes[a].Bounds, _nodes[g].Bounds);
-                    _nodes[a].Height = 1 + Math.Max(_nodes[b].Height, _nodes[f].Height);
-                    _nodes[c].Height = 1 + Math.Max(_nodes[a].Height, _nodes[g].Height);
-                }
-                return c;
-            }
-
-            if (balance < -1)
-            {
-                int d = _nodes[b].Left;
-                int e = _nodes[b].Right;
-                _nodes[b].Left = a;
-                _nodes[b].ParentOrNextFree = _nodes[a].ParentOrNextFree;
-                _nodes[a].ParentOrNextFree = b;
-
-                if (_nodes[b].ParentOrNextFree != NullNode)
-                {
-                    if (_nodes[_nodes[b].ParentOrNextFree].Left == a)
-                    {
-                        _nodes[_nodes[b].ParentOrNextFree].Left = b;
-                    }
-                    else
-                    {
-                        _nodes[_nodes[b].ParentOrNextFree].Right = b;
-                    }
-                }
-                else
-                {
-                    _root = b;
-                }
-
-                if (_nodes[d].Height > _nodes[e].Height)
-                {
-                    _nodes[b].Right = d;
-                    _nodes[a].Left = e;
-                    _nodes[e].ParentOrNextFree = a;
-                    _nodes[a].Bounds = BoundingBox2D.Merge(_nodes[c].Bounds, _nodes[e].Bounds);
-                    _nodes[b].Bounds = BoundingBox2D.Merge(_nodes[a].Bounds, _nodes[d].Bounds);
-                    _nodes[a].Height = 1 + Math.Max(_nodes[c].Height, _nodes[e].Height);
-                    _nodes[b].Height = 1 + Math.Max(_nodes[a].Height, _nodes[d].Height);
-                }
-                else
-                {
-                    _nodes[b].Right = e;
-                    _nodes[a].Left = d;
-                    _nodes[d].ParentOrNextFree = a;
-                    _nodes[a].Bounds = BoundingBox2D.Merge(_nodes[c].Bounds, _nodes[d].Bounds);
-                    _nodes[b].Bounds = BoundingBox2D.Merge(_nodes[a].Bounds, _nodes[e].Bounds);
-                    _nodes[a].Height = 1 + Math.Max(_nodes[c].Height, _nodes[d].Height);
-                    _nodes[b].Height = 1 + Math.Max(_nodes[a].Height, _nodes[e].Height);
-                }
-                return b;
-            }
-
-            return a;
-        }
-
-        private int AllocateNode()
-        {
-            if (_freeList == NullNode)
-            {
-                int oldCap = _nodes.Length;
-                int newCap = oldCap * 2;
-                Array.Resize(ref _nodes, newCap);
-                InitFreeList(oldCap, newCap);
-            }
-
-            int idx = _freeList;
-            _freeList = _nodes[idx].ParentOrNextFree;
-            _nodes[idx].ParentOrNextFree = NullNode;
-            _nodes[idx].Left = NullNode;
-            _nodes[idx].Right = NullNode;
-            _nodes[idx].Height = 0;
-            _nodes[idx].IsAllocated = true;
-            _nodeCount++;
-            return idx;
-        }
-
-        private void FreeNode(int idx)
-        {
-            _nodes[idx].IsAllocated = false;
-            _nodes[idx].ParentOrNextFree = _freeList;
-            _nodes[idx].Height = -1;
-            _freeList = idx;
-            _nodeCount--;
-        }
-
-        private void InitFreeList(int start, int end)
-        {
-            for (int i = start; i < end - 1; i++)
-            {
-                _nodes[i].ParentOrNextFree = i + 1;
-                _nodes[i].Height = -1;
-                _nodes[i].IsAllocated = false;
-            }
-            if (end > start)
-            {
-                _nodes[end - 1].ParentOrNextFree = NullNode;
-                _nodes[end - 1].Height = -1;
-                _nodes[end - 1].IsAllocated = false;
-            }
-            _freeList = start < end ? start : NullNode;
-        }
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private int GetSafeStackCapacity()
-        {
-            if (_root == NullNode)
-            {
-                return 4;
-            }
-            return Math.Max(4, _nodes[_root].Height + 4);
-        }
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private void ValidateLeafHandle(int nodeHandle)
-        {
-            if ((uint)nodeHandle >= (uint)_nodes.Length || !_nodes[nodeHandle].IsAllocated || _nodes[nodeHandle].Left != NullNode)
-            {
-                throw new ArgumentOutOfRangeException(nameof(nodeHandle), "Invalid or freed dynamic BVH leaf handle.");
-            }
-        }
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private BoundingBox2D Fatten(in BoundingBox2D bounds)
-        {
-            if (FattenMargin <= 0f)
-            {
-                return bounds;
-            }
-            Vector2 margin = new(FattenMargin);
-            return new BoundingBox2D(bounds.Min - margin, bounds.Max + margin);
-        }
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static float Perimeter(in BoundingBox2D b) => (b.Max.X - b.Min.X) + (b.Max.Y - b.Min.Y);
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static float ComputeChildCost(in Node child, in BoundingBox2D leafBox, float inheritanceCost)
-        {
-            BoundingBox2D merged = BoundingBox2D.Merge(child.Bounds, leafBox);
-            float perim = Perimeter(merged);
-            return child.Left == NullNode
-                ? perim + inheritanceCost
-                : (perim - Perimeter(child.Bounds)) + inheritanceCost;
-        }
+        private BoundingBox2D Fatten(in BoundingBox2D bounds) =>
+            FattenMargin > 0 ? BvhLayout2D.Fatten(bounds, FattenMargin) : bounds;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static bool ContainsBox(in BoundingBox2D outer, in BoundingBox2D inner) =>
@@ -947,35 +251,5 @@ namespace Alco
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static bool EqualBoxes(in BoundingBox2D a, in BoundingBox2D b) =>
             a.Min.X == b.Min.X && a.Min.Y == b.Min.Y && a.Max.X == b.Max.X && a.Max.Y == b.Max.Y;
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static bool ContainsPoint(in BoundingBox2D box, Vector2 point) =>
-            box.Min.X <= point.X && point.X <= box.Max.X &&
-            box.Min.Y <= point.Y && point.Y <= box.Max.Y;
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static bool Overlaps(in BoundingBox2D a, in BoundingBox2D b) =>
-            a.Min.X <= b.Max.X && b.Min.X <= a.Max.X &&
-            a.Min.Y <= b.Max.Y && b.Min.Y <= a.Max.Y;
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static uint MortonCode30(float x, float y)
-        {
-            const float scale = (1 << 15) - 1;
-            uint xi = (uint)Math.Min(Math.Max(x * scale, 0f), scale);
-            uint yi = (uint)Math.Min(Math.Max(y * scale, 0f), scale);
-            return (Part1By1(xi) << 1) | Part1By1(yi);
-        }
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static uint Part1By1(uint v)
-        {
-            v &= 0xFFFFu;
-            v = (v | (v << 8)) & 0x00FF00FFu;
-            v = (v | (v << 4)) & 0x0F0F0F0Fu;
-            v = (v | (v << 2)) & 0x33333333u;
-            v = (v | (v << 1)) & 0x55555555u;
-            return v;
-        }
     }
 }

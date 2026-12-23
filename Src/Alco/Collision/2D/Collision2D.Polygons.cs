@@ -71,6 +71,22 @@ public static partial class Collision2D
         return best;
     }
 
+    private static bool TryAlignedBoxes(in ShapeBox2D a, in ShapeBox2D b, out ContactManifold2D manifold)
+    {
+        // Keep the polygon edge order and witness IDs, including equal-depth ties.
+        var positive = (a.Center + a.Extends) - (b.Center - b.Extends);
+        var negative = (b.Center + b.Extends) - (a.Center - a.Extends);
+        float depth = MathF.Min(MathF.Min(positive.X, negative.X), MathF.Min(positive.Y, negative.Y));
+        if (depth < 0)
+        {
+            manifold = default;
+            return false;
+        }
+        int ia = depth == negative.Y ? 0 : depth == positive.X ? 1 : depth == positive.Y ? 2 : 3;
+        int ib = depth == positive.Y ? 0 : depth == negative.X ? 1 : depth == negative.Y ? 2 : 3;
+        return ClipPolygons(new(a), new(b), depth, depth, ia, ib, out manifold);
+    }
+
     private static bool TryPolygons(in ShapeConvexPolygon2D a, in ShapeConvexPolygon2D b, out ContactManifold2D manifold)
     {
         manifold = default;
@@ -82,6 +98,12 @@ public static partial class Collision2D
             return false;
 
         // Prefer a consistent reference edge until the competing axis is appreciably shallower.
+        return ClipPolygons(a, b, da, db, ia, ib, out manifold);
+    }
+
+    private static bool ClipPolygons(in ShapeConvexPolygon2D a, in ShapeConvexPolygon2D b,
+        float da, float db, int ia, int ib, out ContactManifold2D manifold)
+    {
         var diff = a.GetNormal(ia) - b.GetNormal(ib);
         bool preferA = (MathF.Abs(diff.X) >= MathF.Abs(diff.Y) ? diff.X : diff.Y) >= 0;
         bool useA = preferA ? db >= 0.95f * da - 0.001f : da < 0.95f * db - 0.001f;

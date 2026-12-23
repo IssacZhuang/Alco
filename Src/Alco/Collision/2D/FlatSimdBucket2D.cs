@@ -296,9 +296,21 @@ namespace Alco
             float maxT, ref TVisitor visitor)
             where TVisitor : IBvhAabb2DLeafVisitor, allows ref struct
         {
-            AllBoxes2D<TVisitor> all = new(visitor);
-            VisitSweepAabbClosest(startAabb, displacement, maxT, ref all);
-            visitor = all.Visitor;
+            if (maxT < 0)
+                return;
+            var query = new BvhQuery2D(startAabb, displacement);
+            for (int i = 0; i < _blockCount; i++)
+            {
+                var block = _blocks + i;
+                uint mask = query.Measure(block->LowerX, block->UpperX, block->LowerY, block->UpperY, maxT, out _);
+                while (mask != 0)
+                {
+                    int payload = block->Indices[BitOperations.TrailingZeroCount(mask)];
+                    mask &= mask - 1;
+                    if (payload != BvhAabb2D.EmptyLeafPayload && !visitor.OnLeaf(payload))
+                        return;
+                }
+            }
         }
 
         /// <summary>Visits candidates near a point and returns the tightened squared distance bound.</summary>

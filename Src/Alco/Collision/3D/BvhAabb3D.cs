@@ -25,8 +25,6 @@ namespace Alco
         /// <summary>Sentinel payload written into unused leaf lanes.</summary>
         public const int EmptyLeafPayload = int.MinValue;
 
-        private const int StackAllocThreshold = 512;
-
         /// <summary>
         /// A 4-wide SoA internal BVH node (128 bytes).
         /// </summary>
@@ -310,9 +308,8 @@ namespace Alco
             float maxT, ref TVisitor visitor)
             where TVisitor : IBvhAabb3DLeafVisitor, allows ref struct
         {
-            AllBoxes3D<TVisitor> all = new(visitor);
-            VisitSweepAabbClosest(startAabb, displacement, maxT, ref all);
-            visitor = all.Visitor;
+            BvhWalk3D.All(_nodes, (Node*)_leaves, _rootRef, _treeDepth, null,
+                new BvhQuery3D(startAabb, displacement), maxT, ref visitor);
         }
 
         /// <summary>Visits candidates near a point and returns the tightened squared distance bound.</summary>
@@ -342,28 +339,8 @@ namespace Alco
         public void VisitOverlapAabb<TVisitor>(in BoundingBox3D query, ref TVisitor visitor)
             where TVisitor : IBvhAabb3DLeafVisitor, allows ref struct
         {
-            if (_rootRef == EmptyRef)
-            {
-                return;
-            }
-
-            int stackCap = _treeDepth * (Width - 1) + Width;
-            if (stackCap <= StackAllocThreshold)
-            {
-                int* stack = stackalloc int[stackCap];
-                VisitOverlapAabbCore(query, stack, ref visitor);
-                return;
-            }
-
-            int* rented = MemoryUtility.Alloc<int>(stackCap);
-            try
-            {
-                VisitOverlapAabbCore(query, rented, ref visitor);
-            }
-            finally
-            {
-                MemoryUtility.Free(rented);
-            }
+            BvhWalk3D.All(_nodes, (Node*)_leaves, _rootRef, _treeDepth, null,
+                new BvhOverlap3D(query), 0, ref visitor);
         }
 
         /// <summary>
@@ -381,225 +358,14 @@ namespace Alco
         /// Thread-safe for concurrent reads after building.
         /// </summary>
         public void VisitPoint<TVisitor>(Vector3 point, ref TVisitor visitor)
-            where TVisitor : IBvhAabb3DLeafVisitor, allows ref struct
-        {
-            if (_rootRef == EmptyRef)
-            {
-                return;
-            }
-
-            int stackCap = _treeDepth * (Width - 1) + Width;
-            if (stackCap <= StackAllocThreshold)
-            {
-                int* stack = stackalloc int[stackCap];
-                VisitPointCore(point, stack, ref visitor);
-                return;
-            }
-
-            int* rented = MemoryUtility.Alloc<int>(stackCap);
-            try
-            {
-                VisitPointCore(point, rented, ref visitor);
-            }
-            finally
-            {
-                MemoryUtility.Free(rented);
-            }
-        }
+            where TVisitor : IBvhAabb3DLeafVisitor, allows ref struct =>
+            VisitOverlapAabb(new(point, point), ref visitor);
 
         private float VisitOrdered<TVisitor>(in BvhQuery3D query, float best, ref TVisitor visitor)
             where TVisitor : IBvhBoundVisitor, allows ref struct
         {
-            if (_rootRef == EmptyRef)
-                return best;
-
-            // The builder switches to balanced splits after depth 64. Reserve
-            // three deferred siblings per level and one four-lane leaf block.
-            Span<BvhCandidate> stack = stackalloc BvhCandidate[_treeDepth * (Width - 1) + Width];
-            int count = 1;
-            stack[0] = new(_rootRef, float.NegativeInfinity);
-            while (count > 0 && best != float.NegativeInfinity)
-            {
-                var item = stack[--count];
-                if (item.Bound > best)
-                    continue;
-
-                if (item.Index < 0)
-                {
-                    Leaf* leaf = _leaves + ~item.Index;
-                    uint mask = query.Measure(leaf->LowerX, leaf->UpperX, leaf->LowerY, leaf->UpperY, leaf->LowerZ, leaf->UpperZ,
-                        best, out var bounds);
-                    int end = BvhCandidate.Push(stack, count, leaf->Indices, bounds, mask);
-                    best = BvhCandidate.Visit(stack, count, end, best, ref visitor);
-                }
-                else
-                {
-                    Node* node = _nodes + item.Index;
-                    uint mask = query.Measure(node->LowerX, node->UpperX, node->LowerY, node->UpperY, node->LowerZ, node->UpperZ,
-                        best, out var bounds);
-                    count = BvhCandidate.Push(stack, count, node->Children, bounds, mask);
-                }
-            }
-            return best;
-        }
-
-        private void VisitOverlapAabbCore<TVisitor>(in BoundingBox3D query, int* stack, ref TVisitor visitor)
-            where TVisitor : IBvhAabb3DLeafVisitor, allows ref struct
-        {
-            Vector128<float> qMinX = Vector128.Create(query.Min.X);
-            Vector128<float> qMinY = Vector128.Create(query.Min.Y);
-            Vector128<float> qMinZ = Vector128.Create(query.Min.Z);
-            Vector128<float> qMaxX = Vector128.Create(query.Max.X);
-            Vector128<float> qMaxY = Vector128.Create(query.Max.Y);
-            Vector128<float> qMaxZ = Vector128.Create(query.Max.Z);
-
-            Node* nodes = _nodes;
-            Leaf* leaves = _leaves;
-
-            int sp = 0;
-            int cur = _rootRef;
-
-            while (true)
-            {
-                while (true)
-                {
-                    if (cur < 0)
-                    {
-                        Leaf* leaf = leaves + ~cur;
-                        Vector128<float> leafValid = Vector128.BitwiseAnd(
-                            Vector128.GreaterThanOrEqual(leaf->UpperX, qMinX),
-                            Vector128.LessThanOrEqual(leaf->LowerX, qMaxX));
-                        leafValid = Vector128.BitwiseAnd(leafValid, Vector128.BitwiseAnd(
-                            Vector128.GreaterThanOrEqual(leaf->UpperY, qMinY),
-                            Vector128.LessThanOrEqual(leaf->LowerY, qMaxY)));
-                        leafValid = Vector128.BitwiseAnd(leafValid, Vector128.BitwiseAnd(
-                            Vector128.GreaterThanOrEqual(leaf->UpperZ, qMinZ),
-                            Vector128.LessThanOrEqual(leaf->LowerZ, qMaxZ)));
-                        int leafMask = (int)leafValid.ExtractMostSignificantBits();
-                        for (int i = 0; i < Width; i++)
-                        {
-                            if ((leafMask & (1 << i)) != 0)
-                            {
-                                int payload = leaf->Indices[i];
-                                if (payload != EmptyLeafPayload && !visitor.OnLeaf(payload))
-                                {
-                                    return;
-                                }
-                            }
-                        }
-                        break;
-                    }
-
-                    Node* node = nodes + cur;
-                    Vector128<float> nodeValid = Vector128.BitwiseAnd(
-                        Vector128.GreaterThanOrEqual(node->UpperX, qMinX),
-                        Vector128.LessThanOrEqual(node->LowerX, qMaxX));
-                    nodeValid = Vector128.BitwiseAnd(nodeValid, Vector128.BitwiseAnd(
-                        Vector128.GreaterThanOrEqual(node->UpperY, qMinY),
-                        Vector128.LessThanOrEqual(node->LowerY, qMaxY)));
-                    nodeValid = Vector128.BitwiseAnd(nodeValid, Vector128.BitwiseAnd(
-                        Vector128.GreaterThanOrEqual(node->UpperZ, qMinZ),
-                        Vector128.LessThanOrEqual(node->LowerZ, qMaxZ)));
-                    int nodeMask = (int)nodeValid.ExtractMostSignificantBits();
-                    if (nodeMask == 0)
-                    {
-                        break;
-                    }
-
-                    for (int i = Width - 1; i >= 0; i--)
-                    {
-                        if ((nodeMask & (1 << i)) != 0)
-                        {
-                            stack[sp++] = node->Children[i];
-                        }
-                    }
-                    break;
-                }
-
-                if (sp == 0)
-                {
-                    break;
-                }
-                cur = stack[--sp];
-            }
-        }
-
-        private void VisitPointCore<TVisitor>(Vector3 point, int* stack, ref TVisitor visitor)
-            where TVisitor : IBvhAabb3DLeafVisitor, allows ref struct
-        {
-            Vector128<float> px = Vector128.Create(point.X);
-            Vector128<float> py = Vector128.Create(point.Y);
-            Vector128<float> pz = Vector128.Create(point.Z);
-
-            Node* nodes = _nodes;
-            Leaf* leaves = _leaves;
-
-            int sp = 0;
-            int cur = _rootRef;
-
-            while (true)
-            {
-                while (true)
-                {
-                    if (cur < 0)
-                    {
-                        Leaf* leaf = leaves + ~cur;
-                        Vector128<float> leafValid = Vector128.BitwiseAnd(
-                            Vector128.GreaterThanOrEqual(leaf->UpperX, px),
-                            Vector128.LessThanOrEqual(leaf->LowerX, px));
-                        leafValid = Vector128.BitwiseAnd(leafValid, Vector128.BitwiseAnd(
-                            Vector128.GreaterThanOrEqual(leaf->UpperY, py),
-                            Vector128.LessThanOrEqual(leaf->LowerY, py)));
-                        leafValid = Vector128.BitwiseAnd(leafValid, Vector128.BitwiseAnd(
-                            Vector128.GreaterThanOrEqual(leaf->UpperZ, pz),
-                            Vector128.LessThanOrEqual(leaf->LowerZ, pz)));
-                        int leafMask = (int)leafValid.ExtractMostSignificantBits();
-                        for (int i = 0; i < Width; i++)
-                        {
-                            if ((leafMask & (1 << i)) != 0)
-                            {
-                                int payload = leaf->Indices[i];
-                                if (payload != EmptyLeafPayload && !visitor.OnLeaf(payload))
-                                {
-                                    return;
-                                }
-                            }
-                        }
-                        break;
-                    }
-
-                    Node* node = nodes + cur;
-                    Vector128<float> nodeValid = Vector128.BitwiseAnd(
-                        Vector128.GreaterThanOrEqual(node->UpperX, px),
-                        Vector128.LessThanOrEqual(node->LowerX, px));
-                    nodeValid = Vector128.BitwiseAnd(nodeValid, Vector128.BitwiseAnd(
-                        Vector128.GreaterThanOrEqual(node->UpperY, py),
-                        Vector128.LessThanOrEqual(node->LowerY, py)));
-                    nodeValid = Vector128.BitwiseAnd(nodeValid, Vector128.BitwiseAnd(
-                        Vector128.GreaterThanOrEqual(node->UpperZ, pz),
-                        Vector128.LessThanOrEqual(node->LowerZ, pz)));
-                    int nodeMask = (int)nodeValid.ExtractMostSignificantBits();
-                    if (nodeMask == 0)
-                    {
-                        break;
-                    }
-
-                    for (int i = Width - 1; i >= 0; i--)
-                    {
-                        if ((nodeMask & (1 << i)) != 0)
-                        {
-                            stack[sp++] = node->Children[i];
-                        }
-                    }
-                    break;
-                }
-
-                if (sp == 0)
-                {
-                    break;
-                }
-                cur = stack[--sp];
-            }
+            return BvhWalk3D.Ordered(_nodes, (Node*)_leaves, _rootRef, _treeDepth, null,
+                query, best, ref visitor);
         }
 
         /// <inheritdoc/>

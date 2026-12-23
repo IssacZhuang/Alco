@@ -84,37 +84,29 @@ public sealed partial class CollisionWorld3D
         }
     }
 
-    private readonly struct DistanceQuery : IQuery<ClosestPointHit3D>
+    private readonly struct PointDistanceQuery(Vector3 point) : IQuery<ClosestPointHit3D>
     {
-        private readonly Vector3 _point;
-        private readonly ColliderShape3D _shape;
-        private readonly bool _isPoint;
-
-        /// <summary>Queries a point against target surfaces.</summary>
-        public DistanceQuery(Vector3 point)
+        /// <inheritdoc/>
+        public bool TryHit(in Slot slot, float limit, out ClosestPointHit3D hit, out float bound)
         {
-            _point = point;
-            _isPoint = true;
+            var result = Collision3D.ClosestPoint(point, slot.Shape);
+            hit = new(slot.Handle, slot.Target, slot.SubShapeIndex, point, result.Point,
+                result.Normal, MathF.Max(0, result.SignedDistance));
+            bound = hit.Distance * hit.Distance;
+            return bound <= limit;
         }
+    }
 
-        /// <summary>Queries a convex shape against target surfaces.</summary>
-        public DistanceQuery(in ColliderShape3D shape) => _shape = shape;
+    private readonly struct DistanceQuery(in ColliderShape3D shape) : IQuery<ClosestPointHit3D>
+    {
+        private readonly ColliderShape3D _shape = shape;
 
         /// <inheritdoc/>
         public bool TryHit(in Slot slot, float limit, out ClosestPointHit3D hit, out float bound)
         {
-            if (_isPoint)
-            {
-                var result = Collision3D.ClosestPoint(_point, slot.Shape);
-                hit = new(slot.Handle, slot.Target, slot.SubShapeIndex, _point, result.Point,
-                    result.Normal, MathF.Max(0, result.SignedDistance));
-            }
-            else
-            {
-                var result = Collision3D.ComputeDistance(_shape, slot.Shape);
-                hit = new(slot.Handle, slot.Target, slot.SubShapeIndex, result.PointOnA,
-                    result.PointOnB, result.Normal, result.Distance);
-            }
+            var result = Collision3D.ComputeDistance(_shape, slot.Shape);
+            hit = new(slot.Handle, slot.Target, slot.SubShapeIndex, result.PointOnA,
+                result.PointOnB, result.Normal, result.Distance);
             bound = hit.Distance * hit.Distance;
             return bound <= limit;
         }
@@ -496,7 +488,7 @@ public sealed partial class CollisionWorld3D
         if (maxDistance < 0)
             return false;
 
-        QueryVisitor<DistanceQuery, ClosestPointHit3D, Closest<ClosestPointHit3D>, TFilter> visitor =
+        QueryVisitor<PointDistanceQuery, ClosestPointHit3D, Closest<ClosestPointHit3D>, TFilter> visitor =
             new(_slots, queryFilter, new(point), maxDistance * maxDistance, default, filter);
         if (queryFilter.IncludeDynamic)
             _dynamic.VisitNearestAabb(point, visitor.Best, ref visitor);

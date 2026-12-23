@@ -83,11 +83,6 @@ namespace Alco
         private const int MaxLeafItems = BvhAabb3D.MaxLeafItems;
         private const int MaxBuildDepth = 64;
 
-        private const int BitsPerAxis = 10;
-        private const int RadixBits = 10;
-        private const int RadixBuckets = 1 << RadixBits;
-        private const int PassCount = (BitsPerAxis * 3 + RadixBits - 1) / RadixBits; // = 3 (30-bit Morton)
-
         private static readonly BoundingBox3D EmptyBox = new(new Vector3(float.MaxValue), new Vector3(float.MinValue));
 
         private struct Item
@@ -178,14 +173,14 @@ namespace Alco
             for (int i = 0; i < n; i++)
             {
                 Vector3 center = bounds[i].Min + bounds[i].Max;
-                uint code = MortonCode(
+                uint code = BvhMorton.Encode(
                     (center.X - sceneMin.X) * invX,
                     (center.Y - sceneMin.Y) * invY,
                     (center.Z - sceneMin.Z) * invZ);
                 pairs[i] = ((ulong)code << 32) | (uint)i;
             }
 
-            _sorted = RadixSort(pairs, pairs + n, n);
+            _sorted = BvhMorton.Sort(pairs, pairs + n, n, 3);
 
             Item* items = _items.UnsafePointer;
             if (hasExplicitPayloads)
@@ -384,59 +379,6 @@ namespace Alco
                 }
             }
             return lo;
-        }
-
-        private static ulong* RadixSort(ulong* src, ulong* dst, int n)
-        {
-            int* counts = stackalloc int[RadixBuckets];
-            for (int pass = 0; pass < PassCount; pass++)
-            {
-                int shift = 32 + pass * RadixBits;
-                for (int i = 0; i < RadixBuckets; i++)
-                {
-                    counts[i] = 0;
-                }
-                for (int i = 0; i < n; i++)
-                {
-                    counts[(int)((src[i] >> shift) & (RadixBuckets - 1))]++;
-                }
-                int sum = 0;
-                for (int i = 0; i < RadixBuckets; i++)
-                {
-                    int c = counts[i];
-                    counts[i] = sum;
-                    sum += c;
-                }
-                for (int i = 0; i < n; i++)
-                {
-                    ulong pair = src[i];
-                    dst[counts[(int)((pair >> shift) & (RadixBuckets - 1))]++] = pair;
-                }
-                ulong* tmp = src;
-                src = dst;
-                dst = tmp;
-            }
-            return src;
-        }
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static uint MortonCode(float x, float y, float z)
-        {
-            const float scale = (1 << BitsPerAxis) - 1;
-            uint xi = (uint)Math.Min(Math.Max(x * scale, 0f), scale);
-            uint yi = (uint)Math.Min(Math.Max(y * scale, 0f), scale);
-            uint zi = (uint)Math.Min(Math.Max(z * scale, 0f), scale);
-            return (Part1By2(xi) << 2) | (Part1By2(yi) << 1) | Part1By2(zi);
-        }
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static uint Part1By2(uint v)
-        {
-            v = (v | (v << 16)) & 0x030000FFu;
-            v = (v | (v << 8)) & 0x0300F00Fu;
-            v = (v | (v << 4)) & 0x030C30C3u;
-            v = (v | (v << 2)) & 0x09249249u;
-            return v;
         }
 
         /// <summary>

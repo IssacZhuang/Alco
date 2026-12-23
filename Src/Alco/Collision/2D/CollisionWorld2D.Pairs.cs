@@ -22,7 +22,7 @@ public sealed partial class CollisionWorld2D
                 return true;
 
             // Dynamic leaves include padding. Only emit tight AABB overlaps.
-            if (!a.Shape.GetBoundingBox().Intersects(b.Shape.GetBoundingBox()))
+            if (!a.Bounds.Intersects(b.Bounds))
                 return true;
 
             Stopped = !Collector.OnHit(new(a.Handle, b.Handle));
@@ -58,7 +58,7 @@ public sealed partial class CollisionWorld2D
                 if (!_slots[index].Enabled)
                     continue;
                 visitor.DynamicIndex = index;
-                var bounds = _slots[index].Shape.GetBoundingBox();
+                var bounds = _slots[index].Bounds;
                 _static.VisitOverlapAabb(bounds, ref visitor);
             }
         }

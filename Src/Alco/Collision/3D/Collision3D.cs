@@ -23,7 +23,9 @@ public static partial class Collision3D
     public static bool TestOverlap(in ColliderShape3D a, in ColliderShape3D b)
     {
         if (a.Type == ShapeType3D.Box && b.Type == ShapeType3D.Box)
-            return TryBoxAxis(new(a.Box), new(b.Box), out _, out _);
+            return a.Box.Rotation == Quaternion.Identity && b.Box.Rotation == Quaternion.Identity
+                ? AlignedAxis(a.Box, b.Box, out _, out _)
+                : TryBoxAxis(new(a.Box), new(b.Box), out _, out _);
         if (a.Type == ShapeType3D.Sphere)
             return SphereOverlap(a.Sphere, b);
         if (b.Type == ShapeType3D.Sphere)
@@ -42,9 +44,15 @@ public static partial class Collision3D
     {
         ShapeType3D.Sphere => CollisionUtility3D.SphereSphere(sphere, other.Sphere),
         ShapeType3D.Box => CollisionUtility3D.BoxSphere(other.Box, sphere),
-        ShapeType3D.Capsule => SphereDistance(sphere, other, out _).IsOverlapping,
+        ShapeType3D.Capsule => CapsuleSphere(other.Capsule, sphere),
         _ => ClosestPoint(sphere.Center, other).SignedDistance <= sphere.Radius
     };
+
+    private static bool CapsuleSphere(in ShapeCapsule3D capsule, in ShapeSphere3D sphere)
+    {
+        var core = SegmentGeometry.Project(sphere.Center, capsule.PointA, capsule.PointB);
+        return (float)Math.Sqrt((core - sphere.Center).Squared) <= sphere.Radius + capsule.Radius;
+    }
 
     /// <summary>Returns the nearest boundary point, outward normal and signed distance.</summary>
     public static ClosestPointResult3D ClosestPoint(Vector3 point, in ColliderShape3D shape) =>
@@ -63,7 +71,8 @@ public static partial class Collision3D
                 ref readonly var capsule = ref shape.Capsule;
                 var p = SegmentGeometry.Project(point, capsule.PointA, capsule.PointB).XYZ;
                 feature = SegmentFeature(p, capsule);
-                return Radial(point, p, capsule.Radius, Perpendicular(capsule.PointB - capsule.PointA));
+                return Radial(point, p, capsule.Radius,
+                    Vector3.DistanceSquared(point, p) == 0 ? Perpendicular(capsule.PointB - capsule.PointA) : default);
             default:
                 return new() { SignedDistance = float.PositiveInfinity };
         }
@@ -152,6 +161,11 @@ public static partial class Collision3D
         if (b.Type == ShapeType3D.Capsule)
             return TryCapsuleBox(b.Capsule, new(a.Box), true, out manifold);
 
+        if (a.Box.Rotation == Quaternion.Identity && b.Box.Rotation == Quaternion.Identity)
+        {
+            return AlignedAxis(a.Box, b.Box, out var normal, out int axis) &&
+                TryClipFaces(new(a.Box), new(b.Box), axis, -normal, true, out manifold);
+        }
         return TryBoxes(new(a.Box), new(b.Box), out manifold);
     }
 
@@ -217,8 +231,9 @@ public static partial class Collision3D
             var delta = (WideVector)sphere.Center - center;
             float radius = Margin(target);
             // Add the radii before subtracting. Subtracting them separately can lose exact contact.
-            gap = (float)Math.Sqrt(delta.Squared) - (sphere.Radius + radius);
-            normal = delta.Squared > 0 ? delta.Unit.XYZ :
+            double distance = Math.Sqrt(delta.Squared);
+            gap = (float)distance - (sphere.Radius + radius);
+            normal = distance > 0 ? (delta * (1 / distance)).XYZ :
                 isSphere ? Vector3.UnitX : Perpendicular(c.PointB - c.PointA);
             point = center.XYZ + normal * radius;
             feature = isSphere ? 1 : SegmentFeature(center.XYZ, c);

@@ -3,15 +3,32 @@ using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
 
+using Node = Alco.BvhAabb2D.Node;
+
 namespace Alco;
+
+internal interface IBvhMask2D
+{
+    /// <summary>Returns matching lanes of a single block.</summary>
+    uint Mask(in Node node, float limit);
+}
+
+internal readonly struct BvhOverlap2D(BoundingBox2D box) : IBvhMask2D
+{
+    /// <inheritdoc/>
+    public uint Mask(in Node node, float limit) => BvhLayout2D.Overlap(node, box);
+}
 
 // Subtract the opposite start face directly. This folds Minkowski inflation into
 // the origin subtraction and avoids reconstructing the start box from its center.
-internal readonly struct BvhQuery2D
+internal readonly struct BvhQuery2D : IBvhMask2D
 {
     private readonly BoundingBox2D _start;
     private readonly Vector2 _inverse;
     private readonly bool _nearest;
+
+    /// <summary>Whether this query measures squared gaps.</summary>
+    public bool IsNearest => _nearest;
 
     /// <summary>Creates a squared-distance query.</summary>
     public BvhQuery2D(in BoundingBox2D query)
@@ -48,6 +65,11 @@ internal readonly struct BvhQuery2D
                bound <= best;
     }
 
+    /// <inheritdoc/>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public uint Mask(in Node node, float limit) =>
+        Measure(node.LowerX, node.UpperX, node.LowerY, node.UpperY, limit, out _);
+
     /// <summary>Computes a SIMD mask and lower bounds for one node or leaf.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public uint Measure(Vector128<float> lowerX, Vector128<float> upperX,
@@ -77,12 +99,88 @@ internal readonly struct BvhQuery2D
     }
 }
 
-internal ref struct AllBoxes2D<TVisitor>(TVisitor visitor) : IBvhAabb2DRayClosestVisitor
-    where TVisitor : IBvhAabb2DLeafVisitor, allows ref struct
+/// <summary>Traverses compiled and live blocks without changing the index.</summary>
+internal static unsafe class BvhWalk2D
 {
-    public TVisitor Visitor = visitor;
+    // Node and Leaf have identical SoA bounds followed by four signed indices.
+    // Dynamic leaf indices address the payload table. Compiled ones are payloads.
+    /// <summary>Visits all selected lanes, propagating cancellation across blocks.</summary>
+    [SkipLocalsInit]
+    public static void All<TMask, TVisitor>(Node* nodes, Node* leaves, int root, int depth, int[]? payloads,
+        TMask query, float limit, ref TVisitor visitor)
+        where TMask : struct, IBvhMask2D
+        where TVisitor : IBvhAabb2DLeafVisitor, allows ref struct
+    {
+        if (root == int.MinValue || limit < 0)
+            return;
+        Span<int> stack = depth <= 21 ? stackalloc int[64] : stackalloc int[depth * 3 + 1];
+        int count = 0;
+        int id = root;
+        while (true)
+        {
+            Node* node = id < 0 ? leaves + ~id : nodes + id;
+            uint mask = query.Mask(*node, limit);
+            if (id >= 0)
+            {
+                // At most three deferred siblings per level.
+                for (int lane = 3; lane >= 0; lane--)
+                {
+                    if ((mask & (1u << lane)) == 0)
+                        continue;
+                    int child = node->Children[lane];
+                    if (child != int.MinValue)
+                        stack[count++] = child;
+                }
+            }
+            else
+            {
+                while (mask != 0)
+                {
+                    int item = node->Children[BitOperations.TrailingZeroCount(mask)];
+                    mask &= mask - 1;
+                    if (item != int.MinValue && !visitor.OnLeaf(payloads == null ? item : payloads[item]))
+                        return;
+                }
+            }
+            if (count == 0)
+                return;
+            id = stack[--count];
+        }
+    }
 
-    /// <inheritdoc/>
-    public float OnLeaf(int payload, float entry, float best) =>
-        Visitor.OnLeaf(payload) ? best : float.NegativeInfinity;
+    /// <summary>Traverses nearest or time-ordered candidates with a shrinking limit.</summary>
+    [SkipLocalsInit]
+    public static float Ordered<TVisitor>(Node* nodes, Node* leaves, int root, int depth, int[]? payloads,
+        in BvhQuery2D query, float best, ref TVisitor visitor)
+        where TVisitor : IBvhBoundVisitor, allows ref struct
+    {
+        if (root == int.MinValue)
+            return best;
+        Span<BvhCandidate> stack = depth <= 20 ? stackalloc BvhCandidate[64] : stackalloc BvhCandidate[depth * 3 + 4];
+        int count = 1;
+        stack[0] = new(root, float.NegativeInfinity);
+        while (count > 0 && best != float.NegativeInfinity)
+        {
+            var item = stack[--count];
+            if (item.Bound > best)
+                continue;
+
+            int id = item.Index;
+            Node* node = id < 0 ? leaves + ~id : nodes + id;
+            uint mask = query.Measure(node->LowerX, node->UpperX, node->LowerY, node->UpperY,
+                best, out var bounds);
+            if (mask == 0)
+                continue;
+            // A wide initial distance limit often admits every child. Both layouts
+            // pack active lanes first, even when the query limit is infinite.
+            int end = mask == 15 && query.IsNearest && node->Children[3] != int.MinValue
+                ? BvhCandidate.PushFour(stack, count, node->Children, bounds)
+                : BvhCandidate.Push(stack, count, node->Children, bounds, mask);
+            if (id >= 0)
+                count = end;
+            else
+                best = BvhCandidate.Visit(stack, count, end, best, ref visitor, payloads);
+        }
+        return best;
+    }
 }

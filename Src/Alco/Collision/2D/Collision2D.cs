@@ -48,9 +48,15 @@ public static partial class Collision2D
     {
         ShapeType2D.Sphere => CollisionUtility2D.SphereSphere(sphere, other.Sphere),
         ShapeType2D.Box => CollisionUtility2D.BoxSphere(other.Box, sphere),
-        ShapeType2D.Capsule => SphereDistance(sphere, other, out _).IsOverlapping,
+        ShapeType2D.Capsule => CapsuleSphere(other.Capsule, sphere),
         _ => ClosestPoint(sphere.Center, other).SignedDistance <= sphere.Radius
     };
+
+    private static bool CapsuleSphere(in ShapeCapsule2D capsule, in ShapeSphere2D sphere)
+    {
+        var core = SegmentGeometry.Project(sphere.Center, capsule.PointA, capsule.PointB);
+        return (float)Math.Sqrt((core - sphere.Center).Squared) <= sphere.Radius + capsule.Radius;
+    }
 
     /// <summary>Returns the nearest boundary point, outward normal and signed distance.</summary>
     public static ClosestPointResult2D ClosestPoint(Vector2 point, in ColliderShape2D shape) =>
@@ -71,7 +77,8 @@ public static partial class Collision2D
                 ref readonly var capsule = ref shape.Capsule;
                 var p = SegmentGeometry.Project(point, capsule.PointA, capsule.PointB).XY;
                 feature = SegmentFeature(p, capsule);
-                return Radial(point, p, capsule.Radius, Perpendicular(capsule.PointB - capsule.PointA));
+                return Radial(point, p, capsule.Radius,
+                    Vector2.DistanceSquared(point, p) == 0 ? Perpendicular(capsule.PointB - capsule.PointA) : default);
             default:
                 return new() { SignedDistance = float.PositiveInfinity };
         }
@@ -158,6 +165,9 @@ public static partial class Collision2D
         if (b.Type == ShapeType2D.Capsule)
             return TryCapsulePolygon(b.Capsule, Polygon(a), true, out manifold);
 
+        if (a.Type == ShapeType2D.Box && b.Type == ShapeType2D.Box &&
+            a.Box.Rotation == Rotation2D.Identity && b.Box.Rotation == Rotation2D.Identity)
+            return TryAlignedBoxes(a.Box, b.Box, out manifold);
         return TryPolygons(Polygon(a), Polygon(b), out manifold);
     }
 
@@ -223,8 +233,9 @@ public static partial class Collision2D
             var delta = (WideVector)sphere.Center - center;
             float radius = Margin(target);
             // Add the radii before subtracting. Subtracting them separately can lose exact contact.
-            gap = (float)Math.Sqrt(delta.Squared) - (sphere.Radius + radius);
-            normal = delta.Squared > 0 ? delta.Unit.XY :
+            double distance = Math.Sqrt(delta.Squared);
+            gap = (float)distance - (sphere.Radius + radius);
+            normal = distance > 0 ? (delta * (1 / distance)).XY :
                 isSphere ? Vector2.UnitX : Perpendicular(c.PointB - c.PointA);
             point = center.XY + normal * radius;
             feature = isSphere ? 1 : SegmentFeature(center.XY, c);

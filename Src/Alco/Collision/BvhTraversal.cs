@@ -27,6 +27,34 @@ public interface IBvhPairVisitor
 
 internal readonly record struct BvhCandidate(int Index, float Bound)
 {
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Sort(ref BvhCandidate a, ref BvhCandidate b)
+    {
+        var left = a;
+        var right = b;
+        bool swap = left.Bound < right.Bound;
+        a = new(swap ? right.Index : left.Index, swap ? right.Bound : left.Bound);
+        b = new(swap ? left.Index : right.Index, swap ? left.Bound : right.Bound);
+    }
+
+    /// <summary>Stably sorts a complete block using adjacent compare-exchanges.</summary>
+    public static unsafe int PushFour(Span<BvhCandidate> stack, int count, int* indices, Vector128<float> bounds)
+    {
+        BvhCandidate a = new(indices[0], bounds[0]), b = new(indices[1], bounds[1]);
+        BvhCandidate c = new(indices[2], bounds[2]), d = new(indices[3], bounds[3]);
+        Sort(ref a, ref b);
+        Sort(ref c, ref d);
+        Sort(ref b, ref c);
+        Sort(ref a, ref b);
+        Sort(ref c, ref d);
+        Sort(ref b, ref c);
+        stack[count] = a;
+        stack[count + 1] = b;
+        stack[count + 2] = c;
+        stack[count + 3] = d;
+        return count + 4;
+    }
+
     // Descending order puts the nearest lane on top of the traversal stack.
     /// <summary>Appends up to four nonempty lanes in stack order.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -56,7 +84,7 @@ internal readonly record struct BvhCandidate(int Index, float Bound)
 
     /// <summary>Visits a sorted leaf block and tightens the bound between lanes.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static float Visit<TVisitor>(scoped ReadOnlySpan<BvhCandidate> stack, int start, int end, float best, ref TVisitor visitor)
+    public static float Visit<TVisitor>(scoped ReadOnlySpan<BvhCandidate> stack, int start, int end, float best, ref TVisitor visitor, int[]? payloads = null)
         where TVisitor : IBvhBoundVisitor, allows ref struct
     {
         while (end > start)
@@ -64,7 +92,7 @@ internal readonly record struct BvhCandidate(int Index, float Bound)
             var item = stack[--end];
             if (item.Bound > best)
                 break;
-            best = MathF.Min(best, visitor.OnLeaf(item.Index, item.Bound, best));
+            best = MathF.Min(best, visitor.OnLeaf(payloads == null ? item.Index : payloads[item.Index], item.Bound, best));
         }
         return best;
     }
@@ -85,8 +113,10 @@ internal static class BvhSlab
             return;
         }
 
-        enter = Vector128.Max(enter, (inverse > 0 ? lower : upper) * inverse);
-        exit = Vector128.Min(exit, (inverse > 0 ? upper : lower) * inverse);
+        if (inverse < 0)
+            (lower, upper) = (upper, lower);
+        enter = Vector128.Max(enter, lower * inverse);
+        exit = Vector128.Min(exit, upper * inverse);
     }
 
     /// <summary>Clips a single axis of a binary node or uncompiled entry.</summary>

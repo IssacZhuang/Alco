@@ -10,11 +10,14 @@ public sealed partial class CollisionWorld2D : AutoDisposable
     private struct Slot
     {
         public ColliderHandle2D Handle;
-        public ColliderShape2D Shape;
         public CollisionFilter Filter;
         public object? Target;
         public int SubShapeIndex;
         public bool Enabled;
+        /// <summary>Published collision geometry.</summary>
+        public ColliderShape2D Shape;
+        /// <summary>Tight bounds, independent of dynamic padding.</summary>
+        public BoundingBox2D Bounds;
         public bool IsStatic;
         public int Node;
         public ChunkedEntryHandle2D StaticEntry;
@@ -96,7 +99,7 @@ public sealed partial class CollisionWorld2D : AutoDisposable
             DenseIndex = ids.Count
         };
         ids.Add(index);
-        var bounds = slot.Shape.GetBoundingBox();
+        var bounds = slot.Bounds = slot.Shape.GetBoundingBox();
         if (isStatic)
             slot.StaticEntry = _static.Add(bounds, index, desc.StaticChunk);
         else
@@ -116,7 +119,7 @@ public sealed partial class CollisionWorld2D : AutoDisposable
 
         ref var slot = ref _slots[handle.Index];
         slot.Shape = shape;
-        var bounds = shape.GetBoundingBox();
+        var bounds = slot.Bounds = shape.GetBoundingBox();
         if (slot.IsStatic)
             _static.UpdateBounds(slot.StaticEntry, bounds);
         else
@@ -217,7 +220,7 @@ public sealed partial class CollisionWorld2D : AutoDisposable
         if (_buildBounds.Length < ids.Count)
             _buildBounds = new BoundingBox2D[Math.Max(ids.Count, _buildBounds.Length * 2)];
         for (int i = 0; i < ids.Count; i++)
-            _buildBounds[i] = _slots[ids[i]].Shape.GetBoundingBox();
+            _buildBounds[i] = _slots[ids[i]].Bounds;
         return _buildBounds.AsSpan(0, ids.Count);
     }
 

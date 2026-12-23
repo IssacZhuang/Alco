@@ -30,7 +30,7 @@ public sealed partial class CollisionWorld2D
         {
             bound = limit;
             hit = new(slot.Handle, slot.Target, slot.SubShapeIndex);
-            return bounds.Intersects(slot.Shape.GetBoundingBox());
+            return bounds.Intersects(slot.Bounds);
         }
     }
 
@@ -95,37 +95,29 @@ public sealed partial class CollisionWorld2D
         }
     }
 
-    private readonly struct DistanceQuery : IQuery<ClosestPointHit2D>
+    private readonly struct PointDistanceQuery(Vector2 point) : IQuery<ClosestPointHit2D>
     {
-        private readonly Vector2 _point;
-        private readonly ColliderShape2D _shape;
-        private readonly bool _isPoint;
-
-        /// <summary>Queries a point against target surfaces.</summary>
-        public DistanceQuery(Vector2 point)
+        /// <inheritdoc/>
+        public bool TryHit(in Slot slot, float limit, out ClosestPointHit2D hit, out float bound)
         {
-            _point = point;
-            _isPoint = true;
+            var result = Collision2D.ClosestPoint(point, slot.Shape);
+            hit = new(slot.Handle, slot.Target, slot.SubShapeIndex, point, result.Point,
+                result.Normal, MathF.Max(0, result.SignedDistance));
+            bound = hit.Distance * hit.Distance;
+            return bound <= limit;
         }
+    }
 
-        /// <summary>Queries a convex shape against target surfaces.</summary>
-        public DistanceQuery(in ColliderShape2D shape) => _shape = shape;
+    private readonly struct DistanceQuery(in ColliderShape2D shape) : IQuery<ClosestPointHit2D>
+    {
+        private readonly ColliderShape2D _shape = shape;
 
         /// <inheritdoc/>
         public bool TryHit(in Slot slot, float limit, out ClosestPointHit2D hit, out float bound)
         {
-            if (_isPoint)
-            {
-                var result = Collision2D.ClosestPoint(_point, slot.Shape);
-                hit = new(slot.Handle, slot.Target, slot.SubShapeIndex, _point, result.Point,
-                    result.Normal, MathF.Max(0, result.SignedDistance));
-            }
-            else
-            {
-                var result = Collision2D.ComputeDistance(_shape, slot.Shape);
-                hit = new(slot.Handle, slot.Target, slot.SubShapeIndex, result.PointOnA,
-                    result.PointOnB, result.Normal, result.Distance);
-            }
+            var result = Collision2D.ComputeDistance(_shape, slot.Shape);
+            hit = new(slot.Handle, slot.Target, slot.SubShapeIndex, result.PointOnA,
+                result.PointOnB, result.Normal, result.Distance);
             bound = hit.Distance * hit.Distance;
             return bound <= limit;
         }
@@ -481,7 +473,7 @@ public sealed partial class CollisionWorld2D
         if (maxDistance < 0)
             return false;
 
-        QueryVisitor<DistanceQuery, ClosestPointHit2D, Closest<ClosestPointHit2D>, TFilter> visitor =
+        QueryVisitor<PointDistanceQuery, ClosestPointHit2D, Closest<ClosestPointHit2D>, TFilter> visitor =
             new(_slots, queryFilter, new(point), maxDistance * maxDistance, default, filter);
         if (queryFilter.IncludeDynamic)
             _dynamic.VisitNearestAabb(point, visitor.Best, ref visitor);

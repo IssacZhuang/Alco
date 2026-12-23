@@ -43,6 +43,18 @@ public static partial class Collision3D
     }
 
     // Indices 0..2 and 3..5 select faces. The remaining nine encode the two edge directions.
+    private static bool AlignedAxis(in ShapeBox3D a, in ShapeBox3D b, out Vector3 normal, out int axis)
+    {
+        var delta = a.Center - b.Center;
+        var overlap = a.Extends + b.Extends - Vector3.Abs(delta);
+        axis = overlap.X <= overlap.Y ? 0 : 1;
+        if (overlap.Z < overlap[axis])
+            axis = 2;
+        normal = default;
+        normal[axis] = delta[axis] < 0 ? -1 : 1;
+        return overlap[axis] >= 0;
+    }
+
     private static bool TryBoxAxis(in BoxFrame a, in BoxFrame b, out Vector3 normal, out int index)
     {
         normal = default;

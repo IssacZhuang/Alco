@@ -10,11 +10,14 @@ public sealed partial class CollisionWorld3D : AutoDisposable
     private struct Slot
     {
         public ColliderHandle3D Handle;
-        public ColliderShape3D Shape;
         public CollisionFilter Filter;
         public object? Target;
         public int SubShapeIndex;
         public bool Enabled;
+        /// <summary>Published collision geometry.</summary>
+        public ColliderShape3D Shape;
+        /// <summary>Tight bounds, independent of dynamic padding.</summary>
+        public BoundingBox3D Bounds;
         public bool IsStatic;
         public int Node;
         public int DenseIndex;
@@ -90,7 +93,7 @@ public sealed partial class CollisionWorld3D : AutoDisposable
             DenseIndex = ids.Count
         };
         ids.Add(index);
-        var bounds = slot.Shape.GetBoundingBox();
+        var bounds = slot.Bounds = slot.Shape.GetBoundingBox();
         if (isStatic)
         {
             slot.Node = _liveStatic.Insert(bounds, index);
@@ -113,7 +116,7 @@ public sealed partial class CollisionWorld3D : AutoDisposable
 
         ref var slot = ref _slots[handle.Index];
         slot.Shape = shape;
-        var bounds = shape.GetBoundingBox();
+        var bounds = slot.Bounds = shape.GetBoundingBox();
         if (slot.IsStatic)
             _staticDirty |= _liveStatic.UpdateBounds(slot.Node, bounds);
         else
@@ -214,7 +217,7 @@ public sealed partial class CollisionWorld3D : AutoDisposable
         if (_buildBounds.Length < ids.Count)
             _buildBounds = new BoundingBox3D[Math.Max(ids.Count, _buildBounds.Length * 2)];
         for (int i = 0; i < ids.Count; i++)
-            _buildBounds[i] = _slots[ids[i]].Shape.GetBoundingBox();
+            _buildBounds[i] = _slots[ids[i]].Bounds;
         return _buildBounds.AsSpan(0, ids.Count);
     }
 

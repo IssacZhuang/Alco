@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 
 namespace Alco;
 
@@ -48,12 +49,13 @@ public sealed class ContactTracker2D
         foreach (ref readonly var hit in currentContacts)
         {
             Key key = new(hit.Handle, hit.SubShapeIndex);
-            if (_current.ContainsKey(key))
+            ref var current = ref CollectionsMarshal.GetValueRefOrAddDefault(_current, key, out bool seen);
+            if (seen)
                 continue;
 
             bool stayed = _previous.Remove(key, out var last);
             Active next = new(hit.Target, hit.Manifold, last.ElapsedTime + deltaTime, last.StepCount + 1);
-            _current.Add(key, next);
+            current = next;
             outEvents.Add(new(stayed ? ContactEventPhase.Stay : ContactEventPhase.Enter,
                 hit.Handle, hit.Target, hit.SubShapeIndex, hit.Manifold, last.Manifold, next.ElapsedTime, next.StepCount));
         }

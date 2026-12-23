@@ -1,28 +1,161 @@
 using System;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 
 namespace Alco;
 
 public static partial class Collision2D
 {
     /// <summary>Casts over [0, maxT]. Inside starts are ignored unless requested at fraction zero.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool TryRayCast(in Ray2D ray, in ColliderShape2D shape, out RaycastHit2D hit,
         float maxT = 1f, bool reportStartInside = false)
     {
         hit = default;
-        if (maxT < 0 || shape.Type == ShapeType2D.None)
+        if (!(maxT >= 0))
             return false;
-
-        var closest = ClosestPoint(ray.Origin, shape);
-        if (closest.IsInside)
+        switch (shape.Type)
         {
-            if (!reportStartInside)
+            case ShapeType2D.Box:
+                return RayBox(ray, shape, maxT, reportStartInside, out hit);
+            case ShapeType2D.Sphere:
+                return RaySphere(ray, shape.Sphere, maxT, reportStartInside, out hit);
+            case ShapeType2D.Capsule:
+                ref readonly var capsule = ref shape.Capsule;
+                var core = SegmentGeometry.Project(ray.Origin, capsule.PointA, capsule.PointB).XY;
+                if (Vector2.Distance(ray.Origin, core) < capsule.Radius)
+                    return Inside(ray.Origin, shape, reportStartInside, out hit);
+                return RayBoundary(ray, shape, maxT, out hit);
+            case ShapeType2D.ConvexPolygon:
+                ref readonly var polygon = ref shape.ConvexPolygon;
+                for (int i = 0; i < polygon.Count; i++)
+                    if (Vector2.Dot(ray.Origin - polygon[i], polygon.GetNormal(i)) >= 0)
+                        return RayBoundary(ray, shape, maxT, out hit);
+                return polygon.Count != 0 && Inside(ray.Origin, shape, reportStartInside, out hit);
+            default:
                 return false;
+        }
+    }
 
-            hit = new() { Point = ray.Origin, Normal = closest.Normal, StartedInside = true };
+    private static bool Inside(Vector2 origin, in ColliderShape2D shape, bool report, out RaycastHit2D hit)
+    {
+        hit = default;
+        if (!report)
+            return false;
+        hit = new() { Point = origin, Normal = ClosestPoint(origin, shape).Normal, StartedInside = true };
+        return true;
+    }
+
+    private static bool RaySphere(in Ray2D ray, in ShapeSphere2D sphere, float maxT, bool report,
+        out RaycastHit2D hit)
+    {
+        hit = default;
+        double radius = sphere.Radius;
+        double x = (double)ray.Origin.X - sphere.Center.X;
+        double y = (double)ray.Origin.Y - sphere.Center.Y;
+        if (x * x + y * y < radius * radius)
+        {
+            if (!report || Vector2.Distance(ray.Origin, sphere.Center) >= sphere.Radius)
+                return false;
+            hit.Point = ray.Origin;
+            hit.Normal = Radial(ray.Origin, sphere.Center, sphere.Radius, Vector2.UnitX).Normal;
+            hit.StartedInside = true;
             return true;
         }
 
+        double dx = ray.Displacement.X, dy = ray.Displacement.Y;
+        double projection = -(x * dx + y * dy);
+        double length = dx * dx + dy * dy;
+        if (projection < 0 || length == 0)
+            return false;
+
+        // Project first to avoid cancellation on long, nearly tangent rays.
+        double mid = projection / length;
+        double mx = x + dx * mid, my = y + dy * mid;
+        double chord = radius * radius - (mx * mx + my * my);
+        if (chord < 0)
+            return false;
+        double half = Math.Sqrt(chord / length);
+        double t = Math.Max(0, mid - half);
+        if (!(t <= maxT))
+            return false;
+        hit.Fraction = (float)t;
+        hit.Point = new((float)(ray.Origin.X + dx * t), (float)(ray.Origin.Y + dy * t));
+        double scale = 1 / radius;
+        hit.Normal = radius > 0
+            ? new((float)((mx - dx * half) * scale), (float)((my - dy * half) * scale))
+            : -((WideVector)ray.Displacement).Unit.XY;
+        return true;
+    }
+
+    private static bool RayBox(in Ray2D ray, in ColliderShape2D shape, float maxT, bool report,
+        out RaycastHit2D hit)
+    {
+        hit = default;
+        ref readonly var box = ref shape.Box;
+        var e = box.Extends;
+        var inverse = math.inverse(box.Rotation);
+        var local = math.rotate(inverse, ray.Origin - box.Center);
+        if (MathF.Abs(local.X) < e.X && MathF.Abs(local.Y) < e.Y)
+            return Inside(ray.Origin, shape, report, out hit);
+
+        if (box.Rotation != Rotation2D.Identity)
+        {
+            var delta = math.rotate(inverse, ray.Displacement);
+            // The polygon rounds its world vertices to float. Near-parallel rays
+            // amplify that displacement, especially far from the world origin.
+            float scale = MathF.Max(1, MathF.Max(MathF.Abs(box.Center.X) + e.X, MathF.Abs(box.Center.Y) + e.Y));
+            float transverse = MathF.Min(MathF.Abs(delta.X), MathF.Abs(delta.Y));
+            if (transverse < 0.002f * scale)
+                return RayBoundary(ray, shape, maxT, out hit);
+
+            var first = (-e - local) / delta;
+            var last = (e - local) / delta;
+            var near = Vector2.MinNative(first, last);
+            var far = Vector2.MaxNative(first, last);
+            int face = near.X > near.Y ? 0 : 1;
+            float end = MathF.Min(far.X, far.Y);
+            float start = near[face];
+            // Close calls use the original world faces. The tolerance only selects
+            // the precision of the test and never extends the accepted segment.
+            float tolerance = 1e-4f * MathF.Max(1, MathF.Abs(start));
+            if (MathF.Abs(start - end) <= tolerance || MathF.Abs(start - maxT) <= tolerance ||
+                MathF.Abs(start) <= tolerance || MathF.Abs(near.X - near.Y) <= tolerance)
+                return RayBoundary(ray, shape, maxT, out hit);
+            if (!(start >= 0 && start <= end && start <= maxT))
+                return false;
+            Vector2 direction = default;
+            direction[face] = delta[face] > 0 ? -1 : 1;
+            hit.Normal = math.rotate(box.Rotation, direction);
+            hit.Fraction = start;
+            hit.Point = ray.Origin + ray.Displacement * start;
+            return true;
+        }
+
+        // Preserve boundary coordinates by clipping the aligned faces in double precision.
+        double enter = double.NegativeInfinity, exit = double.PositiveInfinity;
+        int axis = -1;
+        var min = box.Center - e;
+        var max = box.Center + e;
+        SegmentGeometry.Slab(ray.Origin.X, ray.Displacement.X, min.X, max.X, 0, ref enter, ref exit, ref axis);
+        double xEntry = enter;
+        SegmentGeometry.Slab(ray.Origin.Y, ray.Displacement.Y, min.Y, max.Y, 1, ref enter, ref exit, ref axis);
+        if (!(enter >= 0 && enter <= exit && enter <= maxT) || axis < 0)
+            return false;
+        // At a shared corner the last entering edge in polygon order wins.
+        if (xEntry == enter && (ray.Displacement.X > 0 || ray.Displacement.Y > 0))
+            axis = 0;
+        Vector2 normal = default;
+        normal[axis] = ray.Displacement[axis] > 0 ? -1 : 1;
+        hit.Normal = normal;
+        hit.Fraction = (float)enter;
+        hit.Point = ((WideVector)ray.Origin + (WideVector)ray.Displacement * enter).XY;
+        return true;
+    }
+
+    private static bool RayBoundary(in Ray2D ray, in ColliderShape2D shape, float maxT, out RaycastHit2D hit)
+    {
+        hit = default;
         if (ray.Displacement == default ||
             !TryInflatedRay(ray.Origin, ray.Displacement, shape, 0, maxT, out double t, out var n))
             return false;
@@ -68,6 +201,8 @@ public static partial class Collision2D
                     {
                         time = t;
                         normal = n;
+                        if (radius > 0)
+                            return true; // An entering face already lies on the convex offset boundary.
                         found = true;
                     }
                 }
