@@ -726,14 +726,20 @@ public class UINode : IEnumerable<UINode>
         return true;
     }
 
-    /// <summary>Removes all immediate children from this node.</summary>
+    /// <summary>Removes all immediate children and detaches their subtrees from the canvas.</summary>
     public void RemoveAllChildren()
     {
-        for (int i = 0; i < _children.Count; i++)
+        HasRoot(out UIRoot? root);
+        while (_children.Count > 0)
         {
-            _children[i].Parent = null;
+            UINode child = _children[^1];
+            _children.RemoveAt(_children.Count - 1);
+            child.Parent = null;
+            if (root != null)
+            {
+                DetachFromTreeCore(root.Canvas, child);
+            }
         }
-        _children.Clear();
     }
 
     //generic
