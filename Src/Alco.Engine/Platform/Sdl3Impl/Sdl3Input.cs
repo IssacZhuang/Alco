@@ -456,7 +456,10 @@ public unsafe class Sdl3Input : Input
         {
             return;
         }
-        _state.iskeyDown[k] = true;
+        if (!_state.iskeyPressing[k])
+        {
+            _state.iskeyDown[k] = true;
+        }
         _state.iskeyPressing[k] = true;
         _isGamepadInputting = false;
         DoKeyDown((KeyCode)k);

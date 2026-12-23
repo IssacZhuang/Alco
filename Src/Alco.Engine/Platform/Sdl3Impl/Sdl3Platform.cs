@@ -178,6 +178,10 @@ public unsafe class Sdl3Platform : Platform
         switch (e.type)
         {
             case SDL_EventType.KeyDown:
+                if (e.key.repeat)
+                {
+                    break;
+                }
                 if (e.key.key == SDL_Keycode.F12)
                 {
                     _shouldCapture = true;
