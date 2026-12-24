@@ -6,7 +6,7 @@ using Alco.Rendering;
 
 namespace Alco.GUI.Test;
 
-/// <summary>Headless GPU pixel-readback verification across VulkanCompact and Dx12 for bindless Alco.GUI batching.</summary>
+/// <summary>Headless GPU pixel-readback verification across VulkanCompact, DX12 and Metal for bindless Alco.GUI batching.</summary>
 [TestFixture]
 public class CanvasBatchingTests
 {
@@ -73,6 +73,7 @@ public class CanvasBatchingTests
     /// <summary>Verifies single-draw bindless batching across all quad types matches SplitDraws=true pixel-for-pixel.</summary>
     [TestCase(GraphicsBackend.VulkanCompact)]
     [TestCase(GraphicsBackend.Dx12)]
+    [TestCase(GraphicsBackend.Metal)]
     public void SingleDrawBatching_MatchesSplitDrawsWithinOneLsb(GraphicsBackend backend)
     {
         const int Size = 128;
@@ -196,6 +197,7 @@ public class CanvasBatchingTests
     /// <summary>Verifies scissor fast-path, nested rotated stencil masks, textured alpha-cutout mask, empty mask elision, and no-stencil fallback.</summary>
     [TestCase(GraphicsBackend.VulkanCompact)]
     [TestCase(GraphicsBackend.Dx12)]
+    [TestCase(GraphicsBackend.Metal)]
     public void Masks_ScissorRotatedNestedTexturedAndFallbackRenderCorrectly(GraphicsBackend backend)
     {
         const int Size = 128;
@@ -292,6 +294,7 @@ public class CanvasBatchingTests
     /// <summary>Verifies discarding an active frame preserves uploaded SDF glyphs so the next submitted frame displays them.</summary>
     [TestCase(GraphicsBackend.VulkanCompact)]
     [TestCase(GraphicsBackend.Dx12)]
+    [TestCase(GraphicsBackend.Metal)]
     public void DiscardFrame_PreservesDirtyGlyphsForNextSubmittedFrame(GraphicsBackend backend)
     {
         const int Size = 96;
@@ -337,6 +340,7 @@ public class CanvasBatchingTests
     /// <summary>Verifies an externally injected GlyphCache is reused across Canvases and survives individual Canvas disposal.</summary>
     [TestCase(GraphicsBackend.VulkanCompact)]
     [TestCase(GraphicsBackend.Dx12)]
+    [TestCase(GraphicsBackend.Metal)]
     public void SharedGlyphCache_ReusesGlyphsAcrossCanvasesAndPreservesLifetime(GraphicsBackend backend)
     {
         const int Size = 96;
@@ -396,6 +400,7 @@ public class CanvasBatchingTests
     /// <summary>Verifies composed IUISurface with dynamic uniforms + secondary texture applied to UIImage and UIText with per-draw mutation snapshots.</summary>
     [TestCase(GraphicsBackend.VulkanCompact)]
     [TestCase(GraphicsBackend.Dx12)]
+    [TestCase(GraphicsBackend.Metal)]
     public void CustomSurface_SupportsDynamicUniformsSecondTextureAndMutationSnapshots(GraphicsBackend backend)
     {
         const int Size = 128;
@@ -491,6 +496,7 @@ public class CanvasBatchingTests
     /// <summary>Verifies DrawMesh arbitrary triangle, UIGeometryIcon 0-frame SVG rasterization, and RGNode_Canvas execution.</summary>
     [TestCase(GraphicsBackend.VulkanCompact)]
     [TestCase(GraphicsBackend.Dx12)]
+    [TestCase(GraphicsBackend.Metal)]
     public void DrawMeshAndGeometryIcon_RenderThroughRenderGraph(GraphicsBackend backend)
     {
         const int Size = 128;
@@ -549,6 +555,7 @@ public class CanvasBatchingTests
     /// <summary>Verifies transient buffer growth beyond 2000 quads and zero managed GC allocations on warm frames.</summary>
     [TestCase(GraphicsBackend.VulkanCompact)]
     [TestCase(GraphicsBackend.Dx12)]
+    [TestCase(GraphicsBackend.Metal)]
     public void LargePoolGrowthAndWarmZeroAllocations(GraphicsBackend backend)
     {
         const int Size = 128;

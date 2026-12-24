@@ -2,11 +2,17 @@ using System.Numerics;
 
 namespace Alco;
 
-/// <summary>Identifies a collider slot and its generation within one world.</summary>
+/// <summary>Identifies a world collider or an unregistered grid cell for contact tracking.</summary>
 public readonly record struct ColliderHandle2D(int Index, int Generation)
 {
-    /// <summary>Indicates a nonempty handle. Use the owning world to check liveness.</summary>
-    public bool IsValid => Index >= 0 && Generation > 0;
+    /// <summary>Gets whether the two integers store signed cell coordinates instead of a world slot.</summary>
+    public bool IsCell { get; private init; }
+
+    /// <summary>Creates a contact key for a grid cell, disjoint from every world handle.</summary>
+    public static ColliderHandle2D FromCell(int x, int y) => new(x, y) { IsCell = true };
+
+    /// <summary>Indicates a world handle. Use the owning world to check liveness.</summary>
+    public bool IsValid => !IsCell && Index >= 0 && Generation > 0;
 
     /// <summary>Represents no collider.</summary>
     public static ColliderHandle2D Invalid => default;
