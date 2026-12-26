@@ -289,6 +289,56 @@ public unsafe class TestMeshScene3D
         }
     }
 
+    /// <summary>Verifies <see cref="GpuInstancePool{TInstance}"/> rejects sentinel and out-of-range bucket identifiers.</summary>
+    [Test]
+    public void GpuInstancePool_InvalidBucketIds_ThrowArgumentOutOfRange_NoGpu()
+    {
+        using RenderingTestHost host = Utility.CreateRenderingSystem(GraphicsBackend.NoGPU);
+        using var pool = new GpuInstancePool<MeshScene3DInstance>(host.RenderingSystem);
+
+        uint[] invalidIds =
+        [
+            uint.MaxValue,
+            0x8000_0000u,
+            GpuInstancePool<MeshScene3DInstance>.MaxBucketId + 1u,
+        ];
+
+        using var validReg = pool.RegisterDeferred(0u, MeshScene3DInstance.Hidden);
+        int directSlot = pool.AddDirect(0u, MeshScene3DInstance.Hidden);
+        pool.Flush();
+
+        foreach (uint badId in invalidIds)
+        {
+            Assert.Throws<ArgumentOutOfRangeException>(() => pool.RegisterDeferred(badId, MeshScene3DInstance.Hidden));
+            Assert.Throws<ArgumentOutOfRangeException>(() => pool.AddDirect(badId, MeshScene3DInstance.Hidden));
+            Assert.Throws<ArgumentOutOfRangeException>(() => validReg.SetBucket(badId));
+            Assert.Throws<ArgumentOutOfRangeException>(() => pool.UpdateBucketDirect(directSlot, badId));
+            Assert.That(pool.GetBucketCount(badId), Is.Zero);
+        }
+
+        // Valid dense bucket beyond initial capacity still expands cleanly.
+        pool.UpdateBucketDirect(directSlot, 256u);
+        Assert.That(pool.GetBucketCount(256u), Is.EqualTo(1));
+    }
+
+    /// <summary>Verifies <see cref="GpuInstancePool{TInstance}.Registration"/> operations no-op safely after the owning pool is disposed.</summary>
+    [Test]
+    public void GpuInstancePool_RegistrationAfterPoolDispose_NoOpsSafely_NoGpu()
+    {
+        using RenderingTestHost host = Utility.CreateRenderingSystem(GraphicsBackend.NoGPU);
+        var pool = new GpuInstancePool<MeshScene3DInstance>(host.RenderingSystem);
+        var reg = pool.RegisterDeferred(0u, MeshScene3DInstance.Hidden);
+        pool.Flush();
+        pool.Dispose();
+
+        Assert.DoesNotThrow(() =>
+        {
+            reg.SetBucket(1u);
+            reg.SetTextures(null, null);
+            reg.Dispose();
+        });
+    }
+
     /// <summary>Verifies <see cref="MeshScene3DInstance.FromTransform2DMatrix"/> matches <see cref="Alco.math.rotate(Vector2, Rotation2D)"/> and hierarchical 3D matrices match <see cref="Transform3D"/>.</summary>
     [Test]
     public void MeshScene3D_TransformHelpers_Match2DRotationAnd3DHierarchy()

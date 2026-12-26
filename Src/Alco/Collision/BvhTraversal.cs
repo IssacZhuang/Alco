@@ -5,18 +5,19 @@ using System.Runtime.Intrinsics;
 
 namespace Alco;
 
+/// <summary>Visits matching leaf payloads in an unordered BVH query.</summary>
+public interface IBvhLeafVisitor
+{
+    /// <summary>Visits one leaf payload. Return <c>false</c> to stop traversal early.</summary>
+    bool OnLeaf(int payload);
+}
+
 /// <summary>Visits candidates in a branch-and-bound query.</summary>
 public interface IBvhBoundVisitor
 {
     /// <summary>Returns a tighter upper bound, or negative infinity to stop.</summary>
     float OnLeaf(int payload, float lowerBound, float currentBest);
 }
-
-/// <summary>Visits squared AABB distances in 2D.</summary>
-public interface IBvhAabb2DNearestVisitor : IBvhBoundVisitor;
-
-/// <summary>Visits squared AABB distances in 3D.</summary>
-public interface IBvhAabb3DNearestVisitor : IBvhBoundVisitor;
 
 /// <summary>Receives overlapping leaf payloads.</summary>
 public interface IBvhPairVisitor
@@ -132,7 +133,7 @@ internal static class BvhSlab
     }
 }
 
-internal struct ClosestBoxVisitor : IBvhAabb2DRayClosestVisitor, IBvhAabb3DRayClosestVisitor
+internal struct ClosestBoxVisitor : IBvhBoundVisitor
 {
     public bool Found;
     public int Payload;
@@ -149,7 +150,7 @@ internal struct ClosestBoxVisitor : IBvhAabb2DRayClosestVisitor, IBvhAabb3DRayCl
     }
 }
 
-internal struct AnyBoxVisitor : IBvhAabb2DLeafVisitor, IBvhAabb3DLeafVisitor
+internal struct AnyBoxVisitor : IBvhLeafVisitor
 {
     public bool Found;
 

@@ -10,7 +10,7 @@ namespace Alco.Test
     /// </summary>
     public class TestDynamicBvhAabb2D
     {
-        private struct CollectingVisitor : IBvhAabb2DLeafVisitor
+        private struct CollectingVisitor : IBvhLeafVisitor
         {
             public readonly List<int> Items;
             public readonly int StopAfter;
@@ -28,7 +28,7 @@ namespace Alco.Test
             }
         }
 
-        private struct ClosestVisitor : IBvhAabb2DRayClosestVisitor
+        private struct ClosestVisitor : IBvhBoundVisitor
         {
             public bool HasHit;
             public int Payload;
@@ -153,7 +153,7 @@ namespace Alco.Test
                         }
                     }
 
-                    bool got = tree.RayCastClosest(origin, disp, maxT, out int hitPayload, out float hitT);
+                    bool got = tree.TryRayCastClosest(origin, disp, maxT, out int hitPayload, out float hitT);
                     Assert.That(got, Is.EqualTo(refHit));
                     if (refHit && hitT < (float)refT - 1e-4f || (refHit && hitT > (float)refT + 1e-4f))
                     {
@@ -266,7 +266,7 @@ namespace Alco.Test
             Assert.That(tree.UpdateBounds(h0, new BoundingBox2D(new Vector2(5f, 5f), new Vector2(7f, 7f))), Is.True);
 
             // Origin inside box yields negative raw entry fraction
-            Assert.That(tree.RayCastClosest(new Vector2(6f, 6f), new Vector2(2f, 0f), 1f, out int hitPayload, out float hitT), Is.True);
+            Assert.That(tree.TryRayCastClosest(new Vector2(6f, 6f), new Vector2(2f, 0f), 1f, out int hitPayload, out float hitT), Is.True);
             Assert.That(hitPayload, Is.EqualTo(10));
             Assert.That(hitT, Is.LessThan(0f));
         }

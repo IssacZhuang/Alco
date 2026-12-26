@@ -57,6 +57,15 @@ public sealed partial class CollisionWorld3D : AutoDisposable
         _staticDirty = false;
     }
 
+    /// <summary>Frees compiled static buffers without invalidating colliders. Queries use the live static tree until the next commit.</summary>
+    public void ReleaseStaticAcceleration()
+    {
+        ObjectDisposedException.ThrowIf(IsDisposed, this);
+        _static.Clear();
+        _builder.Clear();
+        _staticDirty = _staticIds.Count > 0;
+    }
+
     /// <summary>Number of registered colliders, including disabled ones.</summary>
     public int Count => StaticCount + DynamicCount;
 
@@ -141,6 +150,9 @@ public sealed partial class CollisionWorld3D : AutoDisposable
         _slots[handle.Index].Enabled = enabled;
         return true;
     }
+
+    /// <summary>Checks whether a live registration participates in queries.</summary>
+    public bool IsEnabled(ColliderHandle3D handle) => IsAlive(handle) && _slots[handle.Index].Enabled;
 
     /// <summary>Reads the shape of a live registration.</summary>
     public bool TryGetShape(ColliderHandle3D handle, out ColliderShape3D shape)

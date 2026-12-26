@@ -8,20 +8,20 @@ namespace Alco
     /// <summary>
     /// Provides intersection and raycast tests for spheres, boxes, and bounding boxes in 2D.
     /// </summary>
-    public static class CollisionUtility2D
+    internal static class CollisionUtility2D
     {
         /// <summary>
         /// Determines whether two spheres intersect.
         /// </summary>
-        /// <param name="shpere1">The first sphere.</param>
-        /// <param name="shpere2">The second sphere.</param>
+        /// <param name="sphere1">The first sphere.</param>
+        /// <param name="sphere2">The second sphere.</param>
         /// <returns>True if the spheres overlap.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static bool SphereSphere(ShapeSphere2D shpere1, ShapeSphere2D shpere2)
+        public static bool SphereSphere(ShapeSphere2D sphere1, ShapeSphere2D sphere2)
         {
-            Vector2 difference = shpere1.Center - shpere2.Center;
+            Vector2 difference = sphere1.Center - sphere2.Center;
             float distanceSquared = math.dot(difference, difference);
-            float radiusSum = shpere1.Radius + shpere2.Radius;
+            float radiusSum = sphere1.Radius + sphere2.Radius;
             return distanceSquared <= radiusSum * radiusSum;
         }
 
@@ -29,35 +29,35 @@ namespace Alco
         /// Determines whether a box intersects a sphere.
         /// </summary>
         /// <param name="box">The box.</param>
-        /// <param name="shpere">The sphere.</param>
+        /// <param name="sphere">The sphere.</param>
         /// <returns>True if the box and sphere overlap.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static bool BoxSphere(ShapeBox2D box, ShapeSphere2D shpere)
+        public static bool BoxSphere(ShapeBox2D box, ShapeSphere2D sphere)
         {
-            Vector2 shpereCenter = math.rotate(shpere.Center - box.Center, math.inverse(box.Rotation));
+            Vector2 sphereCenter = math.rotate(sphere.Center - box.Center, math.inverse(box.Rotation));
 
-            Vector2 closestPoint = math.clamp(shpereCenter, -box.Extends, box.Extends);
+            Vector2 closestPoint = math.clamp(sphereCenter, -box.Extends, box.Extends);
 
-            Vector2 difference = closestPoint - shpereCenter;
+            Vector2 difference = closestPoint - sphereCenter;
             float distanceSquared = math.dot(difference, difference);
-            return distanceSquared <= shpere.Radius * shpere.Radius;
+            return distanceSquared <= sphere.Radius * sphere.Radius;
         }
 
         /// <summary>
         /// Determines whether two rotated boxes intersect.
         /// </summary>
         /// <param name="box1">The first box.</param>
-        /// <param name="box2D">The second box.</param>
+        /// <param name="box2">The second box.</param>
         /// <returns>True if the boxes overlap.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static bool BoxBox(ShapeBox2D box1, ShapeBox2D box2D)
+        public static bool BoxBox(ShapeBox2D box1, ShapeBox2D box2)
         {
-            if (box1.Rotation == Rotation2D.Identity && box2D.Rotation == Rotation2D.Identity)
+            if (box1.Rotation == Rotation2D.Identity && box2.Rotation == Rotation2D.Identity)
             {
-                return BoxBoxAxisAligned(box1, box2D);
+                return BoxBoxAxisAligned(box1, box2);
             }
 
-            return IntersectAABBWorldToLocal(box1, box2D) && IntersectAABBWorldToLocal(box2D, box1);
+            return IntersectAABBWorldToLocal(box1, box2) && IntersectAABBWorldToLocal(box2, box1);
         }
 
         /// <summary>
@@ -177,18 +177,16 @@ namespace Alco
         /// Tests a ray against a sphere and returns the hit details.
         /// </summary>
         /// <param name="ray">The ray to test.</param>
-        /// <param name="shpere">The sphere to test.</param>
+        /// <param name="sphere">The sphere to test.</param>
         /// <param name="hit">The hit point, normal, and fraction when a hit occurs.</param>
         /// <returns>True if the ray hits the sphere.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static bool RaySphere(Ray2D ray, ShapeSphere2D shpere, out RaycastHit2D hit)
+        public static bool RaySphere(Ray2D ray, ShapeSphere2D sphere, out RaycastHit2D hit)
         {
-            hit = new RaycastHit2D();
-            float fraction = float.MaxValue;
-            Vector2 normal = Vector2.Zero;
             hit = default;
+            float fraction = float.MaxValue;
 
-            if (RaySphere(ray.Origin, ray.Displacement, shpere.Center, shpere.Radius, ref fraction, out normal))
+            if (RaySphere(ray.Origin, ray.Displacement, sphere.Center, sphere.Radius, ref fraction, out Vector2 normal))
             {
                 hit.Fraction = fraction;
                 hit.Normal = normal;

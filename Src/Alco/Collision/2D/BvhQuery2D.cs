@@ -109,9 +109,9 @@ internal static unsafe class BvhWalk2D
     public static void All<TMask, TVisitor>(Node* nodes, Node* leaves, int root, int depth, int[]? payloads,
         TMask query, float limit, ref TVisitor visitor)
         where TMask : struct, IBvhMask2D
-        where TVisitor : IBvhAabb2DLeafVisitor, allows ref struct
+        where TVisitor : IBvhLeafVisitor, allows ref struct
     {
-        if (root == int.MinValue || limit < 0)
+        if (root == int.MinValue || !(limit >= 0))
             return;
         Span<int> stack = depth <= 21 ? stackalloc int[64] : stackalloc int[depth * 3 + 1];
         int count = 0;

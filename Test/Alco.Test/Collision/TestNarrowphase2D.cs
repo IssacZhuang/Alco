@@ -100,23 +100,23 @@ public class TestNarrowphase2D
         Assert.That(distance.Distance, Is.EqualTo(3).Within(Epsilon));
         Near(distance.Normal, -X);
         Near(distance.PointOnA - distance.PointOnB, -3 * X);
-        Assert.That(Collision2D.TryShapeCast(a, 10 * X, b, 0.299f, out _), Is.False);
-        Assert.That(Collision2D.TryShapeCast(a, -X, b, 1, out _), Is.False);
-        Assert.That(Collision2D.TryShapeCast(a, 10 * X, b, 1, out var hit), Is.True);
+        Assert.That(Collision2D.TryShapeCast(a, 10 * X, b, out _, 0.299f), Is.False);
+        Assert.That(Collision2D.TryShapeCast(a, -X, b, out _, 1), Is.False);
+        Assert.That(Collision2D.TryShapeCast(a, 10 * X, b, out var hit, 1), Is.True);
         Assert.That(hit.StartedOverlapping, Is.False);
         Assert.That(hit.Fraction, Is.EqualTo(0.3f).Within(Epsilon));
         Near(hit.Normal, -X);
         Assert.That(hit.Point.X, Is.EqualTo(-1).Within(Epsilon));
         Assert.That(Collision2D.ClosestPoint(hit.Point, b).SignedDistance, Is.Zero.Within(Epsilon));
         Assert.That(Collision2D.ClosestPoint(hit.Point, Shape(first, -2 * X)).SignedDistance, Is.Zero.Within(Epsilon));
-        Assert.That(Collision2D.TryRigidSweep2D(a, 10 * X, 0, b, 1, out var rigid), Is.True);
+        Assert.That(Collision2D.TryRigidSweep(a, 10 * X, 0, b, out var rigid, 1), Is.True);
         Assert.That(rigid.Fraction, Is.EqualTo(hit.Fraction).Within(Epsilon));
 
-        Assert.That(Collision2D.TryShapeCast(Shape(first, -1.9f * X), default, b, 1, out hit), Is.True);
+        Assert.That(Collision2D.TryShapeCast(Shape(first, -1.9f * X), default, b, out hit, 1), Is.True);
         Assert.That(hit.StartedOverlapping, Is.True);
         Assert.That(hit.Fraction, Is.Zero);
         Near(hit.Normal, -X);
-        Assert.That(Collision2D.TryShapeCast(Shape(first, -50000 * X), 100000 * X, b, 1, out hit), Is.True);
+        Assert.That(Collision2D.TryShapeCast(Shape(first, -50000 * X), 100000 * X, b, out hit, 1), Is.True);
         Assert.That(hit.Fraction, Is.EqualTo(0.49998f).Within(1e-7));
         Assert.That(hit.Point.X, Is.EqualTo(-1).Within(Epsilon));
     }
@@ -130,7 +130,7 @@ public class TestNarrowphase2D
         var a = Shape(first, default).Transform(new Transform2D(-5 * X + 0.62f * Y, new Rotation2D(23)));
         var b = Shape(second, default).Transform(new Transform2D(Vector2.Zero, new Rotation2D(-37)));
         var delta = X * 9 - Y * 0.4f;
-        Assert.That(Collision2D.TryShapeCast(a, delta, b, 1, out var hit), Is.True);
+        Assert.That(Collision2D.TryShapeCast(a, delta, b, out var hit, 1), Is.True);
         Assert.That(hit.Normal.Length(), Is.EqualTo(1).Within(Epsilon));
         Assert.That(Vector2.Dot(delta, hit.Normal), Is.LessThan(0));
         var atHit = a.Transform(new Transform2D(delta * hit.Fraction));
@@ -199,7 +199,7 @@ public class TestNarrowphase2D
         Assert.That(hit.Fraction, Is.EqualTo(0.25f));
         Assert.That(Collision2D.TryRayCast(default, c, out _), Is.False);
         Assert.That(Collision2D.TestOverlap(default(ColliderShape2D), c), Is.False);
-        Assert.That(Collision2D.TryShapeCast(default, X, c, 1, out _), Is.False);
+        Assert.That(Collision2D.TryShapeCast(default, X, c, out _, 1), Is.False);
         var small = ColliderShape2D.CreateSphere(0.3f * X, 0.1f);
         var target = ColliderShape2D.CreateSphere(default, 0.2f);
         Assert.That(Collision2D.TestOverlap(small, target), Is.True);
@@ -222,12 +222,12 @@ public class TestNarrowphase2D
     {
         var box = Shape(ShapeType2D.Box, default);
         var sphere = ColliderShape2D.CreateSphere(-4 * X + 1.4f * Y, 0.5f);
-        Assert.That(Collision2D.TryShapeCast(sphere, X * 5, box, 1, out var hit), Is.True);
+        Assert.That(Collision2D.TryShapeCast(sphere, X * 5, box, out var hit, 1), Is.True);
         Assert.That(hit.Fraction, Is.EqualTo(0.54f).Within(Epsilon));
         Near(hit.Point, Y - X);
         Near(hit.Normal, -0.6f * X + 0.8f * Y);
-        Assert.That(Collision2D.TryShapeCast(sphere, X * 5, box, 0.53f, out _), Is.False);
-        var reverse = Collision2D.TryShapeCast(box, -X * 5, sphere, 1, out var back);
+        Assert.That(Collision2D.TryShapeCast(sphere, X * 5, box, out _, 0.53f), Is.False);
+        var reverse = Collision2D.TryShapeCast(box, -X * 5, sphere, out var back, 1);
         Assert.That(reverse, Is.True);
         Near(back.Normal, -hit.Normal);
         Near(back.Point, hit.Point - 5 * X * hit.Fraction);
@@ -241,8 +241,8 @@ public class TestNarrowphase2D
         var rod = ColliderShape2D.CreateBox(pivot, new Vector2(4, 0.2f));
         var wall = ColliderShape2D.CreateBox(pivot + Y * 1.6f, new Vector2(6, 0.2f));
         var rotation = MathF.PI * 0.5f;
-        Assert.That(Collision2D.TryRigidSweep2D(rod, default, rotation, wall, 0.2f, out _), Is.False);
-        Assert.That(Collision2D.TryRigidSweep2D(rod, default, rotation, wall, 1, out var hit), Is.True);
+        Assert.That(Collision2D.TryRigidSweep(rod, default, rotation, wall, out _, 0.2f), Is.False);
+        Assert.That(Collision2D.TryRigidSweep(rod, default, rotation, wall, out var hit, 1), Is.True);
         Assert.That(hit.StartedOverlapping, Is.False);
         float angle = hit.Fraction * MathF.PI * 0.5f;
         Assert.That(2 * MathF.Sin(angle) + 0.1f * MathF.Cos(angle), Is.EqualTo(1.5f).Within(1e-5f));
@@ -279,8 +279,8 @@ public class TestNarrowphase2D
             Collision2D.ComputeDistance(near, b);
             Collision2D.ClosestPoint(-3 * X, b);
             Collision2D.TryRayCast(new Ray2D(-4 * X, 8 * X), b, out _);
-            Collision2D.TryShapeCast(a, 8 * X, b, 1, out _);
-            Collision2D.TryRigidSweep2D(a, 8 * X, 0.1f, b, 1, out _);
+            Collision2D.TryShapeCast(a, 8 * X, b, out _, 1);
+            Collision2D.TryRigidSweep(a, 8 * X, 0.1f, b, out _, 1);
         }
     }
 
@@ -360,14 +360,14 @@ public class TestNarrowphase2D
     {
         var box = Shape(ShapeType2D.Box, default);
         var circle = ColliderShape2D.CreateSphere(new(-4, 1.5f), 0.5f);
-        Assert.That(Collision2D.TryShapeCast(circle, 5 * X, box, 1, out var hit), Is.True);
+        Assert.That(Collision2D.TryShapeCast(circle, 5 * X, box, out var hit, 1), Is.True);
         Assert.That(hit.Fraction, Is.EqualTo(0.6f).Within(Epsilon));
         Near(hit.Normal, Y);
         Near(hit.Point, Y - X);
-        Assert.That(Collision2D.TryShapeCast(circle.Transform(new Transform2D(0.0001f * Y)), 5 * X, box, 1, out _), Is.False);
+        Assert.That(Collision2D.TryShapeCast(circle.Transform(new Transform2D(0.0001f * Y)), 5 * X, box, out _, 1), Is.False);
 
         var a = ColliderShape2D.CreateBox(-4 * X + 1.5f * Y, new Vector2(2));
-        Assert.That(Collision2D.TryShapeCast(a, 4 * X, box, 1, out hit), Is.True);
+        Assert.That(Collision2D.TryShapeCast(a, 4 * X, box, out hit, 1), Is.True);
         Near(hit.Point, -X + 0.75f * Y);
         Assert.That(hit.Fraction, Is.EqualTo(0.5f).Within(Epsilon));
     }
@@ -381,7 +381,7 @@ public class TestNarrowphase2D
         var box = ColliderShape2D.CreateBox(default, new Vector2(1.2626462f, 1.5959514f),
             new Rotation2D(-0.18065791f, -0.983546f));
         var delta = new Vector2(-2.9200876f, 1.814825f);
-        Assert.That(Collision2D.TryShapeCast(triangle, delta, box, 1, out var hit), Is.True);
+        Assert.That(Collision2D.TryShapeCast(triangle, delta, box, out var hit, 1), Is.True);
         Assert.That(hit.Fraction, Is.EqualTo(0.47155797f).Within(Epsilon));
         Assert.That(Collision2D.ClosestPoint(hit.Point, box).SignedDistance, Is.Zero.Within(Epsilon));
         var at = triangle.Transform(new Transform2D(delta * hit.Fraction));
@@ -399,14 +399,14 @@ public class TestNarrowphase2D
         var b = Shape(second, default);
         var shift = 6 * X;
         var rotation = 1.35f;
-        Assert.That(Collision2D.TryRigidSweep2D(a, shift, rotation, b, 1, out var hit), Is.True);
+        Assert.That(Collision2D.TryRigidSweep(a, shift, rotation, b, out var hit, 1), Is.True);
         Assert.That(hit.StartedOverlapping, Is.False);
         Assert.That(hit.Normal.Length(), Is.EqualTo(1).Within(Epsilon));
         Assert.That(Collision2D.ClosestPoint(hit.Point, b).SignedDistance, Is.Zero.Within(Epsilon));
         var at = Pose(hit.Fraction);
         Assert.That(Collision2D.ClosestPoint(hit.Point, at).SignedDistance, Is.Zero.Within(Epsilon));
-        Assert.That(Collision2D.TryRigidSweep2D(a, shift, rotation, b, hit.Fraction - 0.001f, out _), Is.False);
-        Assert.That(Collision2D.TryRigidSweep2D(Shape(first, default), shift, rotation, b, 1, out var start), Is.True);
+        Assert.That(Collision2D.TryRigidSweep(a, shift, rotation, b, out _, hit.Fraction - 0.001f), Is.False);
+        Assert.That(Collision2D.TryRigidSweep(Shape(first, default), shift, rotation, b, out var start, 1), Is.True);
         Assert.That(start.StartedOverlapping, Is.True);
         Assert.That(start.Fraction, Is.Zero);
         for (int i = 0; i <= 1000; i++)
@@ -433,12 +433,12 @@ public class TestNarrowphase2D
         var a = ColliderShape2D.CreateCapsule(-2 * X, 2 * X, 0.25f);
         var b = ColliderShape2D.CreateBox(2.75f * Y, new Vector2(8, 1));
         var rotation = MathF.PI;
-        Assert.That(Collision2D.TryRigidSweep2D(a, default, rotation, b, 1, out var hit), Is.True);
+        Assert.That(Collision2D.TryRigidSweep(a, default, rotation, b, out var hit, 1), Is.True);
         Assert.That(hit.Fraction, Is.EqualTo(0.5f).Within(0.0005f));
         Near(hit.Normal, -Y, 0.0005f);
         Assert.That(hit.Point.Y, Is.EqualTo(2.25f).Within(Epsilon));
         var far = b.Transform(new Transform2D(Y * 0.0001f));
-        Assert.That(Collision2D.TryRigidSweep2D(a, default, rotation, far, 1, out _), Is.False);
+        Assert.That(Collision2D.TryRigidSweep(a, default, rotation, far, out _, 1), Is.False);
     }
 
     /// <summary>Checks clipped feature identity during sliding on a wider face.</summary>
@@ -456,5 +456,42 @@ public class TestNarrowphase2D
             Assert.That(m[i].FeatureId, Is.EqualTo(shifted[i].FeatureId));
             Near(m[i].Point + 0.0002f * Y, shifted[i].Point);
         }
+    }
+
+    /// <summary>Default convex polygons degrade to empty shapes and NaN limits never bypass cast guards.</summary>
+    [Test]
+    public void DefaultConvexPolygonAndNaNGuards()
+    {
+        ColliderShape2D emptyImplicit = default(ShapeConvexPolygon2D);
+        ColliderShape2D emptyCreated = ColliderShape2D.CreateConvexPolygon(default(ShapeConvexPolygon2D));
+        Assert.That(emptyImplicit.Type, Is.EqualTo(ShapeType2D.None));
+        Assert.That(emptyCreated.Type, Is.EqualTo(ShapeType2D.None));
+
+        ShapeType2D[] types = [ShapeType2D.Sphere, ShapeType2D.Box, ShapeType2D.Capsule, ShapeType2D.ConvexPolygon];
+        foreach (ShapeType2D type in types)
+        {
+            var other = Shape(type, default);
+            Assert.That(Collision2D.TestOverlap(emptyImplicit, other), Is.False);
+            Assert.That(Collision2D.TestOverlap(other, emptyImplicit), Is.False);
+            Assert.That(Collision2D.TryComputeManifold(emptyImplicit, other, out _), Is.False);
+            Assert.That(Collision2D.TryComputeManifold(other, emptyImplicit, out _), Is.False);
+            Assert.That(Collision2D.ComputeDistance(emptyImplicit, other).Distance, Is.EqualTo(float.PositiveInfinity));
+            Assert.That(Collision2D.TryShapeCast(emptyImplicit, 4 * X, other, out _, 1f), Is.False);
+            Assert.That(Collision2D.TryShapeCast(other, 4 * X, emptyImplicit, out _, 1f), Is.False);
+            Assert.That(Collision2D.TryRigidSweep(emptyImplicit, 4 * X, 1f, other, out _, 1f), Is.False);
+            Assert.That(Collision2D.TryRigidSweep(other, 4 * X, 1f, emptyImplicit, out _, 1f), Is.False);
+        }
+
+        Assert.That(Collision2D.TestOverlap(Vector2.Zero, emptyImplicit), Is.False);
+        Assert.That(Collision2D.ClosestPoint(Vector2.Zero, emptyImplicit).SignedDistance, Is.EqualTo(float.PositiveInfinity));
+        Assert.That(Collision2D.TryRayCast(new(-2 * X, 4 * X), emptyImplicit, out _, 1f, reportStartInside: true), Is.False);
+
+        var a = Shape(ShapeType2D.Box, -2 * X);
+        var b = Shape(ShapeType2D.Box, default);
+        Assert.That(Collision2D.TryRayCast(new(-2 * X, 4 * X), b, out _, float.NaN, reportStartInside: true), Is.False);
+        Assert.That(Collision2D.TryShapeCast(a, 4 * X, b, out _, float.NaN), Is.False);
+        Assert.That(Collision2D.TryShapeCast(b, 4 * X, b, out _, float.NaN), Is.False);
+        Assert.That(Collision2D.TryRigidSweep(a, 4 * X, 0.5f, b, out _, float.NaN), Is.False);
+        Assert.That(Collision2D.TryRigidSweep(b, 4 * X, 0.5f, b, out _, float.NaN), Is.False);
     }
 }

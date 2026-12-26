@@ -235,10 +235,10 @@ public static partial class Collision3D
 
     /// <summary>Finds the first contact while translating A by displacement times t over [0, maxT].</summary>
     public static bool TryShapeCast(in ColliderShape3D shapeA, Vector3 displacement, in ColliderShape3D shapeB,
-        float maxT, out ShapeCastHit3D hit)
+        out ShapeCastHit3D hit, float maxT = 1f)
     {
         hit = default;
-        if (maxT < 0 || shapeA.Type == ShapeType3D.None || shapeB.Type == ShapeType3D.None)
+        if (!(maxT >= 0) || shapeA.Type == ShapeType3D.None || shapeB.Type == ShapeType3D.None)
             return false;
         if (TryComputeManifold(shapeA, shapeB, out var m))
         {
@@ -274,11 +274,11 @@ public static partial class Collision3D
     }
 
     /// <summary>Conservatively advances A about its center along the shortest quaternion arc over [0, maxT].</summary>
-    public static bool TryRigidSweep3D(in ColliderShape3D shapeA, Vector3 deltaTranslation,
-        Quaternion deltaRotation, in ColliderShape3D shapeB, float maxT, out ShapeCastHit3D hit)
+    public static bool TryRigidSweep(in ColliderShape3D shapeA, Vector3 deltaTranslation,
+        Quaternion deltaRotation, in ColliderShape3D shapeB, out ShapeCastHit3D hit, float maxT = 1f)
     {
         hit = default;
-        if (maxT < 0 || shapeA.Type == ShapeType3D.None || shapeB.Type == ShapeType3D.None)
+        if (!(maxT >= 0) || shapeA.Type == ShapeType3D.None || shapeB.Type == ShapeType3D.None)
             return false;
 
         if (deltaRotation.W < 0)
@@ -287,7 +287,7 @@ public static partial class Collision3D
         float length = imaginary.Length();
         float angle = 2 * MathF.Atan2(length, deltaRotation.W);
         if (angle == 0 || shapeA.Type == ShapeType3D.Sphere)
-            return TryShapeCast(shapeA, deltaTranslation, shapeB, maxT, out hit);
+            return TryShapeCast(shapeA, deltaTranslation, shapeB, out hit, maxT);
 
         Span<WideVector> vertices = stackalloc WideVector[8];
         int count = Core(shapeA, vertices);

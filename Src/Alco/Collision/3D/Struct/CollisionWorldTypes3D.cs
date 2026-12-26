@@ -2,9 +2,21 @@ using System.Numerics;
 
 namespace Alco;
 
-/// <summary>Identifies a collider slot and its generation within one world.</summary>
-public readonly record struct ColliderHandle3D(int Index, int Generation)
+/// <summary>Identifies a collider slot and its generation within one 3D world.</summary>
+public readonly record struct ColliderHandle3D
 {
+    /// <summary>Slot index inside the owning world.</summary>
+    public int Index { get; }
+
+    /// <summary>Slot generation used to detect stale handles.</summary>
+    public int Generation { get; }
+
+    internal ColliderHandle3D(int index, int generation)
+    {
+        Index = index;
+        Generation = generation;
+    }
+
     /// <summary>Indicates a nonempty handle. Use the owning world to check liveness.</summary>
     public bool IsValid => Index >= 0 && Generation > 0;
 
@@ -12,17 +24,16 @@ public readonly record struct ColliderHandle3D(int Index, int Generation)
     public static ColliderHandle3D Invalid => default;
 }
 
-/// <summary>Describes one world-space collider and its optional owner.</summary>
+/// <summary>Describes one world-space collider and its optional owner. Zero-initialized defaults are enabled and match all.</summary>
 public readonly record struct ColliderDesc3D
 {
-    /// <summary>Creates an enabled static descriptor with default filtering.</summary>
-    public ColliderDesc3D() { }
+    private readonly bool _disabled;
 
     /// <summary>World-space geometry.</summary>
     public ColliderShape3D Shape { get; init; }
 
     /// <summary>Pair and query membership.</summary>
-    public CollisionFilter Filter { get; init; } = CollisionFilter.Default;
+    public CollisionFilter Filter { get; init; }
 
     /// <summary>Storage tier.</summary>
     public CollisionMotionType Motion { get; init; }
@@ -34,7 +45,7 @@ public readonly record struct ColliderDesc3D
     public int SubShapeIndex { get; init; }
 
     /// <summary>Whether the collider participates in queries and pairs.</summary>
-    public bool Enabled { get; init; } = true;
+    public bool Enabled { get => !_disabled; init => _disabled = !value; }
 }
 
 /// <summary>Applies a caller-defined predicate before exact geometry tests.</summary>
@@ -42,13 +53,6 @@ public interface ICollisionFilter3D
 {
     /// <summary>Returns true to test the candidate.</summary>
     bool ShouldCollide(ColliderHandle3D handle, object? target, int subShapeIndex);
-}
-
-/// <summary>Accepts all candidates passing the query mask.</summary>
-public readonly struct AllPassCollisionFilter3D : ICollisionFilter3D
-{
-    /// <inheritdoc/>
-    public bool ShouldCollide(ColliderHandle3D handle, object? target, int subShapeIndex) => true;
 }
 
 /// <summary>Identifies an overlapping collider.</summary>

@@ -10,7 +10,7 @@ namespace Alco.Test
     /// </summary>
     public class TestDynamicBvhAabb3D
     {
-        private struct CollectingVisitor : IBvhAabb3DLeafVisitor
+        private struct CollectingVisitor : IBvhLeafVisitor
         {
             public readonly List<int> Items;
             public readonly int StopAfter;
@@ -28,7 +28,7 @@ namespace Alco.Test
             }
         }
 
-        private struct ClosestVisitor : IBvhAabb3DRayClosestVisitor
+        private struct ClosestVisitor : IBvhBoundVisitor
         {
             public bool HasHit;
             public int Payload;
@@ -138,7 +138,7 @@ namespace Alco.Test
                     }
                 }
 
-                bool got = tree.RayCastClosest(origin, disp, maxT, out _, out float hitT);
+                bool got = tree.TryRayCastClosest(origin, disp, maxT, out _, out float hitT);
                 Assert.That(got, Is.EqualTo(refHit));
                 if (refHit)
                 {
@@ -234,7 +234,7 @@ namespace Alco.Test
             Assert.That(tree.UpdateBounds(h0, new BoundingBox3D(new Vector3(-0.7f), new Vector3(1.2f))), Is.False);
             Assert.That(tree.UpdateBounds(h0, new BoundingBox3D(new Vector3(4f), new Vector3(6f))), Is.True);
 
-            Assert.That(tree.RayCastClosest(new Vector3(5f), new Vector3(2f, 0f, 0f), 1f, out int hitPayload, out float hitT), Is.True);
+            Assert.That(tree.TryRayCastClosest(new Vector3(5f), new Vector3(2f, 0f, 0f), 1f, out int hitPayload, out float hitT), Is.True);
             Assert.That(hitPayload, Is.EqualTo(42));
             Assert.That(hitT, Is.LessThan(0f));
 

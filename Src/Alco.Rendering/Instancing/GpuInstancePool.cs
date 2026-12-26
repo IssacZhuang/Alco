@@ -8,7 +8,8 @@ namespace Alco.Rendering;
 /// <summary>
 /// Persistent GPU-mirrored instance pool supporting lock-free worker slot updates,
 /// deferred thread-safe registration, ref-counted bindless texture retention, and
-/// compute-driven dirty-scatter incremental uploads.
+/// compute-driven dirty-scatter incremental uploads. Bucket identifiers must be
+/// dense 0-based indices in <c>[0, <see cref="MaxBucketId"/>]</c>.
 /// </summary>
 /// <typeparam name="TInstance">Unmanaged GPU instance struct whose byte size is a positive multiple of 4.</typeparam>
 public sealed unsafe class GpuInstancePool<TInstance> : AutoDisposable, IInstanceSlotSink
@@ -17,7 +18,11 @@ public sealed unsafe class GpuInstancePool<TInstance> : AutoDisposable, IInstanc
     private const int ChunkSize = 4096;
     private const int DefaultInitialSlotCapacity = 1024;
     private const int InitialBucketCapacity = 32;
+    private const int MaxBucketCapacity = 1 << 20;
     private const uint NoBucket = uint.MaxValue;
+
+    /// <summary>Maximum valid dense 0-based bucket identifier accepted by this pool.</summary>
+    public const uint MaxBucketId = (uint)(MaxBucketCapacity - 1);
 
     private sealed class SlotRecord(
         GpuInstancePool<TInstance> pool,
@@ -26,15 +31,24 @@ public sealed unsafe class GpuInstancePool<TInstance> : AutoDisposable, IInstanc
         Texture? primaryTexture,
         Texture? auxTexture)
     {
+        /// <summary>Owning instance pool.</summary>
         public readonly GpuInstancePool<TInstance> Pool = pool;
+        /// <summary>Writable instance slot.</summary>
         public readonly InstanceSlot<TInstance> Slot = new();
+        /// <summary>Current draw bucket identifier.</summary>
         public uint BucketId = bucketId;
-        public TInstance InitialData = initialData;
+        /// <summary>Instance data before registration is processed.</summary>
+        public readonly TInstance InitialData = initialData;
+        /// <summary>Primary texture retained until registration is processed.</summary>
         public Texture? InitialPrimary = primaryTexture;
+        /// <summary>Auxiliary texture retained until registration is processed.</summary>
         public Texture? InitialAux = auxTexture;
+        /// <summary>Assigned pool index, or a negative value while unassigned.</summary>
         public int PoolSlot = -1;
+        /// <summary>Atomic disposal flag.</summary>
         public int Disposed;
 
+        /// <summary>Returns the initial instance and releases the record's texture references.</summary>
         public TInstance TakeInitialData(out Texture? primary, out Texture? aux)
         {
             primary = InitialPrimary;
@@ -50,13 +64,7 @@ public sealed unsafe class GpuInstancePool<TInstance> : AutoDisposable, IInstanc
     {
         private readonly SlotRecord _record;
 
-        /// <summary>Registers a new deferred instance slot on <paramref name="pool"/>.</summary>
-        /// <param name="pool">Target instance pool.</param>
-        /// <param name="bucketId">Bucket identifier assigned to this slot.</param>
-        /// <param name="initialData">Initial instance payload.</param>
-        /// <param name="primaryTexture">Optional primary bindless texture to keep alive while registered.</param>
-        /// <param name="auxTexture">Optional auxiliary bindless texture to keep alive while registered.</param>
-        public Registration(
+        internal Registration(
             GpuInstancePool<TInstance> pool,
             uint bucketId,
             in TInstance initialData,
@@ -65,6 +73,7 @@ public sealed unsafe class GpuInstancePool<TInstance> : AutoDisposable, IInstanc
         {
             ArgumentNullException.ThrowIfNull(pool);
             ObjectDisposedException.ThrowIf(pool.IsDisposed, pool);
+            ValidateBucketId(bucketId, nameof(bucketId));
 
             _record = new SlotRecord(pool, bucketId, in initialData, primaryTexture, auxTexture);
             pool._pendingAdds.Enqueue(_record);
@@ -80,15 +89,12 @@ public sealed unsafe class GpuInstancePool<TInstance> : AutoDisposable, IInstanc
         public bool IsDisposed => Volatile.Read(ref _record.Disposed) != 0;
 
         /// <summary>Queues a bucket reassignment for this slot, applied on the next flush.</summary>
-        /// <param name="newBucketId">Target bucket identifier.</param>
+        /// <param name="newBucketId">Dense 0-based target bucket identifier in <c>[0, <see cref="MaxBucketId"/>]</c>.</param>
         public void SetBucket(uint newBucketId)
         {
-            if (newBucketId == NoBucket)
-            {
-                throw new ArgumentOutOfRangeException(nameof(newBucketId), "Bucket identifier cannot be uint.MaxValue.");
-            }
+            ValidateBucketId(newBucketId, nameof(newBucketId));
 
-            if (IsDisposed)
+            if (IsDisposed || _record.Pool.IsDisposed)
             {
                 return;
             }
@@ -102,7 +108,7 @@ public sealed unsafe class GpuInstancePool<TInstance> : AutoDisposable, IInstanc
         /// <param name="aux">Auxiliary sampled texture, or null.</param>
         public void SetTextures(Texture? primary, Texture? aux = null)
         {
-            if (IsDisposed)
+            if (IsDisposed || _record.Pool.IsDisposed)
             {
                 return;
             }
@@ -119,7 +125,7 @@ public sealed unsafe class GpuInstancePool<TInstance> : AutoDisposable, IInstanc
             }
 
             _record.Slot.Detach();
-            if (Volatile.Read(ref _record.PoolSlot) >= 0)
+            if (!_record.Pool.IsDisposed && Volatile.Read(ref _record.PoolSlot) >= 0)
             {
                 _record.Pool._pendingDetaches.Enqueue(_record);
             }
@@ -133,10 +139,15 @@ public sealed unsafe class GpuInstancePool<TInstance> : AutoDisposable, IInstanc
     [StructLayout(LayoutKind.Sequential)]
     private struct InstanceScatterRoot
     {
+        /// <summary>Buffer containing the changed instance data.</summary>
         public GPUBufferView Patches;
+        /// <summary>Destination indices for the changed instances.</summary>
         public GPUBufferView PatchSlots;
+        /// <summary>Destination instance buffer.</summary>
         public GPUBufferView Pool;
+        /// <summary>Number of pending patches.</summary>
         public uint PatchCount;
+        /// <summary>Size of one instance in 32-bit words.</summary>
         public uint WordsPerInstance;
     }
 
@@ -230,7 +241,7 @@ public sealed unsafe class GpuInstancePool<TInstance> : AutoDisposable, IInstanc
     public int LastDirtyPatchCount { get; private set; }
 
     /// <summary>Gets the live slot count currently assigned to <paramref name="bucketId"/>.</summary>
-    /// <param name="bucketId">The bucket identifier to query.</param>
+    /// <param name="bucketId">Dense 0-based bucket identifier to query.</param>
     /// <returns>The number of active slots in <paramref name="bucketId"/>.</returns>
     public int GetBucketCount(uint bucketId)
     {
@@ -256,7 +267,7 @@ public sealed unsafe class GpuInstancePool<TInstance> : AutoDisposable, IInstanc
     /// Queues a deferred thread-safe slot registration that becomes visible after the next
     /// <see cref="Flush"/> or <see cref="SyncToGpu"/> call.
     /// </summary>
-    /// <param name="bucketId">Bucket identifier assigned to this slot.</param>
+    /// <param name="bucketId">Dense 0-based bucket identifier in <c>[0, <see cref="MaxBucketId"/>]</c>.</param>
     /// <param name="initialData">Initial instance payload.</param>
     /// <param name="primaryTexture">Optional primary bindless texture to keep alive while registered.</param>
     /// <param name="auxTexture">Optional auxiliary bindless texture to keep alive while registered.</param>
@@ -271,7 +282,7 @@ public sealed unsafe class GpuInstancePool<TInstance> : AutoDisposable, IInstanc
     }
 
     /// <summary>Allocates and writes a slot directly on the render thread.</summary>
-    /// <param name="bucketId">Bucket identifier assigned to this slot.</param>
+    /// <param name="bucketId">Dense 0-based bucket identifier in <c>[0, <see cref="MaxBucketId"/>]</c>.</param>
     /// <param name="data">Initial instance payload.</param>
     /// <param name="primaryTexture">Optional primary bindless texture to retain.</param>
     /// <param name="auxTexture">Optional auxiliary bindless texture to retain.</param>
@@ -279,6 +290,7 @@ public sealed unsafe class GpuInstancePool<TInstance> : AutoDisposable, IInstanc
     public int AddDirect(uint bucketId, in TInstance data, Texture? primaryTexture = null, Texture? auxTexture = null)
     {
         ObjectDisposedException.ThrowIf(IsDisposed, this);
+        ValidateBucketId(bucketId, nameof(bucketId));
 
         int slot = AllocateSlot(bucketId);
         _chunks[slot / ChunkSize][slot % ChunkSize] = data;
@@ -304,14 +316,11 @@ public sealed unsafe class GpuInstancePool<TInstance> : AutoDisposable, IInstanc
 
     /// <summary>Reassigns a live direct slot to <paramref name="newBucketId"/> on the render thread.</summary>
     /// <param name="slot">Global slot index returned by <see cref="AddDirect"/>.</param>
-    /// <param name="newBucketId">Target bucket identifier.</param>
+    /// <param name="newBucketId">Dense 0-based target bucket identifier in <c>[0, <see cref="MaxBucketId"/>]</c>.</param>
     public void UpdateBucketDirect(int slot, uint newBucketId)
     {
         ObjectDisposedException.ThrowIf(IsDisposed, this);
-        if (newBucketId == NoBucket)
-        {
-            throw new ArgumentOutOfRangeException(nameof(newBucketId), "Bucket identifier cannot be uint.MaxValue.");
-        }
+        ValidateBucketId(newBucketId, nameof(newBucketId));
 
         Debug.Assert((uint)slot < (uint)_totalSlots);
 
@@ -452,6 +461,16 @@ public sealed unsafe class GpuInstancePool<TInstance> : AutoDisposable, IInstanc
         }
 
         _transientBuffers.Dispose();
+        // Registrations may outlive the scene, including adds that never reached a render frame.
+        while (_pendingAdds.TryDequeue(out SlotRecord? record))
+        {
+            _ = record.TakeInitialData(out _, out _);
+        }
+
+        _pendingTextureUpdates.Clear();
+        _pendingBucketUpdates.Clear();
+        _pendingDetaches.Clear();
+        _slotTextureChunks.Clear();
         _textureRefCounts.Clear();
 
         if (!_poolBuffer.IsDisposed)
@@ -581,16 +600,34 @@ public sealed unsafe class GpuInstancePool<TInstance> : AutoDisposable, IInstanc
         _gpuSlotCapacity = _slotCapacity;
     }
 
+    private static void ValidateBucketId(uint bucketId, string paramName)
+    {
+        if (bucketId == NoBucket || bucketId > MaxBucketId)
+        {
+            throw new ArgumentOutOfRangeException(
+                paramName,
+                bucketId,
+                $"Bucket identifier must be a dense 0-based index in [0, {MaxBucketId}].");
+        }
+    }
+
     private void EnsureBucketCapacity(uint bucketId)
     {
+        ValidateBucketId(bucketId, nameof(bucketId));
         if (bucketId < (uint)_bucketCounts.Length)
         {
             return;
         }
 
+        int required = (int)bucketId + 1;
         int nextLen = _bucketCounts.Length;
-        while ((uint)nextLen <= bucketId)
+        while (nextLen < required)
         {
+            if (nextLen > MaxBucketCapacity / 2)
+            {
+                nextLen = MaxBucketCapacity;
+                break;
+            }
             nextLen *= 2;
         }
 

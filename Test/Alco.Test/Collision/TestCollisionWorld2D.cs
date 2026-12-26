@@ -440,7 +440,7 @@ public class TestCollisionWorld2D
         Assert.That(world.HasOverlapPoint(100 * X, new(RequiredCategoryBits: 7)), Is.False);
         Assert.That(world.HasOverlapPoint(100 * X, new(IgnoreGroupId: 7)), Is.False);
         Assert.That(world.TryGetFilter(stat, out filter), Is.True);
-        Assert.That(filter.GroupId, Is.EqualTo(7));
+        Assert.That(filter.IgnoreGroupId, Is.EqualTo(7));
         Assert.That(world.Remove(stat), Is.True);
         Assert.That(world.Remove(stat), Is.False);
         var next = world.Add(new() { Shape = Shape(0, X), Enabled = false });
@@ -616,7 +616,7 @@ public class TestCollisionWorld2D
         Results<ContactHit2D> contacts = default;
         Results<RayCastHitInfo2D> rays = default;
         Results<ShapeCastHitInfo2D> sweeps = default;
-        Results<ClosestPointHit2D> nearest = default;
+        int nearestCount = 0;
         var shape = Shape(1, X);
         var start = Shape(0, -4 * X);
         Ray2D ray = new(-4 * X, X * 10);
@@ -626,12 +626,14 @@ public class TestCollisionWorld2D
         world.ComputeContacts(shape, all, ref contacts);
         world.RayCastAll(ray, 1, all, ref rays);
         world.ShapeCastAll(start, ray.Displacement, 1, all, ref sweeps);
-        world.ClosestPoint(start, 10, all, ref nearest);
-        world.ClosestPoint(ray.Origin, 10, all, ref nearest, ref filter);
+        if (world.TryClosestPoint(start, 10, all, out _))
+            nearestCount++;
+        if (world.TryClosestPoint(ray.Origin, 10, all, ref filter, out _))
+            nearestCount++;
         if (!world.TryRayCastClosest(ray, 1, all, out var first) || first.Handle != handle ||
             !world.TryShapeCastClosest(start, ray.Displacement, 1, all, out var sweep) || sweep.Handle != handle)
             return -1;
-        return overlaps.Count + contacts.Count + rays.Count + sweeps.Count + nearest.Count;
+        return overlaps.Count + contacts.Count + rays.Count + sweeps.Count + nearestCount;
     }
 
     /// <summary>Runs all five query families concurrently against both tiers.</summary>
@@ -843,7 +845,7 @@ public class TestCollisionWorld2D
                         rayCount++;
                         rayT = Math.Min(rayT, hit.Fraction);
                     }
-                    if (Collision2D.TryShapeCast(query, ray.Displacement, target, 1, out var sweep))
+                    if (Collision2D.TryShapeCast(query, ray.Displacement, target, out var sweep, 1))
                     {
                         castCount++;
                         castT = Math.Min(castT, sweep.Fraction);
@@ -901,7 +903,7 @@ public class TestCollisionWorld2D
         Assert.That(hit.Hit.Fraction, Is.EqualTo(0.45f).Within(0.001f));
         Results<OverlapHit2D> region = default;
         var bounds = new BoundingBox2D(far + new Vector2(0.9f), far + Vector2.One);
-        world.OverlapBounds(bounds, all, ref region);
+        world.OverlapBroadphase(bounds, all, ref region);
         Assert.That(region.Count, Is.EqualTo(1));
         Assert.That(world.HasOverlapAabb(bounds, all), Is.False);
         Assert.That(world.HasOverlapPoint(new(5), all), Is.True);
@@ -916,5 +918,87 @@ public class TestCollisionWorld2D
         Assert.That(world.UnloadStaticChunk(new(0, 0)), Is.EqualTo(2));
         Assert.That(world.IsAlive(pinned), Is.False);
         Assert.That(world.StaticCount, Is.EqualTo(1));
+    }
+
+    /// <summary>Default convex polygons cannot enter the world and NaN query limits produce no hits.</summary>
+    [Test]
+    public void DefaultPolygonRejectedAndNaNLimitsReturnEmpty()
+    {
+        using CollisionWorld2D world = new();
+        Assert.Throws<ArgumentException>(() => world.Add(new() { Shape = default(ShapeConvexPolygon2D) }));
+
+        var handle = world.Add(new() { Shape = ColliderShape2D.CreateBox(default, new(2)), Motion = CollisionMotionType.Static });
+        world.Add(new() { Shape = ColliderShape2D.CreateBox(default, new(2)), Motion = CollisionMotionType.Dynamic });
+        world.CommitStaticChanges();
+        Assert.That(world.UpdateShape(handle, default(ShapeConvexPolygon2D)), Is.False);
+
+        var all = CollisionQueryFilter.All;
+        var ray = new Ray2D(-3 * X, 6 * X);
+        var probe = ColliderShape2D.CreateSphere(-3 * X, 0.5f);
+        Results<RayCastHitInfo2D> rays = default;
+        Results<ShapeCastHitInfo2D> casts = default;
+
+        world.RayCastAll(ray, float.NaN, all, ref rays, reportStartInside: true);
+        world.ShapeCastAll(probe, 6 * X, float.NaN, all, ref casts);
+        Assert.That(rays.Count, Is.Zero);
+        Assert.That(casts.Count, Is.Zero);
+        Assert.That(world.TryRayCastClosest(ray, float.NaN, all, out _, reportStartInside: true), Is.False);
+        Assert.That(world.TryShapeCastClosest(probe, 6 * X, float.NaN, all, out _), Is.False);
+        Assert.That(world.TryClosestPoint(Vector2.Zero, float.NaN, all, out _), Is.False);
+        Assert.That(world.TryClosestPoint(probe, float.NaN, all, out _), Is.False);
+    }
+
+    /// <summary>Verifies zero-initialized filter/descriptor defaults and List/filterless convenience overloads.</summary>
+    [Test]
+    public void SafeDefaultsAndConvenienceOverloads()
+    {
+        Assert.That(default(CollisionFilter), Is.EqualTo(CollisionFilter.Default));
+        Assert.That(default(CollisionQueryFilter), Is.EqualTo(CollisionQueryFilter.All));
+
+        ColliderDesc2D defaultDesc = default;
+        Assert.That(defaultDesc.Enabled, Is.True);
+        Assert.That(defaultDesc.Filter, Is.EqualTo(CollisionFilter.Default));
+        defaultDesc = defaultDesc with { Shape = Shape(1, X) };
+
+        using CollisionWorld2D world = new();
+        var handle = world.Add(defaultDesc);
+        Assert.That(world.IsEnabled(handle), Is.True);
+        Assert.That(world.HasOverlapPoint(X), Is.True);
+        Assert.That(world.HasOverlap(Shape(0, X * 0.5f)), Is.True);
+        Assert.That(world.HasOverlapAabb(Shape(0, X * 0.5f).GetBoundingBox()), Is.True);
+
+        List<OverlapHit2D> overlaps = new();
+        world.Overlap(Shape(0, X * 0.5f), overlaps);
+        Assert.That(overlaps, Has.Count.EqualTo(1));
+        overlaps.Clear();
+        world.OverlapPoint(X, overlaps);
+        Assert.That(overlaps, Has.Count.EqualTo(1));
+        overlaps.Clear();
+        world.OverlapAabb(Shape(0, X * 0.5f).GetBoundingBox(), overlaps);
+        Assert.That(overlaps, Has.Count.EqualTo(1));
+        overlaps.Clear();
+        world.OverlapBroadphase(Shape(0, X * 0.5f).GetBoundingBox(), overlaps);
+        Assert.That(overlaps, Has.Count.EqualTo(1));
+
+        List<ContactHit2D> contacts = new();
+        world.ComputeContacts(Shape(0, X * 0.5f), contacts);
+        Assert.That(contacts, Has.Count.EqualTo(1));
+
+        List<RayCastHitInfo2D> rays = new();
+        world.RayCastAll(new(-4 * X, 10 * X), rays);
+        Assert.That(rays, Has.Count.EqualTo(1));
+        Assert.That(world.TryRayCastClosest(new(-4 * X, 10 * X), out var rayHit), Is.True);
+        Assert.That(rayHit.Handle, Is.EqualTo(handle));
+
+        List<ShapeCastHitInfo2D> sweeps = new();
+        world.ShapeCastAll(Shape(0, -4 * X), 10 * X, sweeps);
+        Assert.That(sweeps, Has.Count.EqualTo(1));
+        Assert.That(world.TryShapeCastClosest(Shape(0, -4 * X), 10 * X, out var sweepHit), Is.True);
+        Assert.That(sweepHit.Handle, Is.EqualTo(handle));
+
+        Assert.That(world.TryClosestPoint(-4 * X, 5f, out var ptHit), Is.True);
+        Assert.That(ptHit.Handle, Is.EqualTo(handle));
+        Assert.That(world.TryClosestPoint(Shape(0, -4 * X), 5f, out var shHit), Is.True);
+        Assert.That(shHit.Handle, Is.EqualTo(handle));
     }
 }

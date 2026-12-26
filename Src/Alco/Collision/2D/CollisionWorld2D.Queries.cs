@@ -1,10 +1,16 @@
 using System;
+using System.Collections.Generic;
 using System.Numerics;
 
 namespace Alco;
 
 public sealed partial class CollisionWorld2D
 {
+    private readonly struct AllPassFilter : ICollisionFilter2D
+    {
+        public bool ShouldCollide(ColliderHandle2D handle, object? target, int subShapeIndex) => true;
+    }
+
     private interface IQuery<THit>
     {
         bool TryHit(in Slot slot, float limit, out THit hit, out float bound);
@@ -70,7 +76,7 @@ public sealed partial class CollisionWorld2D
         {
             hit = default;
             bound = limit;
-            if (!Collision2D.TryShapeCast(_shape, displacement, slot.Shape, limit, out var result))
+            if (!Collision2D.TryShapeCast(_shape, displacement, slot.Shape, out var result, limit))
                 return false;
             hit = new(slot.Handle, slot.Target, slot.SubShapeIndex, result);
             bound = result.Fraction;
@@ -126,7 +132,7 @@ public sealed partial class CollisionWorld2D
     // Each call owns its predicate and collector, including stack-only implementations.
     private ref struct QueryVisitor<TQuery, THit, TCollector, TFilter>(
         Slot[] slots, CollisionQueryFilter queryFilter, TQuery query, float limit, TCollector collector, TFilter filter)
-        : IBvhAabb2DLeafVisitor, IBvhAabb2DRayClosestVisitor, IBvhAabb2DNearestVisitor
+        : IBvhLeafVisitor, IBvhBoundVisitor
         where TQuery : struct, IQuery<THit>
         where TCollector : ICollisionCollector<THit>, allows ref struct
         where TFilter : ICollisionFilter2D, allows ref struct
@@ -176,12 +182,28 @@ public sealed partial class CollisionWorld2D
         }
     }
 
+    /// <summary>Visits all shapes touching or overlapping the query.</summary>
+    public void Overlap<TCollector>(in ColliderShape2D shape, ref TCollector collector)
+        where TCollector : ICollisionCollector<OverlapHit2D>, allows ref struct =>
+        Overlap(shape, CollisionQueryFilter.All, ref collector);
+
+    /// <summary>Appends all shapes touching or overlapping the query to <paramref name="results"/>.</summary>
+    public void Overlap(in ColliderShape2D shape, List<OverlapHit2D> results) =>
+        Overlap(shape, CollisionQueryFilter.All, results);
+
+    /// <summary>Appends matching shapes touching or overlapping the query to <paramref name="results"/>.</summary>
+    public void Overlap(in ColliderShape2D shape, in CollisionQueryFilter queryFilter, List<OverlapHit2D> results)
+    {
+        ListCollector<OverlapHit2D> collector = new(results);
+        Overlap(shape, queryFilter, ref collector);
+    }
+
     /// <summary>Visits shapes touching or overlapping the query.</summary>
     public void Overlap<TCollector>(in ColliderShape2D shape,
         in CollisionQueryFilter queryFilter, ref TCollector collector)
         where TCollector : ICollisionCollector<OverlapHit2D>, allows ref struct
     {
-        AllPassCollisionFilter2D filter = default;
+        AllPassFilter filter = default;
         Overlap(shape, queryFilter, ref collector, ref filter);
     }
 
@@ -203,10 +225,13 @@ public sealed partial class CollisionWorld2D
         GC.KeepAlive(this);
     }
 
+    /// <summary>Stops at the first exact overlap across all colliders.</summary>
+    public bool HasOverlap(in ColliderShape2D shape) => HasOverlap(shape, CollisionQueryFilter.All);
+
     /// <summary>Stops at the first exact overlap.</summary>
     public bool HasOverlap(in ColliderShape2D shape, in CollisionQueryFilter queryFilter)
     {
-        AllPassCollisionFilter2D filter = default;
+        AllPassFilter filter = default;
         return HasOverlap(shape, queryFilter, ref filter);
     }
 
@@ -219,12 +244,28 @@ public sealed partial class CollisionWorld2D
         return first.Found;
     }
 
+    /// <summary>Visits all shapes containing the point.</summary>
+    public void OverlapPoint<TCollector>(Vector2 point, ref TCollector collector)
+        where TCollector : ICollisionCollector<OverlapHit2D>, allows ref struct =>
+        OverlapPoint(point, CollisionQueryFilter.All, ref collector);
+
+    /// <summary>Appends all shapes containing the point to <paramref name="results"/>.</summary>
+    public void OverlapPoint(Vector2 point, List<OverlapHit2D> results) =>
+        OverlapPoint(point, CollisionQueryFilter.All, results);
+
+    /// <summary>Appends matching shapes containing the point to <paramref name="results"/>.</summary>
+    public void OverlapPoint(Vector2 point, in CollisionQueryFilter queryFilter, List<OverlapHit2D> results)
+    {
+        ListCollector<OverlapHit2D> collector = new(results);
+        OverlapPoint(point, queryFilter, ref collector);
+    }
+
     /// <summary>Visits shapes containing the point.</summary>
     public void OverlapPoint<TCollector>(Vector2 point,
         in CollisionQueryFilter queryFilter, ref TCollector collector)
         where TCollector : ICollisionCollector<OverlapHit2D>, allows ref struct
     {
-        AllPassCollisionFilter2D filter = default;
+        AllPassFilter filter = default;
         OverlapPoint(point, queryFilter, ref collector, ref filter);
     }
 
@@ -245,10 +286,13 @@ public sealed partial class CollisionWorld2D
         GC.KeepAlive(this);
     }
 
+    /// <summary>Stops at the first exact overlap across all colliders.</summary>
+    public bool HasOverlapPoint(Vector2 point) => HasOverlapPoint(point, CollisionQueryFilter.All);
+
     /// <summary>Stops at the first exact overlap.</summary>
     public bool HasOverlapPoint(Vector2 point, in CollisionQueryFilter queryFilter)
     {
-        AllPassCollisionFilter2D filter = default;
+        AllPassFilter filter = default;
         return HasOverlapPoint(point, queryFilter, ref filter);
     }
 
@@ -261,11 +305,27 @@ public sealed partial class CollisionWorld2D
         return first.Found;
     }
 
+    /// <summary>Visits all colliders whose tight bounds intersect the region, without testing shape overlap.</summary>
+    public void OverlapBroadphase<TCollector>(in BoundingBox2D bounds, ref TCollector collector)
+        where TCollector : ICollisionCollector<OverlapHit2D>, allows ref struct =>
+        OverlapBroadphase(bounds, CollisionQueryFilter.All, ref collector);
+
+    /// <summary>Appends all colliders whose tight bounds intersect the region to <paramref name="results"/>.</summary>
+    public void OverlapBroadphase(in BoundingBox2D bounds, List<OverlapHit2D> results) =>
+        OverlapBroadphase(bounds, CollisionQueryFilter.All, results);
+
+    /// <summary>Appends matching colliders whose tight bounds intersect the region to <paramref name="results"/>.</summary>
+    public void OverlapBroadphase(in BoundingBox2D bounds, in CollisionQueryFilter queryFilter, List<OverlapHit2D> results)
+    {
+        ListCollector<OverlapHit2D> collector = new(results);
+        OverlapBroadphase(bounds, queryFilter, ref collector);
+    }
+
     /// <summary>Visits colliders whose tight bounds intersect the region, without testing shape overlap.</summary>
-    public void OverlapBounds<TCollector>(in BoundingBox2D bounds, in CollisionQueryFilter queryFilter,
+    public void OverlapBroadphase<TCollector>(in BoundingBox2D bounds, in CollisionQueryFilter queryFilter,
         ref TCollector collector) where TCollector : ICollisionCollector<OverlapHit2D>, allows ref struct
     {
-        QueryVisitor<BoundsQuery, OverlapHit2D, TCollector, AllPassCollisionFilter2D> visitor =
+        QueryVisitor<BoundsQuery, OverlapHit2D, TCollector, AllPassFilter> visitor =
             new(_slots, queryFilter, new(bounds), 0, collector, default);
         if (queryFilter.IncludeDynamic)
             _dynamic.VisitOverlapAabb(bounds, ref visitor);
@@ -275,12 +335,28 @@ public sealed partial class CollisionWorld2D
         GC.KeepAlive(this);
     }
 
+    /// <summary>Visits all shapes intersecting the axis-aligned box.</summary>
+    public void OverlapAabb<TCollector>(in BoundingBox2D bounds, ref TCollector collector)
+        where TCollector : ICollisionCollector<OverlapHit2D>, allows ref struct =>
+        OverlapAabb(bounds, CollisionQueryFilter.All, ref collector);
+
+    /// <summary>Appends all shapes intersecting the axis-aligned box to <paramref name="results"/>.</summary>
+    public void OverlapAabb(in BoundingBox2D bounds, List<OverlapHit2D> results) =>
+        OverlapAabb(bounds, CollisionQueryFilter.All, results);
+
+    /// <summary>Appends matching shapes intersecting the axis-aligned box to <paramref name="results"/>.</summary>
+    public void OverlapAabb(in BoundingBox2D bounds, in CollisionQueryFilter queryFilter, List<OverlapHit2D> results)
+    {
+        ListCollector<OverlapHit2D> collector = new(results);
+        OverlapAabb(bounds, queryFilter, ref collector);
+    }
+
     /// <summary>Visits shapes intersecting the axis-aligned box.</summary>
     public void OverlapAabb<TCollector>(in BoundingBox2D bounds,
         in CollisionQueryFilter queryFilter, ref TCollector collector)
         where TCollector : ICollisionCollector<OverlapHit2D>, allows ref struct
     {
-        AllPassCollisionFilter2D filter = default;
+        AllPassFilter filter = default;
         OverlapAabb(bounds, queryFilter, ref collector, ref filter);
     }
 
@@ -301,10 +377,13 @@ public sealed partial class CollisionWorld2D
         GC.KeepAlive(this);
     }
 
+    /// <summary>Stops at the first exact overlap across all colliders.</summary>
+    public bool HasOverlapAabb(in BoundingBox2D bounds) => HasOverlapAabb(bounds, CollisionQueryFilter.All);
+
     /// <summary>Stops at the first exact overlap.</summary>
     public bool HasOverlapAabb(in BoundingBox2D bounds, in CollisionQueryFilter queryFilter)
     {
-        AllPassCollisionFilter2D filter = default;
+        AllPassFilter filter = default;
         return HasOverlapAabb(bounds, queryFilter, ref filter);
     }
 
@@ -317,12 +396,28 @@ public sealed partial class CollisionWorld2D
         return first.Found;
     }
 
+    /// <summary>Visits exact manifolds across all colliders with normals pointing toward the query.</summary>
+    public void ComputeContacts<TCollector>(in ColliderShape2D shape, ref TCollector collector)
+        where TCollector : ICollisionCollector<ContactHit2D>, allows ref struct =>
+        ComputeContacts(shape, CollisionQueryFilter.All, ref collector);
+
+    /// <summary>Appends exact manifolds across all colliders to <paramref name="results"/>.</summary>
+    public void ComputeContacts(in ColliderShape2D shape, List<ContactHit2D> results) =>
+        ComputeContacts(shape, CollisionQueryFilter.All, results);
+
+    /// <summary>Appends matching exact manifolds to <paramref name="results"/>.</summary>
+    public void ComputeContacts(in ColliderShape2D shape, in CollisionQueryFilter queryFilter, List<ContactHit2D> results)
+    {
+        ListCollector<ContactHit2D> collector = new(results);
+        ComputeContacts(shape, queryFilter, ref collector);
+    }
+
     /// <summary>Visits exact manifolds with normals pointing toward the query.</summary>
     public void ComputeContacts<TCollector>(in ColliderShape2D shape,
         in CollisionQueryFilter queryFilter, ref TCollector collector)
         where TCollector : ICollisionCollector<ContactHit2D>, allows ref struct
     {
-        AllPassCollisionFilter2D filter = default;
+        AllPassFilter filter = default;
         ComputeContacts(shape, queryFilter, ref collector, ref filter);
     }
 
@@ -344,12 +439,29 @@ public sealed partial class CollisionWorld2D
         GC.KeepAlive(this);
     }
 
+    /// <summary>Visits all exact intersections on the segment across all colliders.</summary>
+    public void ShapeCastAll<TCollector>(in ColliderShape2D shape, Vector2 displacement, ref TCollector collector, float maxT = 1f)
+        where TCollector : ICollisionCollector<ShapeCastHitInfo2D>, allows ref struct =>
+        ShapeCastAll(shape, displacement, maxT, CollisionQueryFilter.All, ref collector);
+
+    /// <summary>Appends all exact intersections on the segment across all colliders to <paramref name="results"/>.</summary>
+    public void ShapeCastAll(in ColliderShape2D shape, Vector2 displacement, List<ShapeCastHitInfo2D> results, float maxT = 1f) =>
+        ShapeCastAll(shape, displacement, maxT, CollisionQueryFilter.All, results);
+
+    /// <summary>Appends matching exact intersections on the segment to <paramref name="results"/>.</summary>
+    public void ShapeCastAll(in ColliderShape2D shape, Vector2 displacement, float maxT,
+        in CollisionQueryFilter queryFilter, List<ShapeCastHitInfo2D> results)
+    {
+        ListCollector<ShapeCastHitInfo2D> collector = new(results);
+        ShapeCastAll(shape, displacement, maxT, queryFilter, ref collector);
+    }
+
     /// <summary>Visits all exact intersections on the segment.</summary>
     public void ShapeCastAll<TCollector>(in ColliderShape2D shape, Vector2 displacement, float maxT,
         in CollisionQueryFilter queryFilter, ref TCollector collector)
         where TCollector : ICollisionCollector<ShapeCastHitInfo2D>, allows ref struct
     {
-        AllPassCollisionFilter2D filter = default;
+        AllPassFilter filter = default;
         ShapeCastAll(shape, displacement, maxT, queryFilter, ref collector, ref filter);
     }
 
@@ -359,6 +471,9 @@ public sealed partial class CollisionWorld2D
         where TCollector : ICollisionCollector<ShapeCastHitInfo2D>, allows ref struct
         where TFilter : ICollisionFilter2D, allows ref struct
     {
+        if (!(maxT >= 0) || shape.Type == ShapeType2D.None)
+            return;
+
         QueryVisitor<SweepQuery, ShapeCastHitInfo2D, TCollector, TFilter> visitor =
             new(_slots, queryFilter, new(shape, displacement), maxT, collector, filter);
         var bounds = shape.GetBoundingBox();
@@ -371,11 +486,15 @@ public sealed partial class CollisionWorld2D
         GC.KeepAlive(this);
     }
 
+    /// <summary>Finds the earliest exact intersection on the segment across all colliders.</summary>
+    public bool TryShapeCastClosest(in ColliderShape2D shape, Vector2 displacement, out ShapeCastHitInfo2D hit, float maxT = 1f) =>
+        TryShapeCastClosest(shape, displacement, maxT, CollisionQueryFilter.All, out hit);
+
     /// <summary>Finds the earliest exact intersection on the segment.</summary>
     public bool TryShapeCastClosest(in ColliderShape2D shape, Vector2 displacement, float maxT,
         in CollisionQueryFilter queryFilter, out ShapeCastHitInfo2D hit)
     {
-        AllPassCollisionFilter2D filter = default;
+        AllPassFilter filter = default;
         return TryShapeCastClosest(shape, displacement, maxT, queryFilter, ref filter, out hit);
     }
 
@@ -385,7 +504,7 @@ public sealed partial class CollisionWorld2D
         where TFilter : ICollisionFilter2D, allows ref struct
     {
         hit = default;
-        if (maxT < 0)
+        if (!(maxT >= 0) || shape.Type == ShapeType2D.None)
             return false;
 
         QueryVisitor<SweepQuery, ShapeCastHitInfo2D, Closest<ShapeCastHitInfo2D>, TFilter> visitor =
@@ -401,12 +520,29 @@ public sealed partial class CollisionWorld2D
         return visitor.Collector.Found;
     }
 
+    /// <summary>Visits all exact intersections on the segment across all colliders.</summary>
+    public void RayCastAll<TCollector>(in Ray2D ray, ref TCollector collector, float maxT = 1f, bool reportStartInside = false)
+        where TCollector : ICollisionCollector<RayCastHitInfo2D>, allows ref struct =>
+        RayCastAll(ray, maxT, CollisionQueryFilter.All, ref collector, reportStartInside);
+
+    /// <summary>Appends all exact intersections on the segment across all colliders to <paramref name="results"/>.</summary>
+    public void RayCastAll(in Ray2D ray, List<RayCastHitInfo2D> results, float maxT = 1f, bool reportStartInside = false) =>
+        RayCastAll(ray, maxT, CollisionQueryFilter.All, results, reportStartInside);
+
+    /// <summary>Appends matching exact intersections on the segment to <paramref name="results"/>.</summary>
+    public void RayCastAll(in Ray2D ray, float maxT, in CollisionQueryFilter queryFilter,
+        List<RayCastHitInfo2D> results, bool reportStartInside = false)
+    {
+        ListCollector<RayCastHitInfo2D> collector = new(results);
+        RayCastAll(ray, maxT, queryFilter, ref collector, reportStartInside);
+    }
+
     /// <summary>Visits all exact intersections on the segment.</summary>
     public void RayCastAll<TCollector>(in Ray2D ray, float maxT,
         in CollisionQueryFilter queryFilter, ref TCollector collector, bool reportStartInside = false)
         where TCollector : ICollisionCollector<RayCastHitInfo2D>, allows ref struct
     {
-        AllPassCollisionFilter2D filter = default;
+        AllPassFilter filter = default;
         RayCastAll(ray, maxT, queryFilter, ref collector, ref filter, reportStartInside);
     }
 
@@ -416,6 +552,9 @@ public sealed partial class CollisionWorld2D
         where TCollector : ICollisionCollector<RayCastHitInfo2D>, allows ref struct
         where TFilter : ICollisionFilter2D, allows ref struct
     {
+        if (!(maxT >= 0))
+            return;
+
         QueryVisitor<RayQuery, RayCastHitInfo2D, TCollector, TFilter> visitor =
             new(_slots, queryFilter, new(ray, reportStartInside), maxT, collector, filter);
         if (queryFilter.IncludeDynamic)
@@ -427,11 +566,15 @@ public sealed partial class CollisionWorld2D
         GC.KeepAlive(this);
     }
 
+    /// <summary>Finds the earliest exact intersection on the segment across all colliders.</summary>
+    public bool TryRayCastClosest(in Ray2D ray, out RayCastHitInfo2D hit, float maxT = 1f, bool reportStartInside = false) =>
+        TryRayCastClosest(ray, maxT, CollisionQueryFilter.All, out hit, reportStartInside);
+
     /// <summary>Finds the earliest exact intersection on the segment.</summary>
     public bool TryRayCastClosest(in Ray2D ray, float maxT,
         in CollisionQueryFilter queryFilter, out RayCastHitInfo2D hit, bool reportStartInside = false)
     {
-        AllPassCollisionFilter2D filter = default;
+        AllPassFilter filter = default;
         return TryRayCastClosest(ray, maxT, queryFilter, ref filter, out hit, reportStartInside);
     }
 
@@ -441,7 +584,7 @@ public sealed partial class CollisionWorld2D
         where TFilter : ICollisionFilter2D, allows ref struct
     {
         hit = default;
-        if (maxT < 0)
+        if (!(maxT >= 0))
             return false;
 
         QueryVisitor<RayQuery, RayCastHitInfo2D, Closest<RayCastHitInfo2D>, TFilter> visitor =
@@ -456,11 +599,15 @@ public sealed partial class CollisionWorld2D
         return visitor.Collector.Found;
     }
 
+    /// <summary>Finds the smallest nonnegative gap within the distance limit across all colliders.</summary>
+    public bool TryClosestPoint(Vector2 point, float maxDistance, out ClosestPointHit2D hit) =>
+        TryClosestPoint(point, maxDistance, CollisionQueryFilter.All, out hit);
+
     /// <summary>Finds the smallest nonnegative gap within the distance limit.</summary>
     public bool TryClosestPoint(Vector2 point, float maxDistance,
         in CollisionQueryFilter queryFilter, out ClosestPointHit2D hit)
     {
-        AllPassCollisionFilter2D filter = default;
+        AllPassFilter filter = default;
         return TryClosestPoint(point, maxDistance, queryFilter, ref filter, out hit);
     }
 
@@ -470,7 +617,7 @@ public sealed partial class CollisionWorld2D
         where TFilter : ICollisionFilter2D, allows ref struct
     {
         hit = default;
-        if (maxDistance < 0)
+        if (!(maxDistance >= 0))
             return false;
 
         QueryVisitor<PointDistanceQuery, ClosestPointHit2D, Closest<ClosestPointHit2D>, TFilter> visitor =
@@ -485,30 +632,15 @@ public sealed partial class CollisionWorld2D
         return visitor.Collector.Found;
     }
 
-    /// <summary>Reports the closest collider within the distance limit.</summary>
-    public void ClosestPoint<TCollector>(Vector2 point, float maxDistance,
-        in CollisionQueryFilter queryFilter, ref TCollector collector)
-        where TCollector : ICollisionCollector<ClosestPointHit2D>, allows ref struct
-    {
-        AllPassCollisionFilter2D filter = default;
-        ClosestPoint(point, maxDistance, queryFilter, ref collector, ref filter);
-    }
-
-    /// <summary>Reports the closest collider within the distance limit with a custom predicate.</summary>
-    public void ClosestPoint<TCollector, TFilter>(Vector2 point, float maxDistance,
-        in CollisionQueryFilter queryFilter, ref TCollector collector, ref TFilter filter)
-        where TCollector : ICollisionCollector<ClosestPointHit2D>, allows ref struct
-        where TFilter : ICollisionFilter2D, allows ref struct
-    {
-        if (TryClosestPoint(point, maxDistance, queryFilter, ref filter, out var hit))
-            collector.OnHit(hit);
-    }
+    /// <summary>Finds the smallest nonnegative gap within the distance limit across all colliders.</summary>
+    public bool TryClosestPoint(in ColliderShape2D shape, float maxDistance, out ClosestPointHit2D hit) =>
+        TryClosestPoint(shape, maxDistance, CollisionQueryFilter.All, out hit);
 
     /// <summary>Finds the smallest nonnegative gap within the distance limit.</summary>
     public bool TryClosestPoint(in ColliderShape2D shape, float maxDistance,
         in CollisionQueryFilter queryFilter, out ClosestPointHit2D hit)
     {
-        AllPassCollisionFilter2D filter = default;
+        AllPassFilter filter = default;
         return TryClosestPoint(shape, maxDistance, queryFilter, ref filter, out hit);
     }
 
@@ -518,7 +650,7 @@ public sealed partial class CollisionWorld2D
         where TFilter : ICollisionFilter2D, allows ref struct
     {
         hit = default;
-        if (maxDistance < 0 || shape.Type == ShapeType2D.None)
+        if (!(maxDistance >= 0) || shape.Type == ShapeType2D.None)
             return false;
 
         QueryVisitor<DistanceQuery, ClosestPointHit2D, Closest<ClosestPointHit2D>, TFilter> visitor =
@@ -532,24 +664,5 @@ public sealed partial class CollisionWorld2D
         GC.KeepAlive(this);
         hit = visitor.Collector.Hit;
         return visitor.Collector.Found;
-    }
-
-    /// <summary>Reports the closest collider within the distance limit.</summary>
-    public void ClosestPoint<TCollector>(in ColliderShape2D shape, float maxDistance,
-        in CollisionQueryFilter queryFilter, ref TCollector collector)
-        where TCollector : ICollisionCollector<ClosestPointHit2D>, allows ref struct
-    {
-        AllPassCollisionFilter2D filter = default;
-        ClosestPoint(shape, maxDistance, queryFilter, ref collector, ref filter);
-    }
-
-    /// <summary>Reports the closest collider within the distance limit with a custom predicate.</summary>
-    public void ClosestPoint<TCollector, TFilter>(in ColliderShape2D shape, float maxDistance,
-        in CollisionQueryFilter queryFilter, ref TCollector collector, ref TFilter filter)
-        where TCollector : ICollisionCollector<ClosestPointHit2D>, allows ref struct
-        where TFilter : ICollisionFilter2D, allows ref struct
-    {
-        if (TryClosestPoint(shape, maxDistance, queryFilter, ref filter, out var hit))
-            collector.OnHit(hit);
     }
 }

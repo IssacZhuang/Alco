@@ -2,33 +2,38 @@ using System.Numerics;
 
 namespace Alco;
 
-/// <summary>Identifies a world collider or an unregistered grid cell for contact tracking.</summary>
-public readonly record struct ColliderHandle2D(int Index, int Generation)
+/// <summary>Identifies a collider slot and its generation within one 2D world.</summary>
+public readonly record struct ColliderHandle2D
 {
-    /// <summary>Gets whether the two integers store signed cell coordinates instead of a world slot.</summary>
-    public bool IsCell { get; private init; }
+    /// <summary>Slot index inside the owning world.</summary>
+    public int Index { get; }
 
-    /// <summary>Creates a contact key for a grid cell, disjoint from every world handle.</summary>
-    public static ColliderHandle2D FromCell(int x, int y) => new(x, y) { IsCell = true };
+    /// <summary>Slot generation used to detect stale handles.</summary>
+    public int Generation { get; }
 
-    /// <summary>Indicates a world handle. Use the owning world to check liveness.</summary>
-    public bool IsValid => !IsCell && Index >= 0 && Generation > 0;
+    internal ColliderHandle2D(int index, int generation)
+    {
+        Index = index;
+        Generation = generation;
+    }
+
+    /// <summary>Indicates a nonempty world handle. Use the owning world to check liveness.</summary>
+    public bool IsValid => Index >= 0 && Generation > 0;
 
     /// <summary>Represents no collider.</summary>
     public static ColliderHandle2D Invalid => default;
 }
 
-/// <summary>Describes one world-space collider and its optional owner.</summary>
+/// <summary>Describes one world-space collider and its optional owner. Zero-initialized defaults are enabled and match all.</summary>
 public readonly record struct ColliderDesc2D
 {
-    /// <summary>Creates an enabled static descriptor with default filtering.</summary>
-    public ColliderDesc2D() { }
+    private readonly bool _disabled;
 
     /// <summary>World-space geometry.</summary>
     public ColliderShape2D Shape { get; init; }
 
     /// <summary>Pair and query membership.</summary>
-    public CollisionFilter Filter { get; init; } = CollisionFilter.Default;
+    public CollisionFilter Filter { get; init; }
 
     /// <summary>Storage tier.</summary>
     public CollisionMotionType Motion { get; init; }
@@ -43,7 +48,7 @@ public readonly record struct ColliderDesc2D
     public int SubShapeIndex { get; init; }
 
     /// <summary>Whether the collider participates in queries and pairs.</summary>
-    public bool Enabled { get; init; } = true;
+    public bool Enabled { get => !_disabled; init => _disabled = !value; }
 }
 
 /// <summary>Applies a caller-defined predicate before exact geometry tests.</summary>
@@ -51,13 +56,6 @@ public interface ICollisionFilter2D
 {
     /// <summary>Returns true to test the candidate.</summary>
     bool ShouldCollide(ColliderHandle2D handle, object? target, int subShapeIndex);
-}
-
-/// <summary>Accepts all candidates passing the query mask.</summary>
-public readonly struct AllPassCollisionFilter2D : ICollisionFilter2D
-{
-    /// <inheritdoc/>
-    public bool ShouldCollide(ColliderHandle2D handle, object? target, int subShapeIndex) => true;
 }
 
 /// <summary>Identifies an overlapping collider.</summary>

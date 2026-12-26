@@ -6,47 +6,9 @@ using System.Runtime.Intrinsics;
 namespace Alco
 {
     /// <summary>
-    /// Zero-allocation visitor callback for point and AABB overlap queries on 2D bounding volume hierarchies.
-    /// </summary>
-    public interface IBvhAabb2DLeafVisitor
-    {
-        /// <summary>
-        /// Visits one matching leaf payload. Return <c>true</c> to continue traversal or <c>false</c> to stop early.
-        /// </summary>
-        bool OnLeaf(int payload);
-    }
-
-    /// <summary>
-    /// Stateful zero-allocation visitor callback for point and AABB overlap queries passing caller state by reference.
-    /// </summary>
-    public interface IBvhAabb2DLeafVisitor<TState>
-    {
-        /// <summary>
-        /// Visits one matching leaf payload with mutable <paramref name="state"/>.
-        /// Return <c>true</c> to continue traversal or <c>false</c> to stop early.
-        /// </summary>
-        bool OnLeaf(int payload, ref TState state);
-    }
-
-    /// <summary>Receives raw entry fractions and tightens the ray or sweep bound.</summary>
-    public interface IBvhAabb2DRayClosestVisitor : IBvhBoundVisitor;
-
-    /// <summary>
-    /// Stateful zero-allocation visitor callback for closest-hit ray queries passing caller state by reference.
-    /// </summary>
-    public interface IBvhAabb2DRayClosestVisitor<TState>
-    {
-        /// <summary>
-        /// Visits a candidate leaf payload whose AABB entry fraction did not exceed <paramref name="currentBestT"/>,
-        /// updating mutable <paramref name="state"/> and returning the tightened maximum hit fraction.
-        /// </summary>
-        float OnLeaf(int payload, float entryT, float currentBestT, ref TState state);
-    }
-
-    /// <summary>
     /// Summary metadata produced when building a 4-wide <see cref="BvhAabb2D"/> tree.
     /// </summary>
-    public readonly struct BvhAabb2DBuildResult
+    internal readonly struct BvhAabb2DBuildResult
     {
         /// <summary>Gets the tagged root reference, or <see cref="BvhAabb2D.EmptyRef"/> when empty.</summary>
         public int RootRef { get; }
@@ -77,7 +39,7 @@ namespace Alco
     /// Sharing one builder across many chunk or object trees eliminates per-tree scratch allocations.
     /// Not thread-safe across concurrent builds.
     /// </summary>
-    public sealed unsafe class BvhAabb2DBuilder : IDisposable
+    internal sealed unsafe class BvhAabb2DBuilder : IDisposable
     {
         private const int Width = BvhAabb2D.Width;
         private const int MaxLeafItems = BvhAabb2D.MaxLeafItems;

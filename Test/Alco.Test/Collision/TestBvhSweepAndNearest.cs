@@ -7,8 +7,7 @@ namespace Alco.Test.Collision;
 /// <summary>Cross-checks all broadphase layouts against scalar brute force.</summary>
 public class TestBvhSweepAndNearest
 {
-    private ref struct Probe(HashSet<int> hits) : IBvhAabb2DLeafVisitor, IBvhAabb3DLeafVisitor,
-        IBvhAabb2DRayClosestVisitor, IBvhAabb3DRayClosestVisitor, IBvhAabb2DNearestVisitor, IBvhAabb3DNearestVisitor
+    private ref struct Probe(HashSet<int> hits) : IBvhLeafVisitor, IBvhBoundVisitor
     {
         public float Best = float.PositiveInfinity;
         public bool Stop;

@@ -72,14 +72,16 @@ public readonly struct ColliderShape2D : IShape2D
 
     private ColliderShape2D(in ShapeConvexPolygon2D value) : this()
     {
+        if (value.Count < 3)
+            return;
         Type = ShapeType2D.ConvexPolygon;
         ConvexPolygon = value;
     }
 
-    /// <summary>Wraps a convex polygon.</summary>
+    /// <summary>Wraps a convex polygon, or returns <see cref="ShapeType2D.None"/> when uninitialized.</summary>
     public static ColliderShape2D CreateConvexPolygon(in ShapeConvexPolygon2D value) => new(value);
 
-    /// <summary>Converts a convex polygon to a tagged shape.</summary>
+    /// <summary>Converts a convex polygon to a tagged shape, yielding <see cref="ShapeType2D.None"/> when uninitialized.</summary>
     public static implicit operator ColliderShape2D(ShapeConvexPolygon2D value) => new(value);
 
     /// <summary>Creates a sphere with the specified center and radius.</summary>

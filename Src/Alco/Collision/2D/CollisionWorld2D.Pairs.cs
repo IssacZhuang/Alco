@@ -3,7 +3,7 @@ namespace Alco;
 public sealed partial class CollisionWorld2D
 {
     private ref struct PairVisitor<TCollector>(Slot[] slots, TCollector collector)
-        : IBvhPairVisitor, IBvhAabb2DLeafVisitor
+        : IBvhPairVisitor, IBvhLeafVisitor
         where TCollector : ICollisionCollector<ColliderPair2D>, allows ref struct
     {
         public TCollector Collector = collector;

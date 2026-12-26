@@ -172,7 +172,7 @@ namespace Alco.Test
                 bool expectedHit = false;
                 double expectedT = 0;
                 BruteClosest(boxes, origin, direction, out expectedHit, out expectedT);
-                bool actualHit = bvh.RayCastClosest(origin, direction, out int actualIndex, out float actualT);
+                bool actualHit = bvh.TryRayCastClosest(origin, direction, out int actualIndex, out float actualT);
 
                 Assert.That(actualHit, Is.EqualTo(expectedHit), $"closest hit/miss mismatch at ray {i} ({origin} -> +{direction})");
                 if (expectedHit)
@@ -262,7 +262,7 @@ namespace Alco.Test
 
             Assert.That(bvh.NodeCount, Is.EqualTo(0));
             Assert.That(bvh.TreeDepth, Is.EqualTo(0));
-            Assert.IsFalse(bvh.RayCastClosest(Vector3.Zero, Vector3.One, out int index, out float t));
+            Assert.IsFalse(bvh.TryRayCastClosest(Vector3.Zero, Vector3.One, out int index, out float t));
             Assert.That(index, Is.EqualTo(-1));
             Assert.IsFalse(bvh.RayCastAny(Vector3.Zero, Vector3.One));
 
@@ -310,12 +310,12 @@ namespace Alco.Test
             Assert.That(results.Count, Is.EqualTo(300));
 
             Assert.IsTrue(bvh.RayCastAny(new Vector3(-5, 0, 0), new Vector3(10, 0, 0)));
-            Assert.IsTrue(bvh.RayCastClosest(new Vector3(-5, 0, 0), new Vector3(10, 0, 0), out int index, out float t));
+            Assert.IsTrue(bvh.TryRayCastClosest(new Vector3(-5, 0, 0), new Vector3(10, 0, 0), out int index, out float t));
             Assert.That(t, Is.EqualTo(0.4f).Within(1e-4)); // x=-1 plane: (-1 - -5) / 10
             Assert.IsTrue(index >= 0 && index < 300);
 
             // starting inside all of them: the raw entry must be negative
-            Assert.IsTrue(bvh.RayCastClosest(Vector3.Zero, new Vector3(2, 0, 0), out _, out t));
+            Assert.IsTrue(bvh.TryRayCastClosest(Vector3.Zero, new Vector3(2, 0, 0), out _, out t));
             Assert.IsTrue(t < 0f);
         }
 
@@ -333,11 +333,11 @@ namespace Alco.Test
             bvh.Build(boxes);
 
             Assert.IsTrue(bvh.RayCastAny(new Vector3(1, 2, 3), Vector3.Zero));
-            Assert.IsTrue(bvh.RayCastClosest(new Vector3(1, 2, 3), Vector3.Zero, out _, out float t));
+            Assert.IsTrue(bvh.TryRayCastClosest(new Vector3(1, 2, 3), Vector3.Zero, out _, out float t));
             Assert.IsTrue(t < 0f); // origin inside: raw entry behind the origin
 
             Assert.IsFalse(bvh.RayCastAny(new Vector3(20, 0, 0), Vector3.Zero));
-            Assert.IsFalse(bvh.RayCastClosest(new Vector3(20, 0, 0), Vector3.Zero, out _, out _));
+            Assert.IsFalse(bvh.TryRayCastClosest(new Vector3(20, 0, 0), Vector3.Zero, out _, out _));
         }
 
         /// <summary>
@@ -379,15 +379,15 @@ namespace Alco.Test
             {
                 Vector3 origin = random.NextVector3(-130, 130);
                 Vector3 direction = random.NextVector3(-8, 8);
-                bool hitA = first.RayCastClosest(origin, direction, out int indexA, out float tA);
-                bool hitB = second.RayCastClosest(origin, direction, out int indexB, out float tB);
+                bool hitA = first.TryRayCastClosest(origin, direction, out int indexA, out float tA);
+                bool hitB = second.TryRayCastClosest(origin, direction, out int indexB, out float tB);
                 Assert.That(hitB, Is.EqualTo(hitA));
                 Assert.That(indexB, Is.EqualTo(indexA));
                 Assert.That(tB, Is.EqualTo(tA));
             }
         }
 
-        private struct CollectingVisitor : IBvhAabb3DLeafVisitor
+        private struct CollectingVisitor : IBvhLeafVisitor
         {
             public readonly List<int> Items;
             public readonly int StopAfter;
@@ -405,7 +405,7 @@ namespace Alco.Test
             }
         }
 
-        private struct ClosestVisitor : IBvhAabb3DRayClosestVisitor
+        private struct ClosestVisitor : IBvhBoundVisitor
         {
             public bool HasHit;
             public int HitPayload;
@@ -418,28 +418,6 @@ namespace Alco.Test
                     HasHit = true;
                     HitPayload = payload;
                     BestT = entryT;
-                    return entryT;
-                }
-                return currentBestT;
-            }
-        }
-
-        private struct StatefulLeafVisitor : IBvhAabb3DLeafVisitor<List<int>>
-        {
-            public bool OnLeaf(int payload, ref List<int> state)
-            {
-                state.Add(payload);
-                return true;
-            }
-        }
-
-        private struct StatefulRayClosestVisitor : IBvhAabb3DRayClosestVisitor<(bool HasHit, int Payload, float BestT)>
-        {
-            public float OnLeaf(int payload, float entryT, float currentBestT, ref (bool HasHit, int Payload, float BestT) state)
-            {
-                if (!state.HasHit || entryT < state.BestT)
-                {
-                    state = (true, payload, entryT);
                     return entryT;
                 }
                 return currentBestT;
@@ -498,12 +476,12 @@ namespace Alco.Test
             using BvhAabb3D maxTBvh = new();
             maxTBvh.Build(segBoxes);
             Assert.That(maxTBvh.RayCastAny(Vector3.Zero, new Vector3(15f, 0f, 0f), 0.5f), Is.False);
-            Assert.That(maxTBvh.RayCastClosest(Vector3.Zero, new Vector3(15f, 0f, 0f), 1.5f, out int hitIdx, out float hitT), Is.True);
+            Assert.That(maxTBvh.TryRayCastClosest(Vector3.Zero, new Vector3(15f, 0f, 0f), 1.5f, out int hitIdx, out float hitT), Is.True);
             Assert.That(hitIdx, Is.EqualTo(0));
             Assert.That(hitT, Is.EqualTo(10f / 15f).Within(1e-4f));
 
-            Assert.That(maxTBvh.RayCastClosest(new Vector3(13f, 0f, 0f), new Vector3(5f, 0f, 0f), 1f, out _, out _), Is.False);
-            Assert.That(maxTBvh.RayCastClosest(new Vector3(13f, 0f, 0f), new Vector3(5f, 0f, 0f), 1.5f, out int hitFarIdx, out float hitFarT), Is.True);
+            Assert.That(maxTBvh.TryRayCastClosest(new Vector3(13f, 0f, 0f), new Vector3(5f, 0f, 0f), 1f, out _, out _), Is.False);
+            Assert.That(maxTBvh.TryRayCastClosest(new Vector3(13f, 0f, 0f), new Vector3(5f, 0f, 0f), 1.5f, out int hitFarIdx, out float hitFarT), Is.True);
             Assert.That(hitFarIdx, Is.EqualTo(1));
             Assert.That(hitFarT, Is.EqualTo(7f / 5f).Within(1e-4f));
 
@@ -537,17 +515,6 @@ namespace Alco.Test
             insideBvh.VisitRayClosest(Vector3.Zero, new Vector3(10f, 0f, 0f), segmentMaxT: 1f, initialBestT: -0.75f, ref negPruned);
             Assert.That(negPruned.HasHit, Is.False);
 
-            // Verify stateful visitor interface contracts
-            List<int> statefulList = new();
-            StatefulLeafVisitor statefulLeaf = default;
-            Assert.That(statefulLeaf.OnLeaf(7, ref statefulList), Is.True);
-            Assert.That(statefulList, Is.EqualTo(new[] { 7 }));
-
-            var rayState = (HasHit: false, Payload: -1, BestT: 1f);
-            StatefulRayClosestVisitor statefulRay = default;
-            Assert.That(statefulRay.OnLeaf(9, 0.25f, 1f, ref rayState), Is.EqualTo(0.25f));
-            Assert.That(rayState, Is.EqualTo((true, 9, 0.25f)));
-
             // Verify VisitOverlapAabb & VisitRayAll early-out
             List<int> overlapTwo = new();
             CollectingVisitor stopOne = new(overlapTwo, stopAfter: 1);
@@ -563,6 +530,25 @@ namespace Alco.Test
             Assert.That(bvh.NodeCount, Is.EqualTo(0));
             Assert.That(bvh.LeafCount, Is.EqualTo(0));
             Assert.That(bvh.NativeMemoryBytes, Is.EqualTo(0));
+        }
+
+        /// <summary>Verifies Node and Leaf keep identical binary layout for unified BVH traversal.</summary>
+        [Test]
+        public unsafe void TestBvhAabb3DNodeAndLeafLayoutMatch()
+        {
+            BvhAabb3D.Node node = default;
+            BvhAabb3D.Leaf leaf = default;
+            byte* nodeBase = (byte*)&node;
+            byte* leafBase = (byte*)&leaf;
+
+            Assert.That(sizeof(BvhAabb3D.Node), Is.EqualTo(sizeof(BvhAabb3D.Leaf)));
+            Assert.That((long)((byte*)&node.LowerX - nodeBase), Is.EqualTo((long)((byte*)&leaf.LowerX - leafBase)));
+            Assert.That((long)((byte*)&node.UpperX - nodeBase), Is.EqualTo((long)((byte*)&leaf.UpperX - leafBase)));
+            Assert.That((long)((byte*)&node.LowerY - nodeBase), Is.EqualTo((long)((byte*)&leaf.LowerY - leafBase)));
+            Assert.That((long)((byte*)&node.UpperY - nodeBase), Is.EqualTo((long)((byte*)&leaf.UpperY - leafBase)));
+            Assert.That((long)((byte*)&node.LowerZ - nodeBase), Is.EqualTo((long)((byte*)&leaf.LowerZ - leafBase)));
+            Assert.That((long)((byte*)&node.UpperZ - nodeBase), Is.EqualTo((long)((byte*)&leaf.UpperZ - leafBase)));
+            Assert.That((long)((byte*)node.Children - nodeBase), Is.EqualTo((long)((byte*)leaf.Indices - leafBase)));
         }
     }
 }

@@ -3,7 +3,7 @@ namespace Alco;
 public sealed partial class CollisionWorld3D
 {
     private ref struct PairVisitor<TCollector>(Slot[] slots, TCollector collector)
-        : IBvhPairVisitor, IBvhAabb3DLeafVisitor
+        : IBvhPairVisitor, IBvhLeafVisitor
         where TCollector : ICollisionCollector<ColliderPair3D>, allows ref struct
     {
         public TCollector Collector = collector;

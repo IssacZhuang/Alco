@@ -28,6 +28,12 @@ public static partial class Collision2D
 
     private static ClosestPointResult2D ClosestPolygon(Vector2 point, in ShapeConvexPolygon2D polygon, out uint feature)
     {
+        if (polygon.Count < 3)
+        {
+            feature = 0;
+            return new() { SignedDistance = float.PositiveInfinity };
+        }
+
         double best = double.PositiveInfinity;
         Vector2 closest = default;
         bool inside = true;
@@ -54,8 +60,11 @@ public static partial class Collision2D
 
     private static float FaceDepth(in ShapeConvexPolygon2D p, in ShapeConvexPolygon2D q, out int edge)
     {
-        float best = float.PositiveInfinity;
         edge = 0;
+        if (p.Count < 3 || q.Count < 3)
+            return float.NegativeInfinity;
+
+        float best = float.PositiveInfinity;
         for (int i = 0; i < p.Count; i++)
         {
             var n = p.GetNormal(i);
@@ -196,6 +205,8 @@ public static partial class Collision2D
         bool flip, out ContactManifold2D manifold)
     {
         manifold = default;
+        if (polygon.Count < 3)
+            return false;
         var axis = c.PointB - c.PointA;
         float best = float.PositiveInfinity;
         int edge = 0;

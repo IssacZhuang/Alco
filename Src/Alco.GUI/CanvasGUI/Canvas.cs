@@ -611,7 +611,6 @@ public partial class Canvas : AutoDisposable, INavigationContext
         if (shouldUpdateHover)
         {
             _hitNodes.Clear();
-            _collisionWorld.RebuildDynamicBulk();
             NodeCollector collector = new(_hitNodes);
             _collisionWorld.OverlapPoint(mouseWorldPosition, CollisionQueryFilter.DynamicOnly, ref collector);
 
@@ -843,7 +842,7 @@ public partial class Canvas : AutoDisposable, INavigationContext
             {
                 Transform2D maskTransform = maskNode.MaskTransform;
                 ShapeBox2D shape = new(maskTransform.Position, maskTransform.Rotation, maskTransform.Scale);
-                if (!CollisionUtility2D.PointBox(mousePosition, shape))
+                if (!Collision2D.TestOverlap(mousePosition, shape))
                     return false;
             }
             parent = parent.Parent;

@@ -10,7 +10,7 @@ namespace Alco
     /// <summary>
     /// Provides intersection and raycast tests for spheres, boxes, and bounding boxes in 3D.
     /// </summary>
-    public static class CollisionUtility3D
+    internal static class CollisionUtility3D
     {
         /// <summary>
         /// Determines whether two spheres intersect.

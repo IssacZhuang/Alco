@@ -11,12 +11,12 @@ namespace Alco
     /// without internal nodes or Morton sorting. Designed for tiny buckets or sparse chunks where linear
     /// SIMD scanning beats full tree construction in both build speed and memory footprint.
     /// </summary>
-    public sealed unsafe class FlatSimdBucket2D : IDisposable
+    internal sealed unsafe class FlatSimdBucket2D : IDisposable
     {
         private const int Width = BvhAabb2D.Width;
         private static readonly BoundingBox2D EmptyBox = new(new Vector2(float.MaxValue), new Vector2(float.MinValue));
 
-        private struct ListLeafCollector : IBvhAabb2DLeafVisitor
+        private struct ListLeafCollector : IBvhLeafVisitor
         {
             private readonly List<int> _results;
 
@@ -154,7 +154,7 @@ namespace Alco
 
         /// <summary>Visits all payloads whose AABB contains <paramref name="point"/> without heap allocation.</summary>
         public void VisitPoint<TVisitor>(Vector2 point, ref TVisitor visitor)
-            where TVisitor : IBvhAabb2DLeafVisitor, allows ref struct
+            where TVisitor : IBvhLeafVisitor, allows ref struct
         {
             if (_blockCount == 0)
             {
@@ -198,7 +198,7 @@ namespace Alco
 
         /// <summary>Visits all payloads whose AABB overlaps <paramref name="query"/> without heap allocation.</summary>
         public void VisitOverlapAabb<TVisitor>(in BoundingBox2D query, ref TVisitor visitor)
-            where TVisitor : IBvhAabb2DLeafVisitor, allows ref struct
+            where TVisitor : IBvhLeafVisitor, allows ref struct
         {
             if (_blockCount == 0)
             {
@@ -236,11 +236,11 @@ namespace Alco
         }
 
         /// <summary>Finds the lowest raw ray entry fraction over the unit segment.</summary>
-        public bool RayCastClosest(Vector2 origin, Vector2 displacement, out int hitIndex, out float hitT) =>
-            RayCastClosest(origin, displacement, 1f, out hitIndex, out hitT);
+        public bool TryRayCastClosest(Vector2 origin, Vector2 displacement, out int hitIndex, out float hitT) =>
+            TryRayCastClosest(origin, displacement, 1f, out hitIndex, out hitT);
 
         /// <summary>Finds the lowest raw ray entry fraction, which can be negative for inside starts.</summary>
-        public bool RayCastClosest(Vector2 origin, Vector2 displacement, float maxT, out int hitIndex, out float hitT)
+        public bool TryRayCastClosest(Vector2 origin, Vector2 displacement, float maxT, out int hitIndex, out float hitT)
         {
             ClosestBoxVisitor closest = new() { Payload = -1 };
             VisitRayClosest(origin, displacement, maxT, ref closest);
@@ -259,18 +259,18 @@ namespace Alco
 
         /// <summary>Visits ray candidates near first with a shrinking fraction limit.</summary>
         public void VisitRayClosest<TVisitor>(Vector2 origin, Vector2 displacement, float maxT, ref TVisitor visitor)
-            where TVisitor : IBvhAabb2DRayClosestVisitor, allows ref struct =>
+            where TVisitor : IBvhBoundVisitor, allows ref struct =>
             VisitRayClosest(origin, displacement, maxT, maxT, ref visitor);
 
         /// <summary>Continues a ray query with a previously established raw entry bound.</summary>
         public void VisitRayClosest<TVisitor>(Vector2 origin, Vector2 displacement, float segmentMaxT,
             float initialBestT, ref TVisitor visitor)
-            where TVisitor : IBvhAabb2DRayClosestVisitor, allows ref struct =>
+            where TVisitor : IBvhBoundVisitor, allows ref struct =>
             VisitSweepAabbClosest(new(origin, origin), displacement, segmentMaxT, initialBestT, ref visitor);
 
         /// <summary>Visits ray candidates until the visitor stops.</summary>
         public void VisitRayAll<TVisitor>(Vector2 origin, Vector2 displacement, float maxT, ref TVisitor visitor)
-            where TVisitor : IBvhAabb2DLeafVisitor, allows ref struct =>
+            where TVisitor : IBvhLeafVisitor, allows ref struct =>
             VisitSweepAabbAll(new(origin, origin), displacement, maxT, ref visitor);
 
         /// <summary>Visits swept boxes near first and returns the tightened raw entry bound.</summary>
@@ -284,7 +284,7 @@ namespace Alco
             float segmentMaxT, float initialBestT, ref TVisitor visitor)
             where TVisitor : IBvhBoundVisitor, allows ref struct
         {
-            if (segmentMaxT < 0)
+            if (!(segmentMaxT >= 0))
                 return initialBestT;
 
             float best = MathF.Min(segmentMaxT, initialBestT);
@@ -294,9 +294,9 @@ namespace Alco
         /// <summary>Visits every box touched during translation until the visitor stops.</summary>
         public void VisitSweepAabbAll<TVisitor>(in BoundingBox2D startAabb, Vector2 displacement,
             float maxT, ref TVisitor visitor)
-            where TVisitor : IBvhAabb2DLeafVisitor, allows ref struct
+            where TVisitor : IBvhLeafVisitor, allows ref struct
         {
-            if (maxT < 0)
+            if (!(maxT >= 0))
                 return;
             var query = new BvhQuery2D(startAabb, displacement);
             for (int i = 0; i < _blockCount; i++)

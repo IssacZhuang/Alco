@@ -231,7 +231,7 @@ public sealed partial class World3DScene
         }
 
         private struct PointShadowCasterVisitor(RasterLightingPipeline pipeline, in PointShadowProjection projection, int face, int searchLimit,
-            int candidateLimit) : IBvhAabb3DLeafVisitor
+            int candidateLimit) : IBvhLeafVisitor
         {
             private readonly RasterLightingPipeline _pipeline = pipeline;
             private readonly PointShadowProjection _projection = projection;

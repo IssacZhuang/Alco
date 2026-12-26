@@ -12,7 +12,7 @@ namespace Alco.Test
     /// </summary>
     public class TestChunkedBvhAabb2D
     {
-        private struct StopAfterVisitor : IBvhAabb2DLeafVisitor
+        private struct StopAfterVisitor : IBvhLeafVisitor
         {
             public int Visits;
             public readonly int Limit;
@@ -111,7 +111,7 @@ namespace Alco.Test
                     }
                 }
 
-                bool got = index.RayCastClosest(origin, disp, maxT, out _, out float hitT);
+                bool got = index.TryRayCastClosest(origin, disp, maxT, out _, out float hitT);
                 Assert.That(got, Is.EqualTo(refHit));
                 if (refHit)
                 {
@@ -347,6 +347,48 @@ namespace Alco.Test
             HashSet<IntPtr> remaining = SnapshotBvhBuilderAllocations();
             remaining.ExceptWith(baseline);
             Assert.That(remaining, Is.Empty, "CollisionWorld2D finalizer leaked BvhAabb2DBuilder native buffers");
+        }
+
+        /// <summary>Verifies empty chunks recycled via Remove, UnloadChunk, and UpdateBounds reuse cleanly without allocating.</summary>
+        [Test]
+        public void TestChunkedBvh2DSpareChunkPoolingAcrossRemoveUnloadAndMigrate()
+        {
+            using ChunkedBvhAabb2D index = new(chunkSize: 16, treeBuildThreshold: 4, tlasMode: ChunkedTlasMode2D.Dynamic);
+            var boxA = new BoundingBox2D(new Vector2(2f, 2f), new Vector2(4f, 4f));
+            var boxB = new BoundingBox2D(new Vector2(34f, 2f), new Vector2(36f, 4f));
+
+            // Exercise compiled commit + removal + unload + reuse before measuring allocation-free pooling.
+            var h0 = index.Add(boxA, 1);
+            index.CommitDirty();
+            Assert.That(index.Remove(h0), Is.True);
+            Assert.That(index.ChunkCount, Is.Zero);
+            var h1 = index.Add(boxB, 2);
+            index.CommitDirty();
+            Assert.That(index.UnloadChunk(new int2(2, 0)), Is.EqualTo(1));
+            Assert.That(index.ChunkCount, Is.Zero);
+            Assert.That(index.Remove(h1), Is.False);
+
+            void Cycle()
+            {
+                var handle = index.Add(boxA, 10);
+                index.Remove(handle);
+                handle = index.Add(boxA, 11);
+                index.UpdateBounds(handle, boxB);
+                index.UnloadChunk(new int2(2, 0));
+            }
+
+            // Warm up dictionary buckets, entry slots, TLAS nodes, and spare chunk stack.
+            for (int i = 0; i < 8; i++)
+                Cycle();
+
+            long start = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 128; i++)
+                Cycle();
+            long bytes = GC.GetAllocatedBytesForCurrentThread() - start;
+
+            Assert.That(bytes, Is.Zero);
+            Assert.That(index.ChunkCount, Is.Zero);
+            Assert.That(index.EntryCount, Is.Zero);
         }
     }
 }

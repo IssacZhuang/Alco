@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 
 namespace Alco
@@ -11,7 +13,7 @@ namespace Alco
     /// built with a 30-bit Morton LBVH via <see cref="BvhAabb3DBuilder"/> and stored
     /// in exact-sized unmanaged node and leaf buffers.
     /// </summary>
-    public sealed unsafe class BvhAabb3D : IDisposable
+    internal sealed unsafe class BvhAabb3D : IDisposable
     {
         /// <summary>Fanout of every internal node.</summary>
         public const int Width = 4;
@@ -26,8 +28,9 @@ namespace Alco
         public const int EmptyLeafPayload = int.MinValue;
 
         /// <summary>
-        /// A 4-wide SoA internal BVH node (128 bytes).
+        /// A 4-wide SoA internal BVH node (112 bytes). Layout must remain identical to <see cref="Leaf"/>.
         /// </summary>
+        [StructLayout(LayoutKind.Sequential)]
         public struct Node
         {
             /// <summary>Minimum X coordinates of the 4 child boxes.</summary>
@@ -53,8 +56,9 @@ namespace Alco
         }
 
         /// <summary>
-        /// A 4-wide SoA leaf block storing up to 4 item AABBs and payloads (128 bytes).
+        /// A 4-wide SoA leaf block storing up to 4 item AABBs and payloads (112 bytes). Layout must remain identical to <see cref="Node"/>.
         /// </summary>
+        [StructLayout(LayoutKind.Sequential)]
         public struct Leaf
         {
             /// <summary>Minimum X coordinates of the 4 leaf boxes.</summary>
@@ -79,7 +83,14 @@ namespace Alco
             public fixed int Indices[4];
         }
 
-        private struct ListLeafCollector : IBvhAabb3DLeafVisitor
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static Node* LeavesAsNodes(Leaf* leaves)
+        {
+            Debug.Assert(sizeof(Node) == sizeof(Leaf));
+            return (Node*)leaves;
+        }
+
+        private struct ListLeafCollector : IBvhLeafVisitor
         {
             private readonly List<int> _results;
 
@@ -248,11 +259,11 @@ namespace Alco
         // ════════════════════════════════════════════════════════════
 
         /// <summary>Finds the lowest raw ray entry fraction over the unit segment.</summary>
-        public bool RayCastClosest(Vector3 origin, Vector3 displacement, out int hitIndex, out float hitT) =>
-            RayCastClosest(origin, displacement, 1f, out hitIndex, out hitT);
+        public bool TryRayCastClosest(Vector3 origin, Vector3 displacement, out int hitIndex, out float hitT) =>
+            TryRayCastClosest(origin, displacement, 1f, out hitIndex, out hitT);
 
         /// <summary>Finds the lowest raw ray entry fraction, which can be negative for inside starts.</summary>
-        public bool RayCastClosest(Vector3 origin, Vector3 displacement, float maxT, out int hitIndex, out float hitT)
+        public bool TryRayCastClosest(Vector3 origin, Vector3 displacement, float maxT, out int hitIndex, out float hitT)
         {
             ClosestBoxVisitor closest = new() { Payload = -1 };
             VisitRayClosest(origin, displacement, maxT, ref closest);
@@ -271,18 +282,18 @@ namespace Alco
 
         /// <summary>Visits ray candidates near first with a shrinking fraction limit.</summary>
         public void VisitRayClosest<TVisitor>(Vector3 origin, Vector3 displacement, float maxT, ref TVisitor visitor)
-            where TVisitor : IBvhAabb3DRayClosestVisitor, allows ref struct =>
+            where TVisitor : IBvhBoundVisitor, allows ref struct =>
             VisitRayClosest(origin, displacement, maxT, maxT, ref visitor);
 
         /// <summary>Continues a ray query with a previously established raw entry bound.</summary>
         public void VisitRayClosest<TVisitor>(Vector3 origin, Vector3 displacement, float segmentMaxT,
             float initialBestT, ref TVisitor visitor)
-            where TVisitor : IBvhAabb3DRayClosestVisitor, allows ref struct =>
+            where TVisitor : IBvhBoundVisitor, allows ref struct =>
             VisitSweepAabbClosest(new(origin, origin), displacement, segmentMaxT, initialBestT, ref visitor);
 
         /// <summary>Visits ray candidates until the visitor stops.</summary>
         public void VisitRayAll<TVisitor>(Vector3 origin, Vector3 displacement, float maxT, ref TVisitor visitor)
-            where TVisitor : IBvhAabb3DLeafVisitor, allows ref struct =>
+            where TVisitor : IBvhLeafVisitor, allows ref struct =>
             VisitSweepAabbAll(new(origin, origin), displacement, maxT, ref visitor);
 
         /// <summary>Visits swept boxes near first and returns the tightened raw entry bound.</summary>
@@ -296,7 +307,7 @@ namespace Alco
             float segmentMaxT, float initialBestT, ref TVisitor visitor)
             where TVisitor : IBvhBoundVisitor, allows ref struct
         {
-            if (segmentMaxT < 0)
+            if (!(segmentMaxT >= 0))
                 return initialBestT;
 
             float best = MathF.Min(segmentMaxT, initialBestT);
@@ -306,9 +317,9 @@ namespace Alco
         /// <summary>Visits every box touched during translation until the visitor stops.</summary>
         public void VisitSweepAabbAll<TVisitor>(in BoundingBox3D startAabb, Vector3 displacement,
             float maxT, ref TVisitor visitor)
-            where TVisitor : IBvhAabb3DLeafVisitor, allows ref struct
+            where TVisitor : IBvhLeafVisitor, allows ref struct
         {
-            BvhWalk3D.All(_nodes, (Node*)_leaves, _rootRef, _treeDepth, null,
+            BvhWalk3D.All(_nodes, LeavesAsNodes(_leaves), _rootRef, _treeDepth, null,
                 new BvhQuery3D(startAabb, displacement), maxT, ref visitor);
         }
 
@@ -337,9 +348,9 @@ namespace Alco
         /// Thread-safe for concurrent reads after building.
         /// </summary>
         public void VisitOverlapAabb<TVisitor>(in BoundingBox3D query, ref TVisitor visitor)
-            where TVisitor : IBvhAabb3DLeafVisitor, allows ref struct
+            where TVisitor : IBvhLeafVisitor, allows ref struct
         {
-            BvhWalk3D.All(_nodes, (Node*)_leaves, _rootRef, _treeDepth, null,
+            BvhWalk3D.All(_nodes, LeavesAsNodes(_leaves), _rootRef, _treeDepth, null,
                 new BvhOverlap3D(query), 0, ref visitor);
         }
 
@@ -358,13 +369,13 @@ namespace Alco
         /// Thread-safe for concurrent reads after building.
         /// </summary>
         public void VisitPoint<TVisitor>(Vector3 point, ref TVisitor visitor)
-            where TVisitor : IBvhAabb3DLeafVisitor, allows ref struct =>
+            where TVisitor : IBvhLeafVisitor, allows ref struct =>
             VisitOverlapAabb(new(point, point), ref visitor);
 
         private float VisitOrdered<TVisitor>(in BvhQuery3D query, float best, ref TVisitor visitor)
             where TVisitor : IBvhBoundVisitor, allows ref struct
         {
-            return BvhWalk3D.Ordered(_nodes, (Node*)_leaves, _rootRef, _treeDepth, null,
+            return BvhWalk3D.Ordered(_nodes, LeavesAsNodes(_leaves), _rootRef, _treeDepth, null,
                 query, best, ref visitor);
         }
 

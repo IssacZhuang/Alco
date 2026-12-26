@@ -98,23 +98,23 @@ public class TestNarrowphase3D
         Assert.That(distance.Distance, Is.EqualTo(3).Within(Epsilon));
         Near(distance.Normal, -X);
         Near(distance.PointOnA - distance.PointOnB, -3 * X);
-        Assert.That(Collision3D.TryShapeCast(a, 10 * X, b, 0.299f, out _), Is.False);
-        Assert.That(Collision3D.TryShapeCast(a, -X, b, 1, out _), Is.False);
-        Assert.That(Collision3D.TryShapeCast(a, 10 * X, b, 1, out var hit), Is.True);
+        Assert.That(Collision3D.TryShapeCast(a, 10 * X, b, out _, 0.299f), Is.False);
+        Assert.That(Collision3D.TryShapeCast(a, -X, b, out _, 1), Is.False);
+        Assert.That(Collision3D.TryShapeCast(a, 10 * X, b, out var hit, 1), Is.True);
         Assert.That(hit.StartedOverlapping, Is.False);
         Assert.That(hit.Fraction, Is.EqualTo(0.3f).Within(Epsilon));
         Near(hit.Normal, -X);
         Assert.That(hit.Point.X, Is.EqualTo(-1).Within(Epsilon));
         Assert.That(Collision3D.ClosestPoint(hit.Point, b).SignedDistance, Is.Zero.Within(Epsilon));
         Assert.That(Collision3D.ClosestPoint(hit.Point, Shape(first, -2 * X)).SignedDistance, Is.Zero.Within(Epsilon));
-        Assert.That(Collision3D.TryRigidSweep3D(a, 10 * X, Quaternion.Identity, b, 1, out var rigid), Is.True);
+        Assert.That(Collision3D.TryRigidSweep(a, 10 * X, Quaternion.Identity, b, out var rigid, 1), Is.True);
         Assert.That(rigid.Fraction, Is.EqualTo(hit.Fraction).Within(Epsilon));
 
-        Assert.That(Collision3D.TryShapeCast(Shape(first, -1.9f * X), default, b, 1, out hit), Is.True);
+        Assert.That(Collision3D.TryShapeCast(Shape(first, -1.9f * X), default, b, out hit, 1), Is.True);
         Assert.That(hit.StartedOverlapping, Is.True);
         Assert.That(hit.Fraction, Is.Zero);
         Near(hit.Normal, -X);
-        Assert.That(Collision3D.TryShapeCast(Shape(first, -50000 * X), 100000 * X, b, 1, out hit), Is.True);
+        Assert.That(Collision3D.TryShapeCast(Shape(first, -50000 * X), 100000 * X, b, out hit, 1), Is.True);
         Assert.That(hit.Fraction, Is.EqualTo(0.49998f).Within(1e-7));
         Assert.That(hit.Point.X, Is.EqualTo(-1).Within(Epsilon));
     }
@@ -128,7 +128,7 @@ public class TestNarrowphase3D
         var a = Shape(first, default).Transform(new Transform3D(-5 * X + 0.62f * Y, math.quaternion(15, -17, 23)));
         var b = Shape(second, default).Transform(new Transform3D(Vector3.Zero, math.quaternion(-12, 24, -37)));
         var delta = X * 9 - Y * 0.4f;
-        Assert.That(Collision3D.TryShapeCast(a, delta, b, 1, out var hit), Is.True);
+        Assert.That(Collision3D.TryShapeCast(a, delta, b, out var hit, 1), Is.True);
         Assert.That(hit.Normal.Length(), Is.EqualTo(1).Within(Epsilon));
         Assert.That(Vector3.Dot(delta, hit.Normal), Is.LessThan(0));
         var atHit = a.Transform(new Transform3D(delta * hit.Fraction));
@@ -197,7 +197,7 @@ public class TestNarrowphase3D
         Assert.That(hit.Fraction, Is.EqualTo(0.25f));
         Assert.That(Collision3D.TryRayCast(default, c, out _), Is.False);
         Assert.That(Collision3D.TestOverlap(default(ColliderShape3D), c), Is.False);
-        Assert.That(Collision3D.TryShapeCast(default, X, c, 1, out _), Is.False);
+        Assert.That(Collision3D.TryShapeCast(default, X, c, out _, 1), Is.False);
         var small = ColliderShape3D.CreateSphere(0.3f * X, 0.1f);
         var target = ColliderShape3D.CreateSphere(default, 0.2f);
         Assert.That(Collision3D.TestOverlap(small, target), Is.True);
@@ -220,12 +220,12 @@ public class TestNarrowphase3D
     {
         var box = Shape(ShapeType3D.Box, default);
         var sphere = ColliderShape3D.CreateSphere(-4 * X + 1.4f * Y, 0.5f);
-        Assert.That(Collision3D.TryShapeCast(sphere, X * 5, box, 1, out var hit), Is.True);
+        Assert.That(Collision3D.TryShapeCast(sphere, X * 5, box, out var hit, 1), Is.True);
         Assert.That(hit.Fraction, Is.EqualTo(0.54f).Within(Epsilon));
         Near(hit.Point, Y - X);
         Near(hit.Normal, -0.6f * X + 0.8f * Y);
-        Assert.That(Collision3D.TryShapeCast(sphere, X * 5, box, 0.53f, out _), Is.False);
-        var reverse = Collision3D.TryShapeCast(box, -X * 5, sphere, 1, out var back);
+        Assert.That(Collision3D.TryShapeCast(sphere, X * 5, box, out _, 0.53f), Is.False);
+        var reverse = Collision3D.TryShapeCast(box, -X * 5, sphere, out var back, 1);
         Assert.That(reverse, Is.True);
         Near(back.Normal, -hit.Normal);
         Near(back.Point, hit.Point - 5 * X * hit.Fraction);
@@ -239,8 +239,8 @@ public class TestNarrowphase3D
         var rod = ColliderShape3D.CreateBox(pivot, new Vector3(4, 0.2f, 0.2f));
         var wall = ColliderShape3D.CreateBox(pivot + Y * 1.6f, new Vector3(6, 0.2f, 1));
         var rotation = math.quaternion(0, 0, 90);
-        Assert.That(Collision3D.TryRigidSweep3D(rod, default, rotation, wall, 0.2f, out _), Is.False);
-        Assert.That(Collision3D.TryRigidSweep3D(rod, default, rotation, wall, 1, out var hit), Is.True);
+        Assert.That(Collision3D.TryRigidSweep(rod, default, rotation, wall, out _, 0.2f), Is.False);
+        Assert.That(Collision3D.TryRigidSweep(rod, default, rotation, wall, out var hit, 1), Is.True);
         Assert.That(hit.StartedOverlapping, Is.False);
         float angle = hit.Fraction * MathF.PI * 0.5f;
         Assert.That(2 * MathF.Sin(angle) + 0.1f * MathF.Cos(angle), Is.EqualTo(1.5f).Within(1e-5f));
@@ -277,8 +277,8 @@ public class TestNarrowphase3D
             Collision3D.ComputeDistance(near, b);
             Collision3D.ClosestPoint(-3 * X, b);
             Collision3D.TryRayCast(new Ray3D(-4 * X, 8 * X), b, out _);
-            Collision3D.TryShapeCast(a, 8 * X, b, 1, out _);
-            Collision3D.TryRigidSweep3D(a, 8 * X, math.quaternion(1, 2, 3), b, 1, out _);
+            Collision3D.TryShapeCast(a, 8 * X, b, out _, 1);
+            Collision3D.TryRigidSweep(a, 8 * X, math.quaternion(1, 2, 3), b, out _, 1);
         }
     }
 
@@ -398,10 +398,10 @@ public class TestNarrowphase3D
     {
         var box = Shape(ShapeType3D.Box, default);
         var ball = ColliderShape3D.CreateSphere(new(-4, 1.3f, 1.4f), 0.5f);
-        Assert.That(Collision3D.TryShapeCast(ball, 5 * X, box, 1, out var hit), Is.True);
+        Assert.That(Collision3D.TryShapeCast(ball, 5 * X, box, out var hit, 1), Is.True);
         Near(hit.Point, new(-1, 1, 1), 0.0005f);
         var side = ColliderShape3D.CreateSphere(new(-4, 1.2f, 1.3f), 0.7f);
-        Assert.That(Collision3D.TryShapeCast(side, 5 * X, box, 1, out hit), Is.True);
+        Assert.That(Collision3D.TryShapeCast(side, 5 * X, box, out hit, 1), Is.True);
         Near(hit.Point, new(-1, 1, 1));
         Assert.That(hit.Fraction, Is.EqualTo(0.48f).Within(Epsilon));
         var capsule = ColliderShape3D.CreateCapsule(-Y, Y, 0.15f);
@@ -423,7 +423,7 @@ public class TestNarrowphase3D
         var b = ColliderShape3D.CreateBox(default, new Vector3(1.2153786f, 1.3972865f, 1.2394656f) * 2,
             new Quaternion(0.62794894f, 0.40361303f, -0.57266176f, -0.33887345f));
         var delta = new Vector3(-2.5264213f, 3.827677f, -2.4791713f);
-        Assert.That(Collision3D.TryShapeCast(a, delta, b, 1, out var hit), Is.True);
+        Assert.That(Collision3D.TryShapeCast(a, delta, b, out var hit, 1), Is.True);
         Assert.That(hit.Fraction, Is.EqualTo(0.6115692f).Within(Epsilon));
         Assert.That(Collision3D.ClosestPoint(hit.Point, b).SignedDistance, Is.Zero.Within(Epsilon));
         var at = a.Transform(new Transform3D(delta * hit.Fraction));
@@ -441,14 +441,14 @@ public class TestNarrowphase3D
         var b = Shape(second, default);
         var shift = 6 * X;
         var rotation = math.quaternion(30, 45, 75);
-        Assert.That(Collision3D.TryRigidSweep3D(a, shift, rotation, b, 1, out var hit), Is.True);
+        Assert.That(Collision3D.TryRigidSweep(a, shift, rotation, b, out var hit, 1), Is.True);
         Assert.That(hit.StartedOverlapping, Is.False);
         Assert.That(hit.Normal.Length(), Is.EqualTo(1).Within(Epsilon));
         Assert.That(Collision3D.ClosestPoint(hit.Point, b).SignedDistance, Is.Zero.Within(Epsilon));
         var at = Pose(hit.Fraction);
         Assert.That(Collision3D.ClosestPoint(hit.Point, at).SignedDistance, Is.Zero.Within(Epsilon));
-        Assert.That(Collision3D.TryRigidSweep3D(a, shift, rotation, b, hit.Fraction - 0.001f, out _), Is.False);
-        Assert.That(Collision3D.TryRigidSweep3D(Shape(first, default), shift, rotation, b, 1, out var start), Is.True);
+        Assert.That(Collision3D.TryRigidSweep(a, shift, rotation, b, out _, hit.Fraction - 0.001f), Is.False);
+        Assert.That(Collision3D.TryRigidSweep(Shape(first, default), shift, rotation, b, out var start, 1), Is.True);
         Assert.That(start.StartedOverlapping, Is.True);
         Assert.That(start.Fraction, Is.Zero);
         for (int i = 0; i <= 1000; i++)
@@ -475,12 +475,12 @@ public class TestNarrowphase3D
         var a = ColliderShape3D.CreateCapsule(-2 * X, 2 * X, 0.25f);
         var b = ColliderShape3D.CreateBox(2.75f * Y, new Vector3(8, 1, 1));
         var rotation = math.quaternion(0, 0, 180);
-        Assert.That(Collision3D.TryRigidSweep3D(a, default, rotation, b, 1, out var hit), Is.True);
+        Assert.That(Collision3D.TryRigidSweep(a, default, rotation, b, out var hit, 1), Is.True);
         Assert.That(hit.Fraction, Is.EqualTo(0.5f).Within(0.0005f));
         Near(hit.Normal, -Y, 0.0005f);
         Assert.That(hit.Point.Y, Is.EqualTo(2.25f).Within(Epsilon));
         var far = b.Transform(new Transform3D(Y * 0.0001f));
-        Assert.That(Collision3D.TryRigidSweep3D(a, default, rotation, far, 1, out _), Is.False);
+        Assert.That(Collision3D.TryRigidSweep(a, default, rotation, far, out _, 1), Is.False);
     }
 
     /// <summary>Checks clipped feature identity during sliding on a wider face.</summary>
@@ -498,5 +498,19 @@ public class TestNarrowphase3D
             Assert.That(m[i].FeatureId, Is.EqualTo(shifted[i].FeatureId));
             Near(m[i].Point + 0.0002f * Y, shifted[i].Point);
         }
+    }
+
+    /// <summary>NaN upper bounds never bypass 3D ray, shape cast, or rigid sweep guards.</summary>
+    [Test]
+    public void NaNMaxTGuards()
+    {
+        var a = Shape(ShapeType3D.Box, -2 * X);
+        var b = Shape(ShapeType3D.Box, default);
+        var rot = math.quaternion(0, 0, 45);
+        Assert.That(Collision3D.TryRayCast(new(-2 * X, 4 * X), b, out _, float.NaN, reportStartInside: true), Is.False);
+        Assert.That(Collision3D.TryShapeCast(a, 4 * X, b, out _, float.NaN), Is.False);
+        Assert.That(Collision3D.TryShapeCast(b, 4 * X, b, out _, float.NaN), Is.False);
+        Assert.That(Collision3D.TryRigidSweep(a, 4 * X, rot, b, out _, float.NaN), Is.False);
+        Assert.That(Collision3D.TryRigidSweep(b, 4 * X, rot, b, out _, float.NaN), Is.False);
     }
 }

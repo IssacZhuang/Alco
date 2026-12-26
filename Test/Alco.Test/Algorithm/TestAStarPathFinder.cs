@@ -18,6 +18,7 @@ public class TestAStarPathFinder
         private readonly HashSet<int2> blocked;
         private readonly Dictionary<int2, float> cellCost;
 
+        /// <summary>Creates a test grid with optional obstacles and movement costs.</summary>
         public GridPathFinder(int width, int height, IEnumerable<int2>? blocked = null, Dictionary<int2, float>? cellCost = null)
         {
             this.width = width;
@@ -344,5 +345,34 @@ public class TestAStarPathFinder
         var isAdjacentToGoal = (lastStep == new Vector2(4, 5) || lastStep == new Vector2(5, 4));
         Assert.That(isAdjacentToGoal, Is.True);
     }
-}
 
+    private sealed class DirectedGrid : AStarPathFinder
+    {
+        protected override bool IsInsideBounds(in int2 cell) => cell.X is 0 or 1 && cell.Y is 0 or 1;
+        protected override bool IsTraversable(in int2 cell) => true;
+        protected override float MinimumStepCost => 0.25f;
+        protected override bool CanTraverse(in int2 from, in int2 to) =>
+            IsInsideBounds(to) && (from == default && to != int2.One ||
+            from == int2.UnitY && to.X == 1 || from == int2.UnitX && to == int2.One);
+
+        protected override float GetTraversalCost(in int2 from, in int2 to) =>
+            from == default && to == int2.UnitX ? 2f :
+            from == int2.UnitY && to == int2.One ? 1.25f : 0.25f;
+    }
+
+    /// <summary>A traversable destination can still have no outgoing edges.</summary>
+    [Test]
+    public void DirectedTraversalRejectsReverseRoute()
+    {
+        Assert.That(new DirectedGrid().TryGetPath(new List<Vector2>(), Vector2.One, default, false), Is.False);
+    }
+
+    /// <summary>The improved route must outrank a goal queued before the original expensive step.</summary>
+    [Test]
+    public void DecreaseKeyWithFastTerrainFindsCheapestRoute()
+    {
+        var path = new List<Vector2>();
+        Assert.That(new DirectedGrid().TryGetPath(path, default, Vector2.One, false), Is.True);
+        Assert.That(path, Is.EqualTo(new[] { Vector2.UnitY, Vector2.UnitX, Vector2.One }));
+    }
+}

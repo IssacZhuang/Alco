@@ -498,7 +498,7 @@ public sealed partial class World3DScene
 
         /// <summary>Visits leaf overlaps until the visitor declines further work.</summary>
         public void VisitOverlapAabb<TVisitor>(in RegionalBounds bounds, ref TVisitor visitor)
-            where TVisitor : struct, IBvhAabb3DLeafVisitor
+            where TVisitor : struct, IBvhLeafVisitor
         {
             RegionVisitor<TVisitor> regions = new(_regionSlots, in bounds, visitor);
             _regions.VisitOverlapAabb(bounds.RelativeTo(default), ref regions);
@@ -506,7 +506,7 @@ public sealed partial class World3DScene
         }
 
         private struct RegionVisitor<TVisitor>(SlotMap<SpatialRegion> regions, in RegionalBounds bounds, TVisitor visitor)
-            : IBvhAabb3DLeafVisitor where TVisitor : struct, IBvhAabb3DLeafVisitor
+            : IBvhLeafVisitor where TVisitor : struct, IBvhLeafVisitor
         {
             private readonly RegionalBounds _bounds = bounds;
             public BoundedLeafVisitor<TVisitor> Leaves = new(visitor);
@@ -520,8 +520,8 @@ public sealed partial class World3DScene
             }
         }
 
-        private struct BoundedLeafVisitor<TVisitor>(TVisitor visitor) : IBvhAabb3DLeafVisitor
-            where TVisitor : struct, IBvhAabb3DLeafVisitor
+        private struct BoundedLeafVisitor<TVisitor>(TVisitor visitor) : IBvhLeafVisitor
+            where TVisitor : struct, IBvhLeafVisitor
         {
             public TVisitor Visitor = visitor;
             public bool Stopped;

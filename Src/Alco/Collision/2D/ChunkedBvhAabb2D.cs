@@ -27,7 +27,7 @@ namespace Alco
     /// <summary>
     /// Generational handle identifying a registered AABB entry inside <see cref="ChunkedBvhAabb2D"/>.
     /// </summary>
-    public readonly struct ChunkedEntryHandle2D : IEquatable<ChunkedEntryHandle2D>
+    internal readonly struct ChunkedEntryHandle2D : IEquatable<ChunkedEntryHandle2D>
     {
         /// <summary>Internal slot index of the entry.</summary>
         public int Index { get; }
@@ -71,7 +71,7 @@ namespace Alco
     /// 20-bit <see cref="BvhAabb2D"/> (dense chunks) on <see cref="CommitDirty"/> using one shared <see cref="BvhAabb2DBuilder"/>.
     /// Queries remain immediately accurate before <see cref="CommitDirty"/> is called.
     /// </summary>
-    public sealed class ChunkedBvhAabb2D : IDisposable
+    internal sealed class ChunkedBvhAabb2D : IDisposable
     {
         private struct Entry
         {
@@ -141,28 +141,8 @@ namespace Alco
             }
         }
 
-        private ref struct StatefulLeaf<TVisitor, TState>(ref TVisitor visitor, ref TState state) : IBvhAabb2DLeafVisitor
-            where TVisitor : struct, IBvhAabb2DLeafVisitor<TState>
-        {
-            private readonly ref TVisitor _visitor = ref visitor;
-            private readonly ref TState _state = ref state;
-
-            /// <inheritdoc/>
-            public bool OnLeaf(int payload) => _visitor.OnLeaf(payload, ref _state);
-        }
-
-        private ref struct StatefulRay<TVisitor, TState>(ref TVisitor visitor, ref TState state) : IBvhAabb2DRayClosestVisitor
-            where TVisitor : struct, IBvhAabb2DRayClosestVisitor<TState>
-        {
-            private readonly ref TVisitor _visitor = ref visitor;
-            private readonly ref TState _state = ref state;
-
-            /// <inheritdoc/>
-            public float OnLeaf(int payload, float entry, float best) => _visitor.OnLeaf(payload, entry, best, ref _state);
-        }
-
-        private ref struct LeafForwarder<TVisitor>(TVisitor visitor) : IBvhAabb2DLeafVisitor
-            where TVisitor : IBvhAabb2DLeafVisitor, allows ref struct
+        private ref struct LeafForwarder<TVisitor>(TVisitor visitor) : IBvhLeafVisitor
+            where TVisitor : IBvhLeafVisitor, allows ref struct
         {
             public TVisitor Visitor = visitor;
             public bool Stopped;
@@ -176,7 +156,7 @@ namespace Alco
         }
 
         private ref struct OverlapChunks<TVisitor>(ChunkedBvhAabb2D owner, BoundingBox2D query, TVisitor visitor)
-            : IBvhAabb2DLeafVisitor where TVisitor : IBvhAabb2DLeafVisitor, allows ref struct
+            : IBvhLeafVisitor where TVisitor : IBvhLeafVisitor, allows ref struct
         {
             /// <summary>Propagates cancellation across chunks.</summary>
             public LeafForwarder<TVisitor> Inner = new(visitor);
@@ -205,7 +185,7 @@ namespace Alco
         }
 
         private ref struct AllSweepChunks<TVisitor>(ChunkedBvhAabb2D owner, BoundingBox2D start, Vector2 delta,
-            float maxT, TVisitor visitor) : IBvhAabb2DLeafVisitor where TVisitor : IBvhAabb2DLeafVisitor, allows ref struct
+            float maxT, TVisitor visitor) : IBvhLeafVisitor where TVisitor : IBvhLeafVisitor, allows ref struct
         {
             /// <summary>Propagates cancellation across chunks.</summary>
             public LeafForwarder<TVisitor> Inner = new(visitor);
@@ -279,7 +259,7 @@ namespace Alco
             return best;
         }
 
-        private struct ListLeafCollector : IBvhAabb2DLeafVisitor
+        private struct ListLeafCollector : IBvhLeafVisitor
         {
             private readonly List<int> _results;
 
@@ -565,7 +545,6 @@ namespace Alco
                 if (oldChunk.Count == 0)
                 {
                     RemoveEmptyChunk(oldChunk);
-                    _spareChunks.Push(oldChunk);
                 }
                 else
                 {
@@ -655,17 +634,24 @@ namespace Alco
             }
 
             int count = chunk.Count;
-            RemoveEmptyChunk(chunk);
+            RemoveEmptyChunk(chunk, recycle: false);
 
-            for (int i = 0; i < count; i++)
+            try
             {
-                int slot = chunk.EntrySlots[i];
-                int payload = _entries[slot].Payload;
-                FreeEntrySlot(slot);
-                onEntryRemoved?.Invoke(payload);
+                for (int i = 0; i < count; i++)
+                {
+                    int slot = chunk.EntrySlots[i];
+                    int payload = _entries[slot].Payload;
+                    FreeEntrySlot(slot);
+                    onEntryRemoved?.Invoke(payload);
+                }
+            }
+            finally
+            {
+                chunk.Count = 0;
+                _spareChunks.Push(chunk);
             }
 
-            chunk.Count = 0;
             return count;
         }
 
@@ -823,13 +809,8 @@ namespace Alco
 
         /// <summary>Visits boxes containing the point, including boundaries.</summary>
         public void VisitPoint<TVisitor>(Vector2 point, ref TVisitor visitor)
-            where TVisitor : IBvhAabb2DLeafVisitor, allows ref struct =>
+            where TVisitor : IBvhLeafVisitor, allows ref struct =>
             VisitOverlapAabb(new(point, point), ref visitor);
-
-        /// <summary>Visits point matches with caller-owned state.</summary>
-        public void VisitPoint<TVisitor, TState>(Vector2 point, ref TVisitor visitor, ref TState state)
-            where TVisitor : struct, IBvhAabb2DLeafVisitor<TState> =>
-            VisitOverlapAabb(new(point, point), ref visitor, ref state);
 
         /// <summary>Appends intersecting payloads to the results.</summary>
         public void OverlapAabb(in BoundingBox2D query, List<int> results)
@@ -840,7 +821,7 @@ namespace Alco
 
         /// <summary>Visits all boxes intersecting the query until the visitor stops.</summary>
         public void VisitOverlapAabb<TVisitor>(in BoundingBox2D query, ref TVisitor visitor)
-            where TVisitor : IBvhAabb2DLeafVisitor, allows ref struct
+            where TVisitor : IBvhLeafVisitor, allows ref struct
         {
             OverlapChunks<TVisitor> outer = new(this, query, visitor);
             if (UseSimd)
@@ -850,36 +831,12 @@ namespace Alco
             visitor = outer.Inner.Visitor;
         }
 
-        /// <summary>Visits intersecting boxes with caller-owned state.</summary>
-        public void VisitOverlapAabb<TVisitor, TState>(in BoundingBox2D query, ref TVisitor visitor, ref TState state)
-            where TVisitor : struct, IBvhAabb2DLeafVisitor<TState>
-        {
-            StatefulLeaf<TVisitor, TState> adapter = new(ref visitor, ref state);
-            VisitOverlapAabb(query, ref adapter);
-        }
-
-        /// <summary>Visits ray matches with caller-owned state.</summary>
-        public void VisitRayAll<TVisitor, TState>(Vector2 origin, Vector2 displacement, float maxT, ref TVisitor visitor, ref TState state)
-            where TVisitor : struct, IBvhAabb2DLeafVisitor<TState>
-        {
-            StatefulLeaf<TVisitor, TState> adapter = new(ref visitor, ref state);
-            VisitRayAll(origin, displacement, maxT, ref adapter);
-        }
-
-        /// <summary>Visits ray candidates near first with caller-owned state.</summary>
-        public void VisitRayClosest<TVisitor, TState>(Vector2 origin, Vector2 displacement, float maxT, ref TVisitor visitor, ref TState state)
-            where TVisitor : struct, IBvhAabb2DRayClosestVisitor<TState>
-        {
-            StatefulRay<TVisitor, TState> adapter = new(ref visitor, ref state);
-            VisitRayClosest(origin, displacement, maxT, ref adapter);
-        }
-
         /// <summary>Finds the lowest raw ray entry fraction over the unit segment.</summary>
-        public bool RayCastClosest(Vector2 origin, Vector2 displacement, out int hitPayload, out float hitT) =>
-            RayCastClosest(origin, displacement, 1f, out hitPayload, out hitT);
+        public bool TryRayCastClosest(Vector2 origin, Vector2 displacement, out int hitPayload, out float hitT) =>
+            TryRayCastClosest(origin, displacement, 1f, out hitPayload, out hitT);
 
         /// <summary>Finds the lowest raw ray entry fraction, which can be negative for inside starts.</summary>
-        public bool RayCastClosest(Vector2 origin, Vector2 displacement, float maxT, out int hitPayload, out float hitT)
+        public bool TryRayCastClosest(Vector2 origin, Vector2 displacement, float maxT, out int hitPayload, out float hitT)
         {
             ClosestBoxVisitor closest = new() { Payload = -1 };
             VisitRayClosest(origin, displacement, maxT, ref closest);
@@ -898,18 +855,18 @@ namespace Alco
 
         /// <summary>Visits ray candidates near first with a shrinking fraction limit.</summary>
         public void VisitRayClosest<TVisitor>(Vector2 origin, Vector2 displacement, float maxT, ref TVisitor visitor)
-            where TVisitor : IBvhAabb2DRayClosestVisitor, allows ref struct =>
+            where TVisitor : IBvhBoundVisitor, allows ref struct =>
             VisitRayClosest(origin, displacement, maxT, maxT, ref visitor);
 
         /// <summary>Continues a ray query with a previously established raw entry bound.</summary>
         public void VisitRayClosest<TVisitor>(Vector2 origin, Vector2 displacement, float segmentMaxT,
             float initialBestT, ref TVisitor visitor)
-            where TVisitor : IBvhAabb2DRayClosestVisitor, allows ref struct =>
+            where TVisitor : IBvhBoundVisitor, allows ref struct =>
             VisitSweepAabbClosest(new(origin, origin), displacement, segmentMaxT, initialBestT, ref visitor);
 
         /// <summary>Visits ray candidates until the visitor stops.</summary>
         public void VisitRayAll<TVisitor>(Vector2 origin, Vector2 displacement, float maxT, ref TVisitor visitor)
-            where TVisitor : IBvhAabb2DLeafVisitor, allows ref struct =>
+            where TVisitor : IBvhLeafVisitor, allows ref struct =>
             VisitSweepAabbAll(new(origin, origin), displacement, maxT, ref visitor);
 
         /// <summary>Visits swept boxes near first and returns the tightened raw entry bound.</summary>
@@ -923,7 +880,7 @@ namespace Alco
             float segmentMaxT, float initialBestT, ref TVisitor visitor)
             where TVisitor : IBvhBoundVisitor, allows ref struct
         {
-            if (segmentMaxT < 0)
+            if (!(segmentMaxT >= 0))
                 return initialBestT;
 
             float best = MathF.Min(segmentMaxT, initialBestT);
@@ -938,7 +895,7 @@ namespace Alco
         /// <summary>Visits every box touched during translation until the visitor stops.</summary>
         public void VisitSweepAabbAll<TVisitor>(in BoundingBox2D startAabb, Vector2 displacement,
             float maxT, ref TVisitor visitor)
-            where TVisitor : IBvhAabb2DLeafVisitor, allows ref struct
+            where TVisitor : IBvhLeafVisitor, allows ref struct
         {
             AllSweepChunks<TVisitor> outer = new(this, startAabb, displacement, maxT, visitor);
             if (UseSimd)
@@ -980,7 +937,7 @@ namespace Alco
             return created;
         }
 
-        private void RemoveEmptyChunk(Chunk chunk)
+        private void RemoveEmptyChunk(Chunk chunk, bool recycle = true)
         {
             _chunkTable.Remove(chunk.Coord);
 
@@ -1014,6 +971,13 @@ namespace Alco
             _chunks.RemoveAt(lastIdx);
 
             chunk.Dispose();
+            chunk.DenseIndex = -1;
+            chunk.BoundsDirty = false;
+            chunk.AccelerationDirty = false;
+            if (recycle)
+            {
+                _spareChunks.Push(chunk);
+            }
             MarkSimdTlasDirty();
         }
 

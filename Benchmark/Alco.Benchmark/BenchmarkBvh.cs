@@ -66,10 +66,10 @@ public class BenchmarkBvh
         _bepuPool.Take(ColliderCount, out _bepuSubtrees);
         BuildBepuAdd();
         BuildBepuBinned();
-        _castAabb2D = new(i => _bvhAabb2D.RayCastClosest(_rays2D[i].Origin, _rays2D[i].Displacement, out _, out _));
-        _castAabb3D = new(i => _bvhAabb3D.RayCastClosest(_rays3D[i].Origin, _rays3D[i].Displacement, out _, out _));
-        _castDynamic2D = new(i => _dynamic2D.RayCastClosest(_rays2D[i].Origin, _rays2D[i].Displacement, out _, out _));
-        _castDynamic3D = new(i => _dynamic3D.RayCastClosest(_rays3D[i].Origin, _rays3D[i].Displacement, out _, out _));
+        _castAabb2D = new(i => _bvhAabb2D.TryRayCastClosest(_rays2D[i].Origin, _rays2D[i].Displacement, out _, out _));
+        _castAabb3D = new(i => _bvhAabb3D.TryRayCastClosest(_rays3D[i].Origin, _rays3D[i].Displacement, out _, out _));
+        _castDynamic2D = new(i => _dynamic2D.TryRayCastClosest(_rays2D[i].Origin, _rays2D[i].Displacement, out _, out _));
+        _castDynamic3D = new(i => _dynamic3D.TryRayCastClosest(_rays3D[i].Origin, _rays3D[i].Displacement, out _, out _));
         _castBepuAdd = new(i => CastBepu(ref _bepuTreeAdd, i));
         _castBepuBinned = new(i => CastBepu(ref _bepuTreeBinned, i));
     }

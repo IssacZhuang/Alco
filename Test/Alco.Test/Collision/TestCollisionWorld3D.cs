@@ -429,7 +429,7 @@ public class TestCollisionWorld3D
         Assert.That(world.HasOverlapPoint(100 * X, new(RequiredCategoryBits: 7)), Is.False);
         Assert.That(world.HasOverlapPoint(100 * X, new(IgnoreGroupId: 7)), Is.False);
         Assert.That(world.TryGetFilter(stat, out filter), Is.True);
-        Assert.That(filter.GroupId, Is.EqualTo(7));
+        Assert.That(filter.IgnoreGroupId, Is.EqualTo(7));
         Assert.That(world.Remove(stat), Is.True);
         Assert.That(world.Remove(stat), Is.False);
         var next = world.Add(new() { Shape = Shape(0, X), Enabled = false });
@@ -578,7 +578,7 @@ public class TestCollisionWorld3D
         Results<ContactHit3D> contacts = default;
         Results<RayCastHitInfo3D> rays = default;
         Results<ShapeCastHitInfo3D> sweeps = default;
-        Results<ClosestPointHit3D> nearest = default;
+        int nearestCount = 0;
         var shape = Shape(1, X);
         var start = Shape(0, -4 * X);
         Ray3D ray = new(-4 * X, X * 10);
@@ -588,12 +588,14 @@ public class TestCollisionWorld3D
         world.ComputeContacts(shape, all, ref contacts);
         world.RayCastAll(ray, 1, all, ref rays);
         world.ShapeCastAll(start, ray.Displacement, 1, all, ref sweeps);
-        world.ClosestPoint(start, 10, all, ref nearest);
-        world.ClosestPoint(ray.Origin, 10, all, ref nearest, ref filter);
+        if (world.TryClosestPoint(start, 10, all, out _))
+            nearestCount++;
+        if (world.TryClosestPoint(ray.Origin, 10, all, ref filter, out _))
+            nearestCount++;
         if (!world.TryRayCastClosest(ray, 1, all, out var first) || first.Handle != handle ||
             !world.TryShapeCastClosest(start, ray.Displacement, 1, all, out var sweep) || sweep.Handle != handle)
             return -1;
-        return overlaps.Count + contacts.Count + rays.Count + sweeps.Count + nearest.Count;
+        return overlaps.Count + contacts.Count + rays.Count + sweeps.Count + nearestCount;
     }
 
     /// <summary>Runs all five query families concurrently against both tiers.</summary>
@@ -802,7 +804,7 @@ public class TestCollisionWorld3D
                         rayCount++;
                         rayT = Math.Min(rayT, hit.Fraction);
                     }
-                    if (Collision3D.TryShapeCast(query, ray.Displacement, target, 1, out var sweep))
+                    if (Collision3D.TryShapeCast(query, ray.Displacement, target, out var sweep, 1))
                     {
                         castCount++;
                         castT = Math.Min(castT, sweep.Fraction);
@@ -832,5 +834,92 @@ public class TestCollisionWorld3D
                 Assert.That(nearest.Distance, Is.EqualTo(distance).Within(1e-5f));
             }
         }
+    }
+
+    /// <summary>NaN query limits produce no hits across 3D casts and nearest-point queries.</summary>
+    [Test]
+    public void NaNLimitsReturnEmpty()
+    {
+        using CollisionWorld3D world = new();
+        world.Add(new() { Shape = ColliderShape3D.CreateBox(default, new(2)), Motion = CollisionMotionType.Static });
+        world.Add(new() { Shape = ColliderShape3D.CreateBox(default, new(2)), Motion = CollisionMotionType.Dynamic });
+        world.CommitStaticChanges();
+
+        var all = CollisionQueryFilter.All;
+        var ray = new Ray3D(-3 * X, 6 * X);
+        var probe = ColliderShape3D.CreateSphere(-3 * X, 0.5f);
+        Results<RayCastHitInfo3D> rays = default;
+        Results<ShapeCastHitInfo3D> casts = default;
+
+        world.RayCastAll(ray, float.NaN, all, ref rays, reportStartInside: true);
+        world.ShapeCastAll(probe, 6 * X, float.NaN, all, ref casts);
+        Assert.That(rays.Count, Is.Zero);
+        Assert.That(casts.Count, Is.Zero);
+        Assert.That(world.TryRayCastClosest(ray, float.NaN, all, out _, reportStartInside: true), Is.False);
+        Assert.That(world.TryShapeCastClosest(probe, 6 * X, float.NaN, all, out _), Is.False);
+        Assert.That(world.TryClosestPoint(Vector3.Zero, float.NaN, all, out _), Is.False);
+        Assert.That(world.TryClosestPoint(probe, float.NaN, all, out _), Is.False);
+    }
+
+    /// <summary>Verifies 3D parity APIs, zero-initialized defaults, and List/filterless convenience overloads.</summary>
+    [Test]
+    public void SafeDefaultsConvenienceAnd3DParity()
+    {
+        ColliderDesc3D defaultDesc = default;
+        Assert.That(defaultDesc.Enabled, Is.True);
+        Assert.That(defaultDesc.Filter, Is.EqualTo(CollisionFilter.Default));
+        defaultDesc = defaultDesc with { Shape = Shape(0, X) };
+
+        using CollisionWorld3D world = new();
+        var handle = world.Add(defaultDesc);
+        Assert.That(world.IsEnabled(handle), Is.True);
+        world.SetEnabled(handle, false);
+        Assert.That(world.IsEnabled(handle), Is.False);
+        world.SetEnabled(handle, true);
+        Assert.That(world.IsEnabled(handle), Is.True);
+
+        world.CommitStaticChanges();
+        Assert.That(world.NativeMemoryBytes, Is.Positive);
+        world.ReleaseStaticAcceleration();
+        Assert.That(world.NativeMemoryBytes, Is.Zero);
+        Assert.That(world.HasOverlapPoint(X), Is.True);
+
+        // Corner of sphere's AABB overlaps broadphase but misses exact AABB-vs-sphere narrowphase.
+        var cornerBounds = new BoundingBox3D(X + new Vector3(0.9f, 0.9f, 0.9f), X + Vector3.One);
+        List<OverlapHit3D> overlaps = new();
+        world.OverlapBroadphase(cornerBounds, overlaps);
+        Assert.That(overlaps, Has.Count.EqualTo(1));
+        Assert.That(world.HasOverlapAabb(cornerBounds), Is.False);
+
+        overlaps.Clear();
+        world.Overlap(Shape(0, X * 0.5f), overlaps);
+        Assert.That(overlaps, Has.Count.EqualTo(1));
+        overlaps.Clear();
+        world.OverlapPoint(X, overlaps);
+        Assert.That(overlaps, Has.Count.EqualTo(1));
+        overlaps.Clear();
+        world.OverlapAabb(Shape(0, X * 0.5f).GetBoundingBox(), overlaps);
+        Assert.That(overlaps, Has.Count.EqualTo(1));
+
+        List<ContactHit3D> contacts = new();
+        world.ComputeContacts(Shape(0, X * 0.5f), contacts);
+        Assert.That(contacts, Has.Count.EqualTo(1));
+
+        List<RayCastHitInfo3D> rays = new();
+        world.RayCastAll(new(-4 * X, 10 * X), rays);
+        Assert.That(rays, Has.Count.EqualTo(1));
+        Assert.That(world.TryRayCastClosest(new(-4 * X, 10 * X), out var rayHit), Is.True);
+        Assert.That(rayHit.Handle, Is.EqualTo(handle));
+
+        List<ShapeCastHitInfo3D> sweeps = new();
+        world.ShapeCastAll(Shape(0, -4 * X), 10 * X, sweeps);
+        Assert.That(sweeps, Has.Count.EqualTo(1));
+        Assert.That(world.TryShapeCastClosest(Shape(0, -4 * X), 10 * X, out var sweepHit), Is.True);
+        Assert.That(sweepHit.Handle, Is.EqualTo(handle));
+
+        Assert.That(world.TryClosestPoint(-4 * X, 5f, out var ptHit), Is.True);
+        Assert.That(ptHit.Handle, Is.EqualTo(handle));
+        Assert.That(world.TryClosestPoint(Shape(0, -4 * X), 5f, out var shHit), Is.True);
+        Assert.That(shHit.Handle, Is.EqualTo(handle));
     }
 }

@@ -28,10 +28,12 @@ public static partial class Collision2D
                 return RayBoundary(ray, shape, maxT, out hit);
             case ShapeType2D.ConvexPolygon:
                 ref readonly var polygon = ref shape.ConvexPolygon;
+                if (polygon.Count < 3)
+                    return false;
                 for (int i = 0; i < polygon.Count; i++)
                     if (Vector2.Dot(ray.Origin - polygon[i], polygon.GetNormal(i)) >= 0)
                         return RayBoundary(ray, shape, maxT, out hit);
-                return polygon.Count != 0 && Inside(ray.Origin, shape, reportStartInside, out hit);
+                return Inside(ray.Origin, shape, reportStartInside, out hit);
             default:
                 return false;
         }
@@ -220,10 +222,10 @@ public static partial class Collision2D
 
     /// <summary>Finds the first contact while translating A by displacement times t over [0, maxT].</summary>
     public static bool TryShapeCast(in ColliderShape2D shapeA, Vector2 displacement, in ColliderShape2D shapeB,
-        float maxT, out ShapeCastHit2D hit)
+        out ShapeCastHit2D hit, float maxT = 1f)
     {
         hit = default;
-        if (maxT < 0 || shapeA.Type == ShapeType2D.None || shapeB.Type == ShapeType2D.None)
+        if (!(maxT >= 0) || shapeA.Type == ShapeType2D.None || shapeB.Type == ShapeType2D.None)
             return false;
         if (TryComputeManifold(shapeA, shapeB, out var m))
         {
@@ -323,15 +325,15 @@ public static partial class Collision2D
     }
 
     /// <summary>Conservatively advances A about its center (vertex mean for polygons) over [0, maxT].</summary>
-    public static bool TryRigidSweep2D(in ColliderShape2D shapeA, Vector2 deltaTranslation,
-        float deltaRotationRadians, in ColliderShape2D shapeB, float maxT, out ShapeCastHit2D hit)
+    public static bool TryRigidSweep(in ColliderShape2D shapeA, Vector2 deltaTranslation,
+        float deltaRotationRadians, in ColliderShape2D shapeB, out ShapeCastHit2D hit, float maxT = 1f)
     {
         hit = default;
-        if (maxT < 0 || shapeA.Type == ShapeType2D.None || shapeB.Type == ShapeType2D.None)
+        if (!(maxT >= 0) || shapeA.Type == ShapeType2D.None || shapeB.Type == ShapeType2D.None)
             return false;
         float angle = deltaRotationRadians;
         if (angle == 0 || shapeA.Type == ShapeType2D.Sphere)
-            return TryShapeCast(shapeA, deltaTranslation, shapeB, maxT, out hit);
+            return TryShapeCast(shapeA, deltaTranslation, shapeB, out hit, maxT);
 
         Span<WideVector> vertices = stackalloc WideVector[8];
         int count = Core(shapeA, vertices);
